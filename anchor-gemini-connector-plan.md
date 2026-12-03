@@ -3,6 +3,8 @@
 Version: 2026-12-03 (rev. 1, before any dry run) · Scope: read access to Echo from the **Gemini app** (gemini.google.com, and the Gemini mobile app once connected) through a custom app, alongside Grok and Claude.
 Parent docs: `anchor-claude-connector-plan.md` (C1–C3), `docs/claude-connector.md`, `docs/decisions.md` ("C2 — the dry run's answers"), `app/web/oauth.py`, `app/web/oauth_store.py`, `app/web/mcp_core.py`. For this feature, **this file wins**. Every earlier invariant stays in force, the Claude connector's above all.
 
+**Status (2026-12-03): parked at G0.1.** The user's Gemini settings show no custom-apps option, so nothing below is built. Resume only once it appears.
+
 Milestones are **G0–G3**. G0 is a check you do by hand and a probe; nothing else starts until G0 is written up in `docs/decisions.md`.
 
 ---
