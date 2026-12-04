@@ -412,6 +412,20 @@ class Settings(BaseSettings):
             raise ValueError(f"{info.field_name} must be 1-90, got {value}")
         return value
 
+    @field_validator("MEMORY_CANDIDATE_TTL_DAYS")
+    @classmethod
+    def _memory_candidate_ttl_in_range(cls, value: int, info) -> int:
+        if not 1 <= value <= 14:
+            raise ValueError(f"{info.field_name} must be 1-14, got {value}")
+        return value
+
+    @field_validator("MEMORY_CANDIDATE_MAX")
+    @classmethod
+    def _memory_candidate_max_in_range(cls, value: int, info) -> int:
+        if not 1 <= value <= 10:
+            raise ValueError(f"{info.field_name} must be 1-10, got {value}")
+        return value
+
     @field_validator("RECALL_MAX_SCENES")
     @classmethod
     def _recall_max_scenes_in_range(cls, value: int, info) -> int:
@@ -872,6 +886,16 @@ class Settings(BaseSettings):
     # caps how many conversations one reply lists.
     RECALL_ENABLED: bool = False
     RECALL_MAX_SCENES: int = 5
+
+    # R2, memory confirmation (anchor-recall-skills-plan.md section 4):
+    # shows «Спрашивать перед записью» in /menu -> Память. With it on,
+    # the extractor's facts wait for a daily card instead of being
+    # written. Pending ones expire after MEMORY_CANDIDATE_TTL_DAYS (1-14);
+    # at most MEMORY_CANDIDATE_MAX (1-10) wait at once, the oldest
+    # expiring first.
+    MEMORY_CONFIRM_ENABLED: bool = False
+    MEMORY_CANDIDATE_TTL_DAYS: int = 3
+    MEMORY_CANDIDATE_MAX: int = 10
 
     # The three /study packets. Comma-separated domains, parsed by the
     # validator below. GUIDES ships empty and /study guides refuses

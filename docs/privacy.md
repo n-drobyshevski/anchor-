@@ -11,6 +11,8 @@ and that both name Obsidian (8e).
   journal, standing orders and settings live in a Postgres database on
   Railway, with a full-text index of messages and conversation summaries
   for `/find` (Telegram only); `/find` queries themselves are not stored.
+  With «Спрашивать перед записью» on, facts for memory wait for your
+  answer in the database: until you decide, and 30 days after.
 - Model calls go through OpenRouter with data collection set to deny;
   the model provider itself keeps data according to its own policies.
 - If the planner is connected: the agenda (including a partner's shared

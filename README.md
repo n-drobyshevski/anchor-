@@ -31,6 +31,7 @@ no model call, no outbound).
 | Planner flows: each `PLANNER_SYNC` also asks the planner's `get_flows` for your own tasks grouped into streams (by tag) with an attention score; `/flows` shows them from the cache, the now-block gets at most one «Требует внимания» line, and `/task` takes `#теги` | **off** (needs `PLANNER_ENABLED`) | `PLANNER_FLOWS` |
 | Board sync: your Kanban Starlane boards in the vault (`Work tasks.md` ⇄ planner tag `work`, `General tasks.md` ⇄ `general`) and the planner's tasks with that tag kept in step both ways, in the background after each planner sync (at most every 15 minutes): a new card becomes a tagged task, a new open task becomes a card, title, done and due date travel whichever side changed them (the planner wins when both did), and so does a card's lane: to the planner column of the same name in the board's own collection (made from the board's lanes on the first pass; tasks in no collection are moved into it), else by its role (the first lane is planned, the `**Complete**` lane done, any other in progress: the planner task's state), a card taken off the board takes the tag off its task, and a task that lost the tag loses its card. A card's nested checklist follows its task's subtasks (added, changed and removed either way; a subtask you take off the card is let go of in the planner, never deleted there), and its `after:` line (links, or plain card titles that Echo turns into links) follows the task's blockers (`blockedBy`), across boards. `/boards preview` shows what a pass would do first | **off** (needs `PLANNER_ENABLED`, the planner linked, a `VAULT_MODE` other than `off`, and the boards named under `task_boards` in `Anchor/settings.md`) | `BOARD_SYNC_ENABLED`; `BOARD_SYNC_TAGS` (JSON, board file name → tag; the default is the two above, a board with no entry is left alone); `BOARD_SYNC_COLLECTIONS` (JSON, board file name → planner collection; default `Work tasks.md` → `Work tasks`, `General tasks.md` → `General tasks`): each board's tasks live in that collection, made from the board's lanes when it is missing, and a card's lane goes to the column of the same name (else by role), a board with no entry keeps its tasks in no collection; `BOARD_SYNC_CREATES_PER_PASS` (20, 1–100) caps new planner tasks per pass; `BOARD_SYNC_QUIET_S` (180): a board edited less than this long ago is not written to (its changes still reach the planner); `PLANNER_SUPABASE_ANON_KEY` (public) turns on the planner's Sync with Obsidian button. Setup in [docs/vault-setup.md](docs/vault-setup.md) |
 | Recall (R1): `/find <запрос>` and `/menu` → Память → «✏️ Найти в прошлом» search your own past conversations (Russian full-text: stemmed, every word required; chat and check-in messages and conversation summaries, never out-of-role ones). One entry per conversation, best first, with its date and up to two matching lines. Telegram only; the results go to you and never into the model's prompt, and the query is stored and logged nowhere | **off** | `RECALL_ENABLED`; `RECALL_MAX_SCENES` (5, 1–10) |
+| Memory confirmation (R2): `/menu` → Память → «🙋 Спрашивать перед записью». With it on, the facts the extractor would have written to memory wait instead, and once a day, after the conversation has gone quiet (`SCENE_IDLE_HOURS`) and outside quiet hours, pause and `/quiet`, one card «Я бы запомнил:» lists them with ✓ / ✖ per item and «Все» / «Ничего»; only ✓ writes. Rules stay proposals and `/remember` is never held. See "R2 — memory confirmation" below | **off** | `MEMORY_CONFIRM_ENABLED` shows the switch (itself off until you turn it on); `MEMORY_CANDIDATE_TTL_DAYS` (3, 1–14), `MEMORY_CANDIDATE_MAX` (10, 1–10) |
 | Web UI | **off** | `WEB_UI_ENABLED` |
 | Welfare shadow: Jev (TypeSafe's typed-decision model, via OpenRouter) is asked the welfare question beside the classifier, recorded in `welfare_shadow`, never acted on. Compare offline with `python -m eval.welfare` | **off** | `WELFARE_SHADOW_MODEL` (e.g. `typesafe/jev-1.14`); `WELFARE_SHADOW_TIMEOUT_SECONDS` (3); also on/off from `/menu` → Настройки → 🧠 Модели → 🫀 Welfare-тень |
 | Read-only access for grok.com | **off** | `GROK_ACCESS_ENABLED` (webhook mode) |
@@ -1738,6 +1739,45 @@ stays out of the prompt"):
 The index is two GIN expression indexes (migration `c4e8a2f61d39`),
 not a stored column: no second copy of the text, and `/delete` or the
 message retention sweep take its entries with their rows.
+
+## R2 — memory confirmation
+
+The extractor reads each exchange and decides what is worth
+remembering (see "R0" above for what it may remember at all). By
+default it writes those facts straight to memory. With
+«🙋 Спрашивать перед записью» on (`/menu` → Память, shown when
+`MEMORY_CONFIRM_ENABLED`), it writes nothing: each fact it would have
+written waits in `memory_candidate`, and once a day a card asks.
+
+```
+Я бы запомнил:
+1. Не пьёт кофе
+2. Живёт в Руане
+
+Отметь, что оставить. Что не отметишь, забудется через 3 дн.
+[1 · ✓] [1 · ✖]
+[2 · ✓] [2 · ✖]
+[Все] [Ничего]
+```
+
+- **When.** At most one card a day, once the conversation has gone
+  quiet for `SCENE_IDLE_HOURS` (the rule that closes a scene), and only
+  outside quiet hours, a pause and `/quiet`: a card held back waits for
+  the next allowed moment rather than being dropped.
+- **What ✓ does.** Writes the fact through the same path the extractor
+  used (`source='extractor'`): a near-duplicate of something already
+  remembered is not written twice, and a correction supersedes the fact
+  it corrects. The card re-renders in place, ✓ and ✖ marking what is
+  decided. A tap on an item already decided, expired, or moved to a
+  newer card answers «Устарело.».
+- **What is not held.** Rules are still proposals, at any confidence,
+  as before. `/remember` is your own write and goes straight in. A fact
+  already in memory, or already waiting, is not asked about again.
+- **How long.** An unanswered fact expires after
+  `MEMORY_CANDIDATE_TTL_DAYS` (3); at most `MEMORY_CANDIDATE_MAX` (10)
+  wait at once, the oldest expiring first. A decided one is deleted 30
+  days after the decision. `/export` carries them, `/delete` empties
+  them and turns the switch off.
 
 ## Tests
 

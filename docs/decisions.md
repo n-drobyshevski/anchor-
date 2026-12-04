@@ -5021,3 +5021,41 @@ R1 of anchor-recall-skills-plan.md, after Hermes Agent's session search
 from how they said them (meaning, not words). Then the answer is a
 local embedding model, per the library's rule, not a hosted one, and
 still not the prompt.
+
+## Memory confirmation is one card a day
+
+R2 of anchor-recall-skills-plan.md, after Hermes Agent's approval gate
+on memory writes. With «Спрашивать перед записью» on, the extractor's
+facts wait for the user instead of being written
+(app/core/memory_confirm.py).
+
+- **A batched card, not a card per fact.** The extractor runs after
+  every exchange; a card each time would turn a conversation into a
+  stream of permission requests, and the user would learn to tap ✓
+  without reading, which is the opposite of the point. One list a day
+  is read.
+- **After the conversation, not during.** The card is due once the
+  dialog has been quiet for SCENE_IDLE_HOURS, the rule that closes a
+  scene. Scenes close lazily, when the next message arrives, so waiting
+  for the close itself would put the card in front of the user's next
+  message; the heartbeat reads the same silence directly instead.
+- **Held by `may_report_now`, not the outbound gate.** The card is the
+  bot asking permission, not Echo reaching out: it must respect pause,
+  /quiet and quiet hours, but it must not spend the outbound budget or
+  be refused by OUTBOUND_ENABLED, or the facts would expire unasked.
+- **✓ goes through `write_memory`.** Dedupe and supersede are the
+  extractor's own path, so a confirmed fact lands exactly where an
+  unconfirmed one would have.
+- **What stays as it was.** Rules were never auto-written and remain
+  proposals. `/remember` is the user's own write. With the switch off,
+  nothing changes, and turning it off holds nothing new while the facts
+  already waiting stay on their card.
+- **Short memory for the waiting room.** Pending facts expire after
+  three days, at most ten wait, and a decided row is deleted 30 days
+  after its decision: the decision lives on in `memory` (or nowhere,
+  for ✖), not in a second log of it.
+
+**Wrong if:** the card goes unanswered day after day and facts expire
+that the user would have kept. Then the default should be the other
+way round (written, with a daily «Я запомнил:» card to undo), which
+keeps the memory and still shows the user what went in.

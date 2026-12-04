@@ -295,6 +295,8 @@ async def _seed_everything(sessionmaker, *extra_update_ids: int) -> None:
                 role="persona", model="openai/gpt-4.1-nano", price_in=0.1, price_out=0.4
             )
         )
+        # R2: a fact held for the confirmation card.
+        session.add(models.MemoryCandidate(kind="preference", text=SECRET_TEXT, confidence=0.9))
         await session.commit()
 
     # L4: one of Echo's inbox writes (its gap and job are SET NULL, so

@@ -40,11 +40,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
-from app.core import memory, orders, proposal, redact
-from app.core.prompt import PERSONA_TRANSCRIPT_KINDS
 from app.core import clock as clock_module
-from app.core import safety_events
+from app.core import memory, memory_confirm, orders, proposal, redact, safety_events
 from app.core.clock import Clock
+from app.core.prompt import PERSONA_TRANSCRIPT_KINDS
 from app.core.scene import Deferred
 from app.core.spend import check_cap, priced
 from app.db.models import Journal, Memory, Message, SpendLedger, StateChange
@@ -384,11 +383,11 @@ class ExtractOutcome:
     """
 
     __slots__ = (
-        "memories",
+        "amendment_trial_id",
         "created",
         "expired",
+        "memories",
         "order_proposed",
-        "amendment_trial_id",
         "vault_pass_result",
     )
 
@@ -428,6 +427,9 @@ async def _apply(
     - identity/preference/event, confidence >= MEMORY_AUTOWRITE_MIN_CONF
                          -> a memory with source='extractor', deduped
                             per section 6. Below that confidence: dropped.
+    - the same, with «Спрашивать перед записью» on (R2)
+                         -> held as a `memory_candidate` for the daily
+                            card instead (app/core/memory_confirm.py).
     - kind `rule`        -> **never** written. Becomes a proposal, at any
                             confidence, because a rule is the user
                             instructing themselves and only they may
@@ -437,6 +439,7 @@ async def _apply(
     Redaction (app/core/redact.py) runs before any write.
     """
     outcome = ExtractOutcome()
+    confirm: bool | None = None  # read once, at the first fact that needs it
 
     if result["journal"] is not None:
         secret = redact.find_secret(result["journal"])
@@ -469,6 +472,22 @@ async def _apply(
 
         if item["confidence"] < settings.MEMORY_AUTOWRITE_MIN_CONF:
             logger.info("memory dropped, low confidence", extra={"kind": item["kind"]})
+            continue
+
+        if confirm is None:
+            confirm = await memory_confirm.confirming(session, settings)
+        if confirm:
+            # R2: «Спрашивать перед записью» is on -- held for the daily
+            # card (app/core/memory_confirm.py), written only on ✓.
+            await memory_confirm.hold(
+                session,
+                settings,
+                clock,
+                kind=item["kind"],
+                text=item["text"],
+                confidence=item["confidence"],
+                supersedes_id=item["supersedes_id"],
+            )
             continue
 
         row = await memory.write_memory(
@@ -637,8 +656,8 @@ __all__ = [
     "EXTRACT",
     "EXTRACT_PROMPT",
     "EXTRACT_SCHEMA",
-    "ExtractOutcome",
     "Deferred",
+    "ExtractOutcome",
     "build_input",
     "parse_json",
     "run_extract",

@@ -119,6 +119,7 @@ def _settings(
     planner_flows: bool = True,
     boards: bool = True,
     recall: bool = True,
+    memory_confirm: bool = True,
     **extra,
 ) -> Settings:
     """A deploy with the given feature flags. The defaults are the fully
@@ -141,6 +142,7 @@ def _settings(
         WEB_UI_ENABLED=links,
         GRAPH_PRUNE_ENABLED=graph,
         RECALL_ENABLED=recall,
+        MEMORY_CONFIRM_ENABLED=memory_confirm,
         PACKET_FORUMS="reddit.com" if packets else "",
         PACKET_GUIDES="example.com" if packets else "",
         PACKET_REF="ru.wikipedia.org" if packets else "",
@@ -190,7 +192,7 @@ def _view_samples() -> tuple[menu.MenuView, ...]:
             notes_consent=True, library_read=True, library_write=True,
             planner_status="active", planner_enabled=True, lens_code=True, lens_size=9,
             lens_today_reads=2, research_used=(1, 2, 3), grok_grants=1, web_sessions=2,
-            knowledge_notes=5, personal_notes=3,
+            knowledge_notes=5, personal_notes=3, memory_confirm=True,
             # Every role overridden, so ↩️ «По умолчанию» and the
             # shadow's «выкл» are drawn too.
             models=tuple(
@@ -672,6 +674,7 @@ def test_mem_layout():
     assert rows == [
         ["mn:a:memories", "mn:i:remember"],
         ["mn:i:find"],
+        ["mn:a:mem_confirm_on"],
         ["mn:i:pin", "mn:i:unpin"],
         ["mn:i:forget"],
         ["mn:a:mind", "mn:i:mind_add"],
@@ -1253,8 +1256,9 @@ def test_data_layout_and_the_sensitive_acts_are_telegram_only():
 def test_action_count_and_kinds():
     # 91 before runtime model choice (92 with PLANNER_FLOWS' «Потоки»,
     # 95 with board sync's status, preview and undo, 96 with recall's
-    # «Найти в прошлом»), plus a pick, ✏️ and ↩️ per role.
-    assert len(menu.ACTIONS) == 96 + 3 * len(llm_models.ROLES)
+    # «Найти в прошлом», 98 with memory confirmation's on/off), plus a
+    # pick, ✏️ and ↩️ per role.
+    assert len(menu.ACTIONS) == 98 + 3 * len(llm_models.ROLES)
     assert menu.KINDS == (menu.RUN, menu.PROMPT, menu.CONFIRM)
     for key, action in menu.ACTIONS.items():
         assert action.kind in menu.KINDS, key

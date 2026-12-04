@@ -132,3 +132,10 @@ def test_the_recall_clause_is_in_both_places():
     assert "/find" in PRIVACY_TEXT and "/find" in doc
     assert "запросы /find не сохраняются" in PRIVACY_TEXT
     assert "queries themselves are not stored" in doc
+
+
+def test_the_memory_confirmation_clause_is_in_both_places():
+    """R2: held facts, and how long a decided one is kept."""
+    doc = (pathlib.Path(__file__).resolve().parent.parent / "docs" / "privacy.md").read_text(encoding="utf-8")
+    assert "Спрашивать перед записью" in PRIVACY_TEXT and "Спрашивать перед записью" in doc
+    assert "30 дней после" in PRIVACY_TEXT and "30 days after" in doc

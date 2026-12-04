@@ -273,6 +273,10 @@ def _planner_flows(settings: Settings) -> bool:
     return settings.PLANNER_ENABLED and settings.PLANNER_FLOWS
 
 
+def _memory_confirm(settings: Settings) -> bool:
+    return settings.MEMORY_CONFIRM_ENABLED
+
+
 def _recall(settings: Settings) -> bool:
     return settings.RECALL_ENABLED
 
@@ -508,6 +512,10 @@ ACTIONS: dict[str, Action] = {
     # mem
     "memories": _run("🗂 Что я помню", "memories"),
     "find": _prompt("✏️ Найти в прошлом", "find", gate=_recall),
+    # R2: «Спрашивать перед записью». No command behind it (like
+    # hide_kb): the router's runners call app/core/memory_confirm.py.
+    "mem_confirm_on": _run("🙋 Спрашивать перед записью", gate=_memory_confirm, refresh="mem"),
+    "mem_confirm_off": _run("🙋 Записывать без вопросов", gate=_memory_confirm, refresh="mem"),
     "remember": _prompt("✏️ Запомнить", "remember"),
     "pin": _prompt("✏️ Закрепить №", "pin"),
     "unpin": _prompt("✏️ Открепить №", "unpin"),
@@ -1066,6 +1074,7 @@ class MenuView:
     lens_size: int | None = None
     lens_code: bool | None = None
     lens_today_reads: int | None = None
+    memory_confirm: bool = False
     grok_grants: int | None = None
     web_sessions: int | None = None
     models: tuple[ModelState, ...] = ()
@@ -1437,6 +1446,7 @@ def _render_mem(settings: Settings, *, web: bool, view: MenuView, origin: str | 
     for keys in (
         ("memories", "remember"),
         ("find",),
+        ("mem_confirm_off" if view.memory_confirm else "mem_confirm_on",),
         ("pin", "unpin"),
         ("forget",),
         ("mind", "mind_add"),
@@ -1445,7 +1455,10 @@ def _render_mem(settings: Settings, *, web: bool, view: MenuView, origin: str | 
     ):
         _add(rows, _row(settings, web, *keys))
     rows.append(_nav_row("mem"))
-    return Section(title=MEM_TITLE, hint=None, table_rows=None, rows=rows)
+    hint = None
+    if _memory_confirm(settings):
+        hint = f"Спрашивать перед записью: {_on_off(view.memory_confirm)}"
+    return Section(title=MEM_TITLE, hint=hint, table_rows=None, rows=rows)
 
 
 def _render_research(settings: Settings, *, web: bool, view: MenuView, origin: str | None) -> Section:

@@ -53,6 +53,7 @@ from app.db.models import (
     NotebookEntry,
     Outbound,
     Message,
+    MemoryCandidate,
     PendingMemory,
     PersonaAmendment,
     PersonaVersion,
@@ -176,6 +177,8 @@ async def _seed_everything(sessionmaker, *update_ids: int) -> None:
                 # 5b.
                 NotebookEntry(kind="observation", text="заметка", source="anchor"),
                 PendingMemory(text="незавершённая заметка"),
+                # R2: a fact held for the confirmation card.
+                MemoryCandidate(kind="preference", text="не пьёт кофе", confidence=0.9),
                 Checkin(local_date=today, day_rating=4),
                 Proposal(field="due_action", value="что-то"),
                 Journal(local_date=today, text="запись"),

@@ -220,7 +220,7 @@ class Job(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     status: Mapped[str] = mapped_column(
-        String, nullable=False, default="pending", server_default=text("'pending'")
+        String, nullable=False, default="pending", server_default=sa.text("'pending'")
     )
     attempts: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
@@ -457,6 +457,14 @@ class UserState(Base):
     notes_warned_until: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    # R2, memory confirmation (anchor-recall-skills-plan.md section 4):
+    # «Спрашивать перед записью». Off is the old behaviour (the extractor
+    # writes); on, its facts wait in `memory_candidate` for a daily card,
+    # and `memory_card_on` is the local date of the last card sent.
+    memory_confirm: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    memory_card_on: Mapped[datetime.date | None] = mapped_column(Date)
 
     __table_args__ = (
         CheckConstraint("id = 1", name="ck_user_state_id_singleton"),
@@ -738,6 +746,59 @@ class PendingMemory(Base):
     )
 
 
+class MemoryCandidate(Base):
+    """A fact the extractor would have written, held for the user (R2).
+
+    anchor-recall-skills-plan.md section 4, app/core/memory_confirm.py.
+    Only while «Спрашивать перед записью» is on: identity, preference and
+    event facts at or above MEMORY_AUTOWRITE_MIN_CONF, past the secret
+    check, wait here instead of in `memory`. A daily card lists the
+    pending ones; ✓ writes through app/core/memory.write_memory (dedupe,
+    supersede) and records the row it wrote in `memory_id`, ✖ rejects.
+    Pending ones expire after MEMORY_CANDIDATE_TTL_DAYS; decided ones
+    are deleted 30 days after their decision. Rules never come here:
+    they stay proposals, as before.
+    """
+
+    __tablename__ = "memory_candidate"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    text: Mapped[str] = mapped_column(String, nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    supersedes_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("memory.id", ondelete="SET NULL")
+    )
+    state: Mapped[str] = mapped_column(
+        String, nullable=False, default="pending", server_default=sa.text("'pending'")
+    )
+    # The Telegram message of the card it is listed on; a tap from any
+    # other message is stale.
+    card_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    memory_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("memory.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    decided_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind in ('identity', 'preference', 'event')", name="ck_memory_candidate_kind"
+        ),
+        CheckConstraint(
+            "state in ('pending', 'accepted', 'rejected', 'expired')",
+            name="ck_memory_candidate_state",
+        ),
+        CheckConstraint("char_length(text) <= 300", name="ck_memory_candidate_text"),
+        CheckConstraint(
+            "(state = 'pending') = (decided_at IS NULL)", name="ck_memory_candidate_decided"
+        ),
+        Index("ix_memory_candidate_state_created", "state", "created_at"),
+    )
+
+
 class Journal(Base):
     """One neutral sentence per notable exchange (phase-2 plan section 8).
 
@@ -792,7 +853,7 @@ class Proposal(Base):
     value: Mapped[str] = mapped_column(String, nullable=False)
     reason: Mapped[str | None] = mapped_column(String)
     status: Mapped[str] = mapped_column(
-        String, nullable=False, default="pending", server_default=text("'pending'")
+        String, nullable=False, default="pending", server_default=sa.text("'pending'")
     )
     tg_message_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime.datetime] = mapped_column(
@@ -1025,7 +1086,7 @@ class PlannerAction(Base):
     kind: Mapped[str] = mapped_column(String, nullable=False)
     payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
     status: Mapped[str] = mapped_column(
-        String, nullable=False, default="pending", server_default=text("'pending'")
+        String, nullable=False, default="pending", server_default=sa.text("'pending'")
     )
     tg_message_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime.datetime] = mapped_column(

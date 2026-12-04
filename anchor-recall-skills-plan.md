@@ -208,6 +208,13 @@ held back.
   «Устарело.», as proposals do. At most `MEMORY_CANDIDATE_MAX` (10) pending at once; past
   that, the oldest expires.
 
+*As built:* the card is due once the dialog has been quiet for `SCENE_IDLE_HOURS` (scenes
+close lazily, on the next message, so the heartbeat reads the same silence directly), and it
+waits for `may_report_now` (pause, `/quiet`, quiet hours) rather than the outbound gate, so it
+spends no outbound budget. The candidate keeps the memory it would supersede
+(`supersedes_id`) and the one ✓ wrote (`memory_id`) instead of a `scene_id`
+(docs/decisions.md, "Memory confirmation is one card a day").
+
 ### 4.4 Data
 
 `memory_candidate` goes into `PURGED_TABLES` (`app/core/purge.py`), into `/export`

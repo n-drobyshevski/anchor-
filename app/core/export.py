@@ -57,11 +57,12 @@ from app.db.models import (
     InterestTopic,
     Journal,
     LlmModelOverride,
+    Memory,
+    MemoryCandidate,
+    Message,
     NotebookEntry,
     Obligation,
     Outbound,
-    Memory,
-    Message,
     PersonaAmendment,
     PlannerAction,
     PlannerSnapshot,
@@ -76,9 +77,9 @@ from app.db.models import (
     StudyClip,
     StudyJob,
     UserState,
-    WeeklyReview,
     VaultFile,
     VaultHold,
+    WeeklyReview,
     WelfareShadow,
 )
 
@@ -210,6 +211,9 @@ EXPORTED_MODELS = (
     # Board sync, subtasks: the tracked subtask pairs, each with the
     # subtask text last synced. User data like board_pair.
     BoardSubPair,
+    # R2: facts the extractor held for the confirmation card, pending or
+    # decided (kept 30 days after a decision). The user's own facts.
+    MemoryCandidate,
 )
 
 FILENAME_TEMPLATE = "anchor-export-{date}.json"

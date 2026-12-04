@@ -60,6 +60,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.core import turn
 from app.core import access_windows
+from app.core import memory_confirm
 from app.core import clock as clock_module
 from app.core.clock import Clock, SystemClock
 from app.core import checkin as checkin_core
@@ -103,6 +104,7 @@ from app.tg import garden as garden_ui
 from app.tg import grok as grok_ui
 from app.tg import idle as idle_ui
 from app.tg import interests as interests_ui
+from app.tg import memory_confirm as memory_confirm_ui
 from app.tg import recall as recall_ui
 from app.tg import graph as graph_ui
 from app.tg import access_windows as access_windows_ui
@@ -151,7 +153,8 @@ PRIVACY_TEXT = (
     "Что хранится и где: сообщения, память, заметки, чек-ины, журнал, "
     "договорённости и настройки — в базе Postgres на Railway. Там же полнотекстовый "
     "индекс сообщений и итогов разговоров для /find (только в Telegram); сами "
-    "запросы /find не сохраняются.\n"
+    "запросы /find не сохраняются. Если включено «Спрашивать перед записью», "
+    "факты для памяти ждут твоего ответа в базе: до решения и 30 дней после.\n"
     "Запросы к модели идут через OpenRouter с запретом на сбор данных "
     "(data collection: deny); сам провайдер модели хранит данные по своим "
     "правилам.\n"
@@ -793,6 +796,7 @@ def build_router(
             lens_size=lens_counts[0] if lens_counts else None,
             lens_code=lens_counts[1] if lens_counts else None,
             lens_today_reads=lens_counts[2] if lens_counts else None,
+            memory_confirm=bool(user_state.memory_confirm),
             grok_grants=grok_grants,
             web_sessions=web_sessions,
             models=models,
@@ -2402,6 +2406,20 @@ def build_router(
 
         return run
 
+    def _menu_memory_confirm(on: bool):
+        """R2's «Спрашивать перед записью» switch (app/core/memory_confirm.py)."""
+
+        async def run(message: Message, event_update: Update) -> None:
+            if not settings.MEMORY_CONFIRM_ENABLED:
+                await _reply_once(message, event_update.update_id, memory_confirm_ui.DISABLED)
+                return
+            async with sessionmaker() as session:
+                await memory_confirm.set_confirm(session, on)
+            reply = memory_confirm_ui.SWITCHED_ON if on else memory_confirm_ui.SWITCHED_OFF
+            await _reply_once(message, event_update.update_id, reply)
+
+        return run
+
     async def _menu_hide_kb(message: Message, event_update: Update) -> None:
         del event_update  # a fixed reply, nothing to gate or store.
         await message.answer(HIDE_KB_REPLY, reply_markup=ReplyKeyboardRemove())
@@ -2666,6 +2684,8 @@ def build_router(
         "out": out,
         "in": resume,
         "hide_kb": _menu_hide_kb,
+        "mem_confirm_on": _menu_memory_confirm(True),
+        "mem_confirm_off": _menu_memory_confirm(False),
         "quiet_30m": _fixed(quiet, "quiet", "30m"),
         "quiet_2h": _fixed(quiet, "quiet", "2h"),
         "quiet_8h": _fixed(quiet, "quiet", "8h"),
@@ -3391,6 +3411,21 @@ def build_router(
             message_text=getattr(callback.message, "text", None),
             data=callback.data,
             client_factory=VaultClient.from_settings,
+        )
+
+    @router.callback_query(F.data.startswith(memory_confirm_ui.CALLBACK_PREFIX))
+    async def memory_confirm_decision(callback: CallbackQuery) -> None:
+        """`mc:a:<id>` / `mc:r:<id>` / `mc:A` / `mc:R` -- R2's
+        «Я бы запомнил:» card (app/tg/memory_confirm.py)."""
+        await memory_confirm_ui.handle_callback(
+            sessionmaker,
+            settings,
+            clock,
+            callback.bot,
+            callback_id=callback.id,
+            chat_id=callback.message.chat.id,
+            message_id=callback.message.message_id,
+            data=callback.data,
         )
 
     @router.callback_query(F.data.startswith("p:"))

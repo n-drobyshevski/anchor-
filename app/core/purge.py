@@ -36,14 +36,16 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import delete as sql_delete, text as sql_text, update as sql_update
+from sqlalchemy import delete as sql_delete
+from sqlalchemy import text as sql_text
+from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.clock import Clock
 from app.config import Settings
+from app.core.clock import Clock
 from app.core.state import STATE_ID, record_change
-from app.db.models import Job, StudyJob, UserState
 from app.db.jobs import enqueue_job
+from app.db.models import Job, StudyJob, UserState
 from app.vault.epoch import new_epoch
 from app.vault.kinds import VAULT_PURGE, VAULT_PURGE_DEDUP_KEY
 
@@ -107,6 +109,8 @@ PURGED_TABLES = (
     "job",
     "telegram_update",
     "pending_memory",
+    # R2: facts held for the daily confirmation card.
+    "memory_candidate",
     # 3a: every proactive message ever planned, sent, skipped or
     # cancelled. Purged, not kept: it is a record of what the bot said
     # to this user and when, which is exactly what "delete all my data"
@@ -352,6 +356,9 @@ def reset_values(settings: Settings, clock: Clock) -> dict:
         "notes_consent": False,
         "notes_consent_until": None,
         "notes_warned_until": None,
+        # R2: «Спрашивать перед записью» back to off, today's card unsent.
+        "memory_confirm": False,
+        "memory_card_on": None,
         "updated_at": clock.now_utc(),
     }
 
