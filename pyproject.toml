@@ -22,12 +22,16 @@ dev = [
     "pip-audit>=2.10.1",
     "pytest>=8.3,<9",
     "pytest-asyncio>=1.4.0,<2",
+    "pytest-xdist>=3.6,<4",
 ]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# Only matters under -n (pytest-xdist): keeps the xdist_group tests,
+# which share the cluster-wide anchor_lens role, on one worker.
+addopts = "--dist loadgroup"
 
 [build-system]
 requires = ["hatchling"]

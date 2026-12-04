@@ -31,12 +31,16 @@ which a rolled-back-per-test transaction would hide from each other.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime
+import fcntl
 import os
 import random
 import shutil
 import string
 import subprocess
+import tempfile
+import threading
 import urllib.parse
 import warnings
 from pathlib import Path
@@ -58,7 +62,6 @@ from aiogram.methods import (
     TelegramMethod,
 )
 from aiogram.types import Message as TgMessage
-from sqlalchemy import text
 
 from app.core.clock import FrozenClock, SystemClock, combine_local
 from app.db.models import Base
@@ -102,6 +105,51 @@ def _admin_host_port() -> tuple[str, int]:
     return parsed.hostname or "127.0.0.1", parsed.port or 5432
 
 
+# --- running in parallel (pytest -n auto) -----------------------------------
+#
+# Each xdist worker gets its own throwaway database, so tests in
+# different workers never see each other's rows. What they do share is
+# the cluster: the roles `anchor_debug` and `anchor_lens` exist once for
+# every database. The migrations create (and their downgrades drop)
+# them, and `/lens code on|off` flips `anchor_lens` LOGIN, and Postgres
+# refuses two concurrent changes to one role ("tuple concurrently
+# updated"). So:
+#
+# - every alembic run takes CLUSTER_LOCK, a file lock all workers share;
+# - the tests that flip the role run on one worker (`xdist_group`, which
+#   needs `--dist loadgroup`, set in pyproject.toml) and hold the same
+#   lock while they run.
+
+CLUSTER_LOCK = Path(tempfile.gettempdir()) / "anchor-tests-cluster.lock"
+LENS_ROLE_FILES = frozenset({"test_lens_commands.py", "test_menu_flows.py"})
+
+
+@contextlib.contextmanager
+def cluster_lock():
+    """Held across every change to cluster-wide state; see above."""
+    with CLUSTER_LOCK.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def pytest_collection_modifyitems(config, items):
+    for item in items:
+        if item.path.name in LENS_ROLE_FILES:
+            item.add_marker(pytest.mark.xdist_group("lens_role"))
+
+
+@pytest.fixture(autouse=True)
+def _lens_role_lock(request):
+    if request.node.path.name not in LENS_ROLE_FILES:
+        yield
+        return
+    with cluster_lock():
+        yield
+
+
 def _run_alembic_upgrade(database_url: str) -> None:
     """Run `alembic upgrade head` programmatically against `database_url`.
 
@@ -117,7 +165,8 @@ def _run_alembic_upgrade(database_url: str) -> None:
     try:
         cfg = Config(str(REPO_ROOT / "alembic.ini"))
         cfg.set_main_option("script_location", str(REPO_ROOT / "migrations"))
-        command.upgrade(cfg, "head")
+        with cluster_lock():
+            command.upgrade(cfg, "head")
     finally:
         if prior is None:
             os.environ.pop("DATABASE_URL", None)
@@ -194,9 +243,107 @@ def test_database_url() -> str:
         asyncio.run(_drop())
 
 
+# Derived from the metadata rather than hand-listed. The hand-written
+# list had silently gone stale twice: `outbound` (3a) survived only
+# because it FKs `message` and got caught by CASCADE, and
+# `safety_event` (H2) has no FK at all, so its rows leaked between
+# tests in the same file and made assertions pass or fail depending on
+# test order.
+_TABLES = tuple(t.name for t in Base.metadata.sorted_tables)
+_NON_EMPTY = " UNION ALL ".join(
+    f"SELECT '{name}' WHERE EXISTS (SELECT 1 FROM \"{name}\")" for name in _TABLES
+)
+# The tables whose id sequence a test advanced, even if the rows it
+# numbered are gone again: pg_sequences shows last_value NULL once a
+# sequence is restarted and not used since.
+_USED_SEQUENCES = (
+    "SELECT d.refobjid::regclass::text, s.schemaname || '.' || s.sequencename "
+    "FROM pg_sequences s "
+    "JOIN pg_namespace n ON n.nspname = s.schemaname "
+    "JOIN pg_class c ON c.relname = s.sequencename AND c.relnamespace = n.oid "
+    "JOIN pg_depend d ON d.objid = c.oid AND d.deptype IN ('a', 'i') "
+    "WHERE s.schemaname = 'public' AND s.last_value IS NOT NULL"
+)
+
+
+class _Cleaner:
+    """Empties the test database between tests, on one connection.
+
+    The end state is what `TRUNCATE <every table> RESTART IDENTITY
+    CASCADE` left -- every table empty, every id sequence at its start --
+    but that statement cost ~90 ms a test, more than most tests
+    themselves: TRUNCATE gives each table a new file on disk, and a fresh
+    connection per test loaded the catalog for all 65 first. Now:
+
+    - one connection for the whole run, on its own thread and event loop
+      (each test has its own loop, and an asyncpg connection is bound to
+      one);
+    - only the tables a test left rows in are emptied, with DELETE, and
+      only the sequences it advanced are restarted;
+    - the foreign keys are not checked during the deletes
+      (`session_replication_role = replica`): every table holding a row
+      is emptied, so none can dangle, and the order stops mattering --
+      `message` <-> `outbound` reference each other.
+
+    ~7 ms. That setting needs a superuser, which the local cluster and
+    CI's are; on a TEST_DATABASE_URL without one, the touched tables are
+    truncated instead (~25 ms).
+    """
+
+    def __init__(self, dsn: str) -> None:
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
+        self._thread.start()
+        # No statement cache: a test may change the schema under it.
+        self._conn = self._call(asyncpg.connect(dsn, statement_cache_size=0))
+        self._superuser = self._call(
+            self._conn.fetchval("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+        )
+
+    def _call(self, coro):
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
+
+    async def _clean(self) -> None:
+        tables = sorted(row[0] for row in await self._conn.fetch(_NON_EMPTY))
+        sequences = await self._conn.fetch(_USED_SEQUENCES)
+        if self._superuser:
+            async with self._conn.transaction():
+                await self._conn.execute("SET LOCAL session_replication_role = replica")
+                for name in tables:
+                    await self._conn.execute(f'DELETE FROM "{name}"')
+                for row in sequences:
+                    await self._conn.execute(f"ALTER SEQUENCE {row[1]} RESTART")
+            return
+        touched = set(tables) | {row[0].strip('"') for row in sequences}
+        touched &= set(_TABLES)
+        if touched:
+            names = ", ".join(f'"{name}"' for name in sorted(touched))
+            await self._conn.execute(f"TRUNCATE TABLE {names} RESTART IDENTITY CASCADE")
+
+    def clean(self) -> None:
+        self._call(self._clean())
+
+    def close(self) -> None:
+        try:
+            self._call(self._conn.close())
+        finally:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._thread.join()
+            self._loop.close()
+
+
+@pytest.fixture(scope="session")
+def _cleaner(test_database_url: str):
+    cleaner = _Cleaner(test_database_url.replace("postgresql+asyncpg://", "postgresql://", 1))
+    try:
+        yield cleaner
+    finally:
+        cleaner.close()
+
+
 @pytest_asyncio.fixture()
-async def sessionmaker(test_database_url: str):
-    """A fresh engine/sessionmaker per test, truncated at teardown.
+async def sessionmaker(test_database_url: str, _cleaner: _Cleaner):
+    """A fresh engine/sessionmaker per test, emptied at teardown.
 
     A fresh engine per test avoids binding asyncpg connections to an
     event loop other than the current test's (pytest-asyncio's default
@@ -206,19 +353,8 @@ async def sessionmaker(test_database_url: str):
     try:
         yield maker
     finally:
-        async with maker() as session:
-            # Derived from the metadata rather than hand-listed. The
-            # hand-written list had silently gone stale twice: `outbound`
-            # (3a) survived only because it FKs `message` and got caught
-            # by CASCADE, and `safety_event` (H2) has no FK at all, so
-            # its rows leaked between tests in the same file and made
-            # assertions pass or fail depending on test order.
-            tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
-            await session.execute(
-                text(f"TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE")
-            )
-            await session.commit()
         await engine.dispose()
+        _cleaner.clean()
 
 
 class FakeSession(BaseSession):

@@ -18,7 +18,13 @@ import subprocess
 import asyncpg
 import pytest
 
-from tests.conftest import REPO_ROOT, _admin_dsn, _admin_host_port, _find_pg_isready
+from tests.conftest import (
+    REPO_ROOT,
+    _admin_dsn,
+    _admin_host_port,
+    _find_pg_isready,
+    cluster_lock,
+)
 
 BEFORE_8E = "b8d24f6e0a17"
 
@@ -32,7 +38,8 @@ def _alembic(database_url: str, action: str, revision: str) -> None:
     try:
         cfg = Config(str(REPO_ROOT / "alembic.ini"))
         cfg.set_main_option("script_location", str(REPO_ROOT / "migrations"))
-        getattr(command, action)(cfg, revision)
+        with cluster_lock():
+            getattr(command, action)(cfg, revision)
     finally:
         if prior is None:
             os.environ.pop("DATABASE_URL", None)

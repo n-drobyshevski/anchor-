@@ -23,8 +23,6 @@ from app.db.models import Job, OauthConnection, UserState, VaultFile
 from app.tg import access_windows as access_windows_ui
 from app.web import ingress
 
-pytestmark = pytest.mark.asyncio
-
 DAY = datetime.timedelta(days=1)
 HOUR = datetime.timedelta(hours=1)
 

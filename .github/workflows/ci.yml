@@ -60,8 +60,9 @@ jobs:
           sudo apt-get install -y -qq postgresql-client-18
           /usr/lib/postgresql/18/bin/pg_dump --version
 
+      # In parallel (pytest-xdist): README, Tests -> Speed.
       - name: Run tests
-        run: uv run pytest -q
+        run: uv run pytest -q -n auto
 
       - name: eval dry run
         run: uv run python -m eval.run --dry-run

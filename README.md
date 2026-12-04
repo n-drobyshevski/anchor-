@@ -1711,7 +1711,7 @@ saves than v1 across three runs, and at most one more miss.
 ```bash
 sudo scripts/setup-postgres.sh   # once, if you have no PostgreSQL 18
 export ANCHOR_ADMIN_DATABASE_URL="postgresql://anchor:anchor@127.0.0.1:5433/postgres"
-uv run pytest
+uv run pytest -n auto              # in parallel, one worker per core
 uv run --directory vaultd pytest   # the vault service: no database, no network
 ```
 
@@ -1726,6 +1726,21 @@ session. Set `TEST_DATABASE_URL` to point tests at a specific database
 instead, or `ANCHOR_ADMIN_DATABASE_URL` to choose which cluster the
 throwaway database is created on. If no cluster is reachable,
 DB-dependent tests are skipped.
+
+**Speed.** `-n auto` (pytest-xdist) runs the suite on every core: about
+3½ minutes on four, against 16 sequentially before the cleanup below.
+Each worker gets its own throwaway database. What workers share is the
+cluster's two roles, `anchor_debug` and `anchor_lens`, so every alembic
+run takes a file lock, and the tests that flip `anchor_lens` LOGIN
+(`/lens code`) run on one worker under the same lock (`xdist_group`,
+with `--dist loadgroup` set in pyproject.toml). Between tests the
+database is emptied by DELETE of only the tables the test wrote to, on
+one session-long connection, with foreign keys unchecked for the
+moment: ~7 ms, where TRUNCATE of all 65 tables cost ~90 ms a test
+(tests/conftest.py, `_Cleaner`). That needs a superuser, which the
+local and CI clusters are; on a `TEST_DATABASE_URL` without one it
+falls back to TRUNCATE of the touched tables. Plain `uv run pytest`
+still works and runs everything in one process.
 
 **Version and locale.** Production runs PostgreSQL 18 (Railway's
 `postgres-ssl:18`), so the fixture prefers an 18 cluster and warns on
