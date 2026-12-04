@@ -151,11 +151,12 @@ async def test_set_library_off_without_the_write_coupling_would_be_caught(sessio
     from app.core.clock import Clock
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    async def _broken_set_library(session: AsyncSession, clock: Clock, on: bool):
+    async def _broken_set_library(session: AsyncSession, clock: Clock, on: bool, *, until=None):
         connection = await oauth_store.current_connection(session, clock)
         if connection is None:
             return None
         connection.library_read = on
+        connection.library_until = until
         # deliberately drop the "on is False also clears write" line
         await session.commit()
         return connection

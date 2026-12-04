@@ -26,8 +26,10 @@ and that both name Obsidian (8e).
   -- the cards and links themselves stay.
 - Obsidian notes are read only when you have marked them: personal ones
   only for the conversation with you, never for search or research;
-  knowledge ones as reference material, and with `/claude library on`
-  Claude can search them (what it finds goes to Anthropic), and with
+  knowledge ones as reference material. Reading notes at all (`/vault notes on`)
+  lasts 14 days unless you extend it, and when it lapses everything read from
+  them is deleted, as with `/vault notes off`. With `/claude library on`, also for
+  14 days at a time, Claude can search them (what it finds goes to Anthropic), and with
   `/claude library write on` change them (undo: `/claude undo`). Lens
   notes can be read by Claude Code while `/lens code on`
   (what it reads goes to Anthropic), together with

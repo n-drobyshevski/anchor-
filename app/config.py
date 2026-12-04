@@ -405,6 +405,20 @@ class Settings(BaseSettings):
             raise ValueError("BOARD_SYNC_CREATES_PER_PASS must be 1-100")
         return value
 
+    @field_validator("NOTES_WINDOW_DAYS", "CLAUDE_LIBRARY_WINDOW_DAYS")
+    @classmethod
+    def _access_window_days_in_range(cls, value: int, info) -> int:
+        if not 1 <= value <= 90:
+            raise ValueError(f"{info.field_name} must be 1-90, got {value}")
+        return value
+
+    @field_validator("ACCESS_WINDOW_REMIND_H")
+    @classmethod
+    def _access_window_remind_in_range(cls, value: int, info) -> int:
+        if not 1 <= value <= 72:
+            raise ValueError(f"{info.field_name} must be 1-72, got {value}")
+        return value
+
     @field_validator("MODEL_CATALOG_TTL_H")
     @classmethod
     def _model_catalog_ttl_at_least_one(cls, value: int, info) -> int:
@@ -836,6 +850,14 @@ class Settings(BaseSettings):
     # File reads one window may serve; above it `/code/v1/file` answers
     # 429 until the window closes. 1 to 20000.
     CODE_FILES_PER_WINDOW: int = 2000
+
+    # Access windows (docs/decisions.md, "Access windows for notes and
+    # the library"): `/vault notes on` and `/claude library on` open for
+    # this many days, 1 to 90, and lapse as `off` does. A reminder with
+    # «Продлить» goes out ACCESS_WINDOW_REMIND_H hours (1 to 72) before.
+    NOTES_WINDOW_DAYS: int = 14
+    CLAUDE_LIBRARY_WINDOW_DAYS: int = 14
+    ACCESS_WINDOW_REMIND_H: int = 24
 
     # The three /study packets. Comma-separated domains, parsed by the
     # validator below. GUIDES ships empty and /study guides refuses

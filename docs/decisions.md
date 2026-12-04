@@ -4928,3 +4928,59 @@ profile or a Project's instructions).
 digest stop meaning anything, or the retries make answers slow. Then
 the "when" sentence narrows (to questions the user marks, say), and the
 user's own instruction is the place to widen it again.
+
+---
+
+## Access windows for notes and the library
+
+`/vault notes on` and `/claude library on` were standing switches: once
+on, they stayed on until the user turned them off. The user asked for
+both to become two-week windows, and chose, knowing the cost, that the
+notes window lapses exactly as `/vault notes off` does.
+
+- **Fourteen days, from `on`.** `NOTES_WINDOW_DAYS` and
+  `CLAUDE_LIBRARY_WINDOW_DAYS`, 14 each, 1 to 90. `on` while on extends
+  the window from now, so the command and the button do the same thing.
+  The migration gave every switch that was on a window from the deploy:
+  nothing closes on deploy, and nothing stays open for good.
+- **One reminder, the day before.** `ACCESS_WINDOW_REMIND_H` (24) hours
+  before the end, one message says what will happen, with «Продлить на
+  14 дн.» (`aw:e:n`, `aw:e:l`). `*_warned_until` records the `until` it
+  was sent for, so an extended window gets a reminder of its own. The
+  reminder waits for `may_report_now` (pause, `/quiet`, quiet hours) and
+  is dropped only once the window has lapsed. The button is an access
+  decision, so the web chat refuses it, like `/claude` and `/vault code`.
+- **The lapse does not wait.** At the end the switch is turned off
+  whatever the hour, and only the notice saying so waits for an allowed
+  moment. It is skipped if the user turned the switch on again in the
+  meantime.
+- **Notes lapse as `off`.** That is app/vault/consent.py's
+  `set_notes_consent(False)`: every note file row, both chunk tables,
+  the lens notes and links, and the garden's runs and gaps are deleted in
+  one transaction. The lens, the weekly review's lens round, lens
+  reflection, interest suggestions from the lens and the library all stop
+  until the next `on`, which rebuilds the index from the vault. Keeping
+  the index while refusing reads was rejected: 8e's invariant is that
+  there is never a moment with consent off and anything derived from
+  notes still stored.
+- **The library is also checked at read time.** `access_windows.
+  library_open` is the Claude connector's gate, so the library closes
+  on the minute whatever the job queue is doing. Notes are closed by the
+  job, at most a minute or two late: the notes gate is a SQL join on
+  `user_state.notes_consent` in many queries, and that flag stays the
+  one switch they read.
+- **Jobs name the window they were queued for.** Every `access_window`
+  job carries its `until` (and the connection's id). A job for a window
+  that was since extended, turned off or replaced does nothing, so a
+  lapse can never close the window that replaced it.
+- **Writers stay where they were.** app/vault/consent.py remains the
+  vault package's only user_state writer, now of the consent and its two
+  timestamps (tests/test_vault_isolation.py), and app/web/oauth_store.py
+  remains the only writer of `oauth_connection`.
+  app/core/access_windows.py decides; app/tg/access_windows.py sends.
+
+**Wrong if:** rebuilding the index every two weeks costs more than it
+protects, for example when a large vault takes long to reindex, or the
+lens garden loses state the user wanted. Then the notes window could
+lapse into a "paused" state instead, but only with a new invariant that
+says what may be kept while paused, and why that is not consent.

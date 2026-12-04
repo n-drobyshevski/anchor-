@@ -446,6 +446,17 @@ class UserState(Base):
     notes_consent: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    # Access windows (docs/decisions.md, "Access windows for notes and
+    # the library"): when the consent above lapses, and the `until` a
+    # "closes tomorrow" reminder was already sent for. Both null while
+    # consent is off. Written only by app/vault/consent.py and
+    # app/core/access_windows.py.
+    notes_consent_until: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    notes_warned_until: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
 
     __table_args__ = (
         CheckConstraint("id = 1", name="ck_user_state_id_singleton"),
@@ -1400,8 +1411,10 @@ class OauthConnection(Base):
     never moves it. Only app/web/oauth_store.py writes this table.
 
     `library_read` (C3, connector plan sections 6 and 9) is a standing
-    switch, not a window: while true and the connection is alive,
-    `search_library` works with no `/claude` window open at all. A new
+    switch, not a `/claude` window: while true, the connection is alive
+    and `library_until` has not passed, `search_library` works with no
+    `/claude` window open at all. Since the access windows, `/claude
+    library on` opens it for CLAUDE_LIBRARY_WINDOW_DAYS (14). A new
     connection starts with it off; app/tg/claude.py's `/claude library
     on|off` is the only writer besides the disconnect/revoke paths that
     zero every column here.
@@ -1426,6 +1439,13 @@ class OauthConnection(Base):
     )
     library_write: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    # Access windows: when `library_read` (and with it `library_write`)
+    # lapses, and the `until` a reminder was already sent for. Null
+    # while the library is off.
+    library_until: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
+    library_warned_until: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True)
     )
 
     __table_args__ = (

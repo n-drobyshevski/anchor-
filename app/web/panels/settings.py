@@ -37,6 +37,7 @@ import logging
 from aiohttp import web
 from sqlalchemy import select
 
+from app.core import access_windows
 from app.core import checkin as checkin_core
 from app.core.idle import CONSOLIDATE, REFLECT
 from app.core.idle.digest import WINDOW_24H, WINDOWS, build_digest
@@ -132,7 +133,9 @@ async def post_notes(request: web.Request) -> web.Response:
 
     async with sessionmaker() as session:
         await checkin_core.clear_awaiting(session)
-        await vault_consent.set_notes_consent(session, on)
+        await vault_consent.set_notes_consent(
+            session, on, until=access_windows.notes_until(settings, clock) if on else None
+        )
         dto = await _settings_dto(session, settings, clock)
     logger.info("notes consent set from the web", extra={"event": "web_notes_on" if on else "web_notes_off"})
     hub.publish_invalidate("settings")

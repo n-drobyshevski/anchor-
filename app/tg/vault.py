@@ -106,6 +106,13 @@ NOTES_ON_REPLY = (
     "(и папки из Anchor/settings.md). Личные — только для разговора; знания — ещё и как "
     "справка. /vault notes off — забыть всё прочитанное."
 )
+# Access windows (app/core/access_windows.py): the reply and the status
+# line name when the window lapses. «Продлить» comes the day before.
+NOTES_WINDOW_SUFFIX = (
+    "\n\nОткрыто на {days} дн., до {until}. За сутки до конца напомню — можно будет продлить; "
+    "если не продлить, заметки выключатся и всё прочитанное удалится."
+)
+NOTES_UNTIL = " · до {until}"
 NOTES_OFF_REPLY = "Заметки выключены: всё, что Echo прочитал из заметок, удалено."
 VAULT_USAGE = (
     "Команды: /vault — состояние, /vault notes on — читать заметки, /vault notes off — забыть их, "
@@ -150,15 +157,26 @@ def format_settings_line(settings_state: str, knowledge_roots: tuple[str, ...] =
     return NOTES_ROOTS_LIST.format(roots=text)
 
 
-def format_notes_line(consent: bool, notes: vault_status.NotesOverview | None) -> str | None:
-    """The notes line, or None when there is nothing true to say."""
+def format_until(moment: datetime.datetime | None, timezone: str) -> str | None:
+    """A window's end for the user: «18.12», in their time zone."""
+    if moment is None:
+        return None
+    return f"{clock_module.to_local(moment, timezone):%d.%m}"
+
+
+def format_notes_line(
+    consent: bool, notes: vault_status.NotesOverview | None, until: str | None = None
+) -> str | None:
+    """The notes line, or None when there is nothing true to say.
+    `until` is the window's end, already formatted for the user."""
     if not consent:
         return NOTES_OFF_LINE
     if notes is None:
         return None
+    suffix = NOTES_UNTIL.format(until=until) if until else ""
     if notes.settings == "invalid":
         return NOTES_SETTINGS_INVALID_LINE
-    line = NOTES_COUNTS.format(personal=notes.personal, knowledge=notes.knowledge)
+    line = NOTES_COUNTS.format(personal=notes.personal, knowledge=notes.knowledge) + suffix
     check = []
     if notes.conflict:
         check.append(NOTES_CHECK_CONFLICT.format(n=notes.conflict))

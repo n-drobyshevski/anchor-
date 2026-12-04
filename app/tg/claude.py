@@ -32,6 +32,7 @@ from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.config import Settings
+from app.core import access_windows
 from app.core import clock as clock_module
 from app.core import claude_write_limits as write_limits
 from app.core import grants
@@ -88,6 +89,12 @@ LIBRARY_LINE_READ_WRITE = "Библиотека: включена · запис�
 LIBRARY_NO_CONNECTION = "Нет подключения. Сначала подключи Claude: /claude"
 LIBRARY_USAGE = "/claude library on|off"
 LIBRARY_SET_ON = "Библиотека включена. Читать её Claude может без окна, пока подключение живо."
+# Access windows (app/core/access_windows.py): the library is open for
+# CLAUDE_LIBRARY_WINDOW_DAYS, and the status line says until when.
+LIBRARY_WINDOW_SUFFIX = (
+    " Открыто на {days} дн., до {until}. За сутки до конца напомню — можно будет продлить."
+)
+LIBRARY_UNTIL = " До {until}."
 LIBRARY_SET_OFF = "Библиотека выключена."
 
 # W2b (plan section 5): the write switch, off by default, needs read on.
@@ -229,12 +236,15 @@ def _local(moment, timezone: str) -> str:
     return f"{moment.astimezone(zone_of(timezone)):%d.%m}"
 
 
-def _library_line(connection) -> str:
+def _library_line(connection, timezone: str) -> str:
     """The three-way status line (W2b: read off / read on, write off /
-    read on, write on)."""
+    read on, write on), with the window's end while it is on."""
     if not connection.library_read:
         return LIBRARY_LINE_OFF
-    return LIBRARY_LINE_READ_WRITE if connection.library_write else LIBRARY_LINE_READ_ONLY
+    line = LIBRARY_LINE_READ_WRITE if connection.library_write else LIBRARY_LINE_READ_ONLY
+    if connection.library_until is not None:
+        line += LIBRARY_UNTIL.format(until=_local(connection.library_until, timezone))
+    return line
 
 
 async def _window_text(session, clock: Clock, connection, period: int, ttl: int) -> str:
@@ -243,7 +253,7 @@ async def _window_text(session, clock: Clock, connection, period: int, ttl: int)
         id=connection.id,
         created=_local(connection.created_at, timezone),
         expires=_local(connection.expires_at, timezone),
-    ) + "\n" + _library_line(connection)
+    ) + "\n" + _library_line(connection, timezone)
     text = WINDOW_TEXT.format(status=status, days=PERIOD_DAYS[period], ttl=TTL_LABELS[ttl])
     window = await grants.find_open_window(session, clock, connection.id)
     if window is not None:
@@ -286,15 +296,24 @@ async def disconnect(sessionmaker, clock: Clock) -> str:
     return DISCONNECTED if count else NOTHING_CONNECTED
 
 
-async def library(sessionmaker, clock: Clock, word: str) -> str:
-    """`/claude library on|off` (C3): the standing switch, not a window."""
+async def library(sessionmaker, settings: Settings, clock: Clock, word: str) -> str:
+    """`/claude library on|off` (C3): not a `/claude` window, but since
+    the access windows it lasts CLAUDE_LIBRARY_WINDOW_DAYS; `on` while on
+    extends it from now (app/core/access_windows.py)."""
     if word not in ("on", "off"):
         return LIBRARY_USAGE
+    on = word == "on"
+    until = access_windows.library_until(settings, clock) if on else None
     async with sessionmaker() as session:
-        connection = await oauth_store.set_library(session, clock, word == "on")
+        connection = await oauth_store.set_library(session, clock, on, until=until)
+        timezone = (await get_state(session)).timezone
     if connection is None:
         return LIBRARY_NO_CONNECTION
-    return LIBRARY_SET_ON if connection.library_read else LIBRARY_SET_OFF
+    if not connection.library_read:
+        return LIBRARY_SET_OFF
+    return LIBRARY_SET_ON + LIBRARY_WINDOW_SUFFIX.format(
+        days=settings.CLAUDE_LIBRARY_WINDOW_DAYS, until=_local(until, timezone)
+    )
 
 
 async def library_write(sessionmaker, clock: Clock, word: str) -> str:
@@ -554,7 +573,7 @@ async def command(
     if words[:2] == ["library", "write"] and len(words) == 3:
         return await library_write(sessionmaker, clock, words[2]), None
     if words[0] == "library" and len(words) == 2:
-        return await library(sessionmaker, clock, words[1]), None
+        return await library(sessionmaker, settings, clock, words[1]), None
     if words == ["undo"]:
         return await undo(sessionmaker, settings, clock, "last"), None
     if words == ["undo", "all"]:

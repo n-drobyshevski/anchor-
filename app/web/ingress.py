@@ -97,7 +97,13 @@ BLOCKED_COMMANDS = frozenset(
 # `vc:` is the code window card's «Открыть» / «Отмена» (app/tg/vault.py,
 # anchor-code-window-plan.md section 4.3): a window lets Claude Code read
 # vault notes, and is opened from Telegram or not at all.
-BLOCKED_CALLBACK_PREFIX = ("d:", "g:", "cl:", "v:", "cu:", "cw:", "lg:", "gp:", "is:", "vc:")
+#
+# `aw:` is «Продлить» under an access window's reminder
+# (app/tg/access_windows.py): it extends Claude's library or the notes
+# consent, an access decision made in Telegram only.
+BLOCKED_CALLBACK_PREFIX = (
+    "d:", "g:", "cl:", "v:", "cu:", "cw:", "lg:", "gp:", "is:", "vc:", "aw:",
+)
 
 # Subcommands blocked where the command itself is not (CW1): `/vault`
 # stays usable from the web, but `/vault code ...` opens the code window

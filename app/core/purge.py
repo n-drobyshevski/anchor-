@@ -350,6 +350,8 @@ def reset_values(settings: Settings, clock: Clock) -> dict:
         # `/vault notes on`. Without this, the next pass would rebuild
         # the index /delete just wiped from the same classified notes.
         "notes_consent": False,
+        "notes_consent_until": None,
+        "notes_warned_until": None,
         "updated_at": clock.now_utc(),
     }
 

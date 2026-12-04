@@ -96,8 +96,10 @@ async def test_claude_library_on_and_off_and_the_status_line(sessionmaker):
     world = await _world(sessionmaker)
     async with TestClient(TestServer(world.app)) as client:
         await world.connect(client)
-    assert await world.command("/claude library on") == claude_ui.LIBRARY_SET_ON
-    assert "Библиотека: включена · запись выключена." in await world.command("/claude")
+    reply = await world.command("/claude library on")
+    # Access windows: the reply names the window (tests/test_access_windows.py).
+    assert reply.startswith(claude_ui.LIBRARY_SET_ON) and "Открыто на 14 дн." in reply
+    assert "Библиотека: включена · запись выключена. До " in await world.command("/claude")
     assert await world.command("/claude library off") == claude_ui.LIBRARY_SET_OFF
     assert "Библиотека: выключена." in await world.command("/claude")
     assert await world.command("/claude library maybe") == claude_ui.LIBRARY_USAGE

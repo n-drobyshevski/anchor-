@@ -59,6 +59,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.core import turn
+from app.core import access_windows
 from app.core import clock as clock_module
 from app.core.clock import Clock, SystemClock
 from app.core import checkin as checkin_core
@@ -103,6 +104,7 @@ from app.tg import grok as grok_ui
 from app.tg import idle as idle_ui
 from app.tg import interests as interests_ui
 from app.tg import graph as graph_ui
+from app.tg import access_windows as access_windows_ui
 from app.tg import boards as boards_ui
 from app.tg import lens as lens_ui
 from app.tg import memory as memory_ui
@@ -1124,9 +1126,17 @@ def build_router(
             return
         if args:
             if args == ["notes", "on"]:
+                until = access_windows.notes_until(settings, clock)
                 async with sessionmaker() as session:
-                    await vault_consent.set_notes_consent(session, True)
-                await message.answer(vault_ui.NOTES_ON_REPLY)
+                    await vault_consent.set_notes_consent(session, True, until=until)
+                    timezone = (await get_state(session)).timezone
+                await message.answer(
+                    vault_ui.NOTES_ON_REPLY
+                    + vault_ui.NOTES_WINDOW_SUFFIX.format(
+                        days=settings.NOTES_WINDOW_DAYS,
+                        until=vault_ui.format_until(until, timezone),
+                    )
+                )
             elif args == ["notes", "off"]:
                 async with sessionmaker() as session:
                     await vault_consent.set_notes_consent(session, False)
@@ -1149,7 +1159,11 @@ def build_router(
             overview = None
             if user_state.notes_consent:
                 overview = await vault_status.notes_overview(settings, health)
-            notes_line = vault_ui.format_notes_line(user_state.notes_consent, overview)
+            notes_line = vault_ui.format_notes_line(
+                user_state.notes_consent,
+                overview,
+                vault_ui.format_until(user_state.notes_consent_until, user_state.timezone),
+            )
         await message.answer(
             vault_ui.format_vault(
                 health,
@@ -3307,6 +3321,25 @@ def build_router(
             data=callback.data,
             message_text=getattr(callback.message, "text", None),
             client_factory=VaultClient.from_settings,
+        )
+
+    @router.callback_query(F.data.startswith(access_windows_ui.CALLBACK_PREFIX))
+    async def access_window_extend(callback: CallbackQuery) -> None:
+        """`aw:e:n` / `aw:e:l`: «Продлить» under an access window's
+        reminder (app/tg/access_windows.py). An access decision, so
+        refused from the web chat, like `/claude` and `/vault code`."""
+        if getattr(callback.bot, "is_web_sink", False):
+            await callback.bot.answer_callback_query(callback.id, text=WEB_ONLY_REPLY)
+            return
+        await access_windows_ui.handle_callback(
+            sessionmaker,
+            settings,
+            clock,
+            callback.bot,
+            callback_id=callback.id,
+            chat_id=callback.message.chat.id,
+            message_id=callback.message.message_id,
+            data=callback.data,
         )
 
     @router.callback_query(F.data.startswith("gp:"))

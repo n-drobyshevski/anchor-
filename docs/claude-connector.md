@@ -56,7 +56,10 @@ window:
 1. Turn on notes (`/vault notes on`) and `VAULT_KNOWLEDGE_ENABLED`, so
    knowledge notes are indexed.
 2. Send `/claude library on`. `/claude` then shows «Библиотека:
-   включена».
+   включена … До dd.mm.»: the library is open for 14 days
+   (`CLAUDE_LIBRARY_WINDOW_DAYS`). The day before, one message offers
+   «Продлить»; at the end reading and writing both turn off, and Claude
+   gets the closed answer below from that minute on.
 3. Ask Claude about a topic from your notes. Its `search_library` tool
    returns at most **6** chunks, each sharing **at least 2** words with
    the query. There is no relevance threshold: full-text rank does not

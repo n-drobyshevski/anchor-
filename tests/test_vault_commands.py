@@ -313,7 +313,8 @@ async def test_consent_is_off_by_default_and_vault_says_how_to_turn_it_on(sessio
 async def test_notes_on_sets_consent_and_explains_itself(sessionmaker, stub):
     await _seed(sessionmaker)
     reply = await _run(sessionmaker, _settings("status", stub.url), "/vault notes on")
-    assert reply == vault_ui.NOTES_ON_REPLY
+    # Access windows: the reply also names the window (tests/test_access_windows.py).
+    assert reply.startswith(vault_ui.NOTES_ON_REPLY) and "Открыто на 14 дн." in reply
     assert await _consent_now(sessionmaker) is True
     assert stub.requests == []
 

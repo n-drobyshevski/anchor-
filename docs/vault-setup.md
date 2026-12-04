@@ -211,8 +211,11 @@ missing file is fine: it just means there are no folder rules.
 
 Then, in Telegram:
 
-- `/vault notes on`: Anchor may read classified notes. The reply says
-  what that means.
+- `/vault notes on`: Anchor may read classified notes, for 14 days
+  (`NOTES_WINDOW_DAYS`). The reply says what that means and until when.
+  The day before it lapses, one message offers «Продлить»; if you let it
+  lapse, it is `/vault notes off` (below), lens and garden included.
+  `/vault notes on` again extends it from now.
 - `/vault`: one more line, for example
   `Заметки: личные 12 · знания 40 · проверить: конфликт 2, anchor: read 3 · не прочитано: неизвестная метка 1`.
   It holds counts only: Anchor never learns the names of notes it

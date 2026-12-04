@@ -38,7 +38,7 @@ import re
 from aiohttp import web
 
 from app.config import Settings
-from app.core import grants
+from app.core import access_windows, grants
 from app.web import mcp_core, oauth, oauth_store
 
 PATH = oauth.MCP_PATH
@@ -79,12 +79,14 @@ async def handle(request: web.Request) -> web.StreamResponse:
         if connection is None:
             return _unauthorized(settings)
         window = await grants.find_open_window(session, clock, connection.id)
-        library_read = connection.library_read
+        # Access windows: the switch and its 14-day window, checked on
+        # the minute here rather than left to the lapse job.
+        library_read = access_windows.library_open(connection, clock)
         # Belt and suspenders (W2b): write can never be true while read
         # is false at the switch itself (app/web/oauth_store.py's
         # set_library/set_library_write), but this reader-level `and`
         # means a future bug there fails closed, not open.
-        library_write = connection.library_write and connection.library_read
+        library_write = connection.library_write and library_read
 
     reader = mcp_core.Reader(
         listed=grants.SCOPES + (grants.LIBRARY_SCOPE, mcp_core.WRITE_SCOPE),

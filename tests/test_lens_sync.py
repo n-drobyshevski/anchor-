@@ -182,7 +182,9 @@ async def test_consent_off_reads_nothing_and_the_off_switch_cascades(sessionmake
     assert await _lens_rows(sessionmaker) == {}
 
     async with sessionmaker() as session:
-        await consent.set_notes_consent(session, True)
+        await consent.set_notes_consent(
+            session, True, until=datetime.datetime(2099, 1, 1, tzinfo=datetime.UTC)
+        )
     await _pass(sessionmaker, vault)
     assert len(await _lens_rows(sessionmaker)) == 2
 

@@ -159,11 +159,15 @@ def _user_state_writes(tree: ast.AST) -> list[str]:
     return found
 
 
+CONSENT_COLUMNS = {"notes_consent", "notes_consent_until", "notes_warned_until"}
+
+
 def test_only_consent_writes_user_state_and_only_notes_consent():
     for path in _modules():
         writes = _user_state_writes(ast.parse(path.read_text(encoding="utf-8")))
         if path.name == "consent.py":
-            assert writes == ["notes_consent"]
+            # The consent and its access window's two timestamps.
+            assert set(writes) == CONSENT_COLUMNS
         else:
             assert writes == [], f"{path.name} writes user_state: {writes}"
 

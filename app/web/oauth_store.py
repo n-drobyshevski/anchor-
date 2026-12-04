@@ -558,7 +558,13 @@ def library_switch_rows() -> tuple:
     )
 
 
-async def set_library(session: AsyncSession, clock: Clock, on: bool) -> OauthConnection | None:
+async def set_library(
+    session: AsyncSession,
+    clock: Clock,
+    on: bool,
+    *,
+    until: datetime.datetime | None = None,
+) -> OauthConnection | None:
     """`/claude library on|off` (C3): flip the standing switch on the
     live connection. None with no connection -- the caller (/claude
     library) answers "Нет подключения" itself, the same text /claude's
@@ -571,7 +577,13 @@ async def set_library(session: AsyncSession, clock: Clock, on: bool) -> OauthCon
     connection = await current_connection(session, clock)
     if connection is None:
         return None
+    if on and until is None:
+        raise ValueError("the library is a window: `on` needs an `until`")
     connection.library_read = on
+    # Access windows: `on` (again) sets when it lapses, which is how a
+    # window is extended; the reminder mark is cleared either way.
+    connection.library_until = until if on else None
+    connection.library_warned_until = None
     if not on:
         connection.library_write = False
     await session.commit()
@@ -601,6 +613,17 @@ async def set_library_write(session: AsyncSession, clock: Clock, on: bool) -> Oa
         extra={"event": "claude_library_write", "connection_id": connection.id, "on": on},
     )
     return connection
+
+
+async def mark_library_warned(
+    session: AsyncSession, connection_id: int, until: datetime.datetime
+) -> None:
+    """Record that the "closes tomorrow" reminder went out for the
+    library window ending at `until` (app/core/access_windows.py)."""
+    connection = await session.get(OauthConnection, connection_id)
+    if connection is not None:
+        connection.library_warned_until = until
+        await session.commit()
 
 
 async def disable_library_if_connected(session: AsyncSession, clock: Clock) -> None:
