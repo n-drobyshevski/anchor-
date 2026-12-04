@@ -66,8 +66,22 @@ from app.web.hub import WebHub
 # `weblogout` joins it because it is the kill switch
 # for a stolen web session (app/tg/router.py's weblogout): ending every
 # web session must stay in Telegram's hands, never that session's.
+# `find` joins it because its reply quotes the user's past messages
+# (app/tg/recall.py, anchor-recall-skills-plan.md section 3): a stolen
+# web session must not be a search box over the whole history.
 BLOCKED_COMMANDS = frozenset(
-    {"delete", "export", "planner_link", "grok", "claude", "lens", "graph", "boards", "weblogout"}
+    {
+        "delete",
+        "export",
+        "planner_link",
+        "grok",
+        "claude",
+        "lens",
+        "graph",
+        "boards",
+        "weblogout",
+        "find",
+    }
 )
 
 # The /delete confirm keyboard's callback_data prefix (app/tg/data.py's

@@ -118,6 +118,7 @@ def _settings(
     packets: bool = True,
     planner_flows: bool = True,
     boards: bool = True,
+    recall: bool = True,
     **extra,
 ) -> Settings:
     """A deploy with the given feature flags. The defaults are the fully
@@ -139,6 +140,7 @@ def _settings(
         GROK_ACCESS_ENABLED=links,
         WEB_UI_ENABLED=links,
         GRAPH_PRUNE_ENABLED=graph,
+        RECALL_ENABLED=recall,
         PACKET_FORUMS="reddit.com" if packets else "",
         PACKET_GUIDES="example.com" if packets else "",
         PACKET_REF="ru.wikipedia.org" if packets else "",
@@ -669,6 +671,7 @@ def test_mem_layout():
     rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
     assert rows == [
         ["mn:a:memories", "mn:i:remember"],
+        ["mn:i:find"],
         ["mn:i:pin", "mn:i:unpin"],
         ["mn:i:forget"],
         ["mn:a:mind", "mn:i:mind_add"],
@@ -676,6 +679,9 @@ def test_mem_layout():
         ["mn:a:digest", "mn:a:digest_7d"],
         ["mn:s:main", "mn:x"],
     ]
+    # Recall off (its default): no row for it, and nothing else moves.
+    _, markup = _render("mem", settings=_settings(recall=False))
+    assert "mn:i:find" not in {b.callback_data for row in markup.inline_keyboard for b in row}
 
 
 def test_forget_is_a_prompt_that_leads_to_a_confirmation_card():
@@ -1246,9 +1252,9 @@ def test_data_layout_and_the_sensitive_acts_are_telegram_only():
 
 def test_action_count_and_kinds():
     # 91 before runtime model choice (92 with PLANNER_FLOWS' «Потоки»,
-    # 95 with board sync's status, preview and undo), plus a pick, ✏️
-    # and ↩️ per role.
-    assert len(menu.ACTIONS) == 95 + 3 * len(llm_models.ROLES)
+    # 95 with board sync's status, preview and undo, 96 with recall's
+    # «Найти в прошлом»), plus a pick, ✏️ and ↩️ per role.
+    assert len(menu.ACTIONS) == 96 + 3 * len(llm_models.ROLES)
     assert menu.KINDS == (menu.RUN, menu.PROMPT, menu.CONFIRM)
     for key, action in menu.ACTIONS.items():
         assert action.kind in menu.KINDS, key

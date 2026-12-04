@@ -94,7 +94,7 @@ from app.planner import auth as planner_auth
 from app.planner import parse as planner_parse
 from app.planner import snapshot as planner_snapshot
 from app.research import jobs as research_jobs
-from app.tg.send import answer_callback, edit_keyboard, send_keyboard
+from app.tg.send import answer_callback, edit_keyboard, send_keyboard, send_reply
 from app.tg import amendments as amendments_ui
 from app.tg import checkin as checkin_ui
 from app.tg import claude as claude_ui
@@ -103,6 +103,7 @@ from app.tg import garden as garden_ui
 from app.tg import grok as grok_ui
 from app.tg import idle as idle_ui
 from app.tg import interests as interests_ui
+from app.tg import recall as recall_ui
 from app.tg import graph as graph_ui
 from app.tg import access_windows as access_windows_ui
 from app.tg import boards as boards_ui
@@ -148,7 +149,9 @@ START_TEXT = (
 # either.
 PRIVACY_TEXT = (
     "Что хранится и где: сообщения, память, заметки, чек-ины, журнал, "
-    "договорённости и настройки — в базе Postgres на Railway.\n"
+    "договорённости и настройки — в базе Postgres на Railway. Там же полнотекстовый "
+    "индекс сообщений и итогов разговоров для /find (только в Telegram); сами "
+    "запросы /find не сохраняются.\n"
     "Запросы к модели идут через OpenRouter с запретом на сбор данных "
     "(data collection: deny); сам провайдер модели хранит данные по своим "
     "правилам.\n"
@@ -208,6 +211,8 @@ BOT_COMMANDS = [
     BotCommand(command="in", description="Вернуться в роль"),
     BotCommand(command="remember", description="Запомнить факт"),
     BotCommand(command="memories", description="Что я помню"),
+    # R1 (anchor-recall-skills-plan.md section 3).
+    BotCommand(command="find", description="Найти в прошлых разговорах"),
     BotCommand(command="forget", description="Забыть запись по id"),
     BotCommand(command="pin", description="Закрепить запись"),
     BotCommand(command="unpin", description="Открепить запись"),
@@ -1656,6 +1661,33 @@ def build_router(
             sessionmaker, clock=clock, update_id=event_update.update_id, text=memory_ui.REMEMBER_PROMPT.format(text=text)
         )
 
+    @router.message(Command("find"))
+    async def find_command(message: Message, event_update: Update, command: CommandObject) -> None:
+        """Recall (anchor-recall-skills-plan.md section 3): search the
+        user's own past dialogs.
+
+        Telegram only, like /export. The reply quotes old messages, so
+        it is sent directly and the turn is recorded as `[/find]`: a
+        canned reply would store the quotes as a new message row, which
+        the next search would find and the dialog history would read
+        back. The query itself is stored nowhere and logged nowhere.
+        """
+        reason = recall_ui.available(settings)
+        if reason is not None:
+            await _reply_once(message, event_update.update_id, reason)
+            return
+        if not await _once(event_update.update_id):
+            return
+        if getattr(message.bot, "is_web_sink", False):
+            await _reply_once(message, event_update.update_id, WEB_ONLY_REPLY)
+            return
+        scene_id = await turn.ensure_scene(sessionmaker, settings, clock)
+        reply = await recall_ui.answer(sessionmaker, settings, clock, command.args)
+        await send_reply(message.bot, message.chat.id, reply)
+        await turn.mark_update_handled(
+            sessionmaker, clock=clock, update_id=event_update.update_id, text="[/find]", scene_id=scene_id
+        )
+
     @router.message(Command("memories"))
     async def memories(message: Message, event_update: Update) -> None:
         if not await _once(event_update.update_id):
@@ -2772,6 +2804,7 @@ def build_router(
         "order_once": _typed(order_command, "order", "once"),
         **{f"order_w{n}": _typed(order_command, "order", f"weekly:{n}") for n in range(1, 8)},
         "remember": _typed(remember, "remember"),
+        "find": _typed(find_command, "find"),
         "pin": _typed_id(pin, "pin", memory_ui.PIN_MISSING),
         "unpin": _typed_id(unpin, "unpin", memory_ui.PIN_MISSING),
         "forget": _menu_forget_input,

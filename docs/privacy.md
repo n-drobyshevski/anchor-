@@ -9,7 +9,8 @@ and that both name Obsidian (8e).
 
 - What is stored, and where: messages, memory, notes, check-ins, the
   journal, standing orders and settings live in a Postgres database on
-  Railway.
+  Railway, with a full-text index of messages and conversation summaries
+  for `/find` (Telegram only); `/find` queries themselves are not stored.
 - Model calls go through OpenRouter with data collection set to deny;
   the model provider itself keeps data according to its own policies.
 - If the planner is connected: the agenda (including a partner's shared

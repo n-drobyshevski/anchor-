@@ -4984,3 +4984,40 @@ protects, for example when a large vault takes long to reindex, or the
 lens garden loses state the user wanted. Then the notes window could
 lapse into a "paused" state instead, but only with a new invariant that
 says what may be kept while paused, and why that is not consent.
+
+## Recall: /find stays out of the prompt
+
+R1 of anchor-recall-skills-plan.md, after Hermes Agent's session search
+(see "R0 — Hermes Agent's rules, not its code"). `/find <запрос>` and
+«✏️ Найти в прошлом» search the user's own past conversations.
+
+- **The user searches; Echo does not.** The results go to the user and
+  nowhere else: no prompt, no tool, no connector. "8d — full-text rank
+  does not separate notes from noise" already found that `ts_rank_cd`
+  cannot tell what belongs in a prompt from what merely shares words,
+  and a person reading a list can; that is the line. Echo's own context
+  keeps coming from memory, summaries and the recent dialog, as before.
+- **Nothing about a search is kept.** Sent directly, recorded as
+  `[/find]`: a canned reply would store the quotes as a new message row,
+  which the next search would find and the dialog history would read
+  back to the model. Logged with a count and a duration only.
+- **Telegram only.** The reply quotes the history, and a stolen web
+  session must not be a search box over it (ingress `BLOCKED_COMMANDS`,
+  menu `TELEGRAM_ONLY`, and the handler's own guard).
+- **Every word required** (`websearch_to_tsquery`), unlike the library's
+  OR of lexemes: here a person types two or three words they remember
+  and wants the conversation, not everything that shares one of them.
+- **Expression indexes, not a stored `tsv` column.** The plan named the
+  `_NoteChunk.tsv` pattern. A stored generated column would rewrite
+  `message` under an ACCESS EXCLUSIVE lock and keep a second copy of
+  every message's words; a GIN index on `to_tsvector('russian',
+  content)` needs a SHARE lock for its build and nothing else, and its
+  entries go with their rows on `/delete` and retention. The queries
+  repeat the index expressions exactly, and a test checks the planner
+  uses them.
+- **Off by default** (`RECALL_ENABLED`), like every new surface.
+
+**Wrong if:** the user keeps searching for things phrased differently
+from how they said them (meaning, not words). Then the answer is a
+local embedding model, per the library's rule, not a hosted one, and
+still not the prompt.

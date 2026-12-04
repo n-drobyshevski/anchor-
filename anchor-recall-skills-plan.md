@@ -132,15 +132,15 @@ naming cases by id only.
 
 ### 3.1 Schema
 
-One migration:
+One migration (`c4e8a2f61d39`), two GIN expression indexes:
 
-- `message.tsv`: `tsvector GENERATED ALWAYS AS (to_tsvector('russian', content)) STORED`,
-  with a GIN index `ix_message_tsv`.
-- `scene.tsv`: the same over `coalesce(summary, '')`, with `ix_scene_tsv`.
+- `ix_message_content_fts` on `to_tsvector('russian', content)`;
+- `ix_scene_summary_fts` on `to_tsvector('russian', coalesce(summary, ''))`.
 
-This is the pattern of `_NoteChunk.tsv` (`app/db/models.py`) and its query in
-`app/vault/_chunks.py`. Adding a stored generated column rewrites `message` once; at a
-single user's volume that is seconds.
+*As built:* the first draft named stored generated `tsv` columns (the `_NoteChunk.tsv`
+pattern). An expression index gives the same search without rewriting `message` under an
+ACCESS EXCLUSIVE lock or keeping a second copy of its words; the queries repeat the
+expressions exactly (docs/decisions.md, "Recall: /find stays out of the prompt").
 
 ### 3.2 Search
 

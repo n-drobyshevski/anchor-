@@ -124,3 +124,11 @@ def test_the_lens_reflect_clause_is_in_both_places():
     assert "Рефлексия по отдельному разговору и оценка ответов текста линзы модели не отправляют" in PRIVACY_TEXT
     assert "The per-conversation reflection and the rating of\n  replies send the model no lens text" in doc
     assert "видно только в /export" in PRIVACY_TEXT and "shows only in `/export`" in doc
+
+
+def test_the_recall_clause_is_in_both_places():
+    """R1: the search index /find reads, and that a query is kept nowhere."""
+    doc = (pathlib.Path(__file__).resolve().parent.parent / "docs" / "privacy.md").read_text(encoding="utf-8")
+    assert "/find" in PRIVACY_TEXT and "/find" in doc
+    assert "запросы /find не сохраняются" in PRIVACY_TEXT
+    assert "queries themselves are not stored" in doc

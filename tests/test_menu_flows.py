@@ -40,6 +40,7 @@ from app.db.models import (
     Memory,
     Message,
     OauthConnection,
+    Scene,
     StandingOrder,
     StudyCard,
     StudyClip,
@@ -317,6 +318,30 @@ async def test_a_new_prompt_replaces_the_old_one(sessionmaker):
     assert state.awaiting_ref == _last_id(fake) != first
     await _say(dp, bot, 4, "не пью кофе")
     assert fake.sent[-1].text == memory_ui.REMEMBER_PROMPT.format(text="не пью кофе")
+
+
+async def test_find_by_button_searches_and_stores_no_query(sessionmaker):
+    """«✏️ Найти в прошлом» (R1): the typed reply is the query, answered
+    like `/find <query>`, and kept nowhere -- not as a user message, not
+    in the turn's record."""
+    await _seed(sessionmaker, 1, 2, 3)
+    async with sessionmaker() as session:
+        scene = Scene(started_at=NOW - datetime.timedelta(days=9), ended_at=NOW)
+        session.add(scene)
+        await session.flush()
+        session.add(Message(scene_id=scene.id, role="user", content="Хочу в отпуск к морю"))
+        await session.commit()
+    dp, bot, fake = _build(sessionmaker, settings=_settings(RECALL_ENABLED=True))
+    await _open_prompt(dp, bot, fake, 1, "find")
+
+    await _say(dp, bot, 3, "отпуске")
+
+    assert "— ты: «Хочу в отпуск к морю»" in fake.sent[-1].text
+    assert (await _state(sessionmaker)).awaiting is None
+    assert [m.content for m in await _users(sessionmaker)] == ["Хочу в отпуск к морю"]
+    async with sessionmaker() as session:
+        stored = [m.content for m in (await session.execute(select(Message))).scalars()]
+    assert not any("отпуске" in content for content in stored)
 
 
 async def test_the_menu_button_ends_the_prompt(sessionmaker):

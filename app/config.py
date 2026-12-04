@@ -412,6 +412,13 @@ class Settings(BaseSettings):
             raise ValueError(f"{info.field_name} must be 1-90, got {value}")
         return value
 
+    @field_validator("RECALL_MAX_SCENES")
+    @classmethod
+    def _recall_max_scenes_in_range(cls, value: int, info) -> int:
+        if not 1 <= value <= 10:
+            raise ValueError(f"{info.field_name} must be 1-10, got {value}")
+        return value
+
     @field_validator("ACCESS_WINDOW_REMIND_H")
     @classmethod
     def _access_window_remind_in_range(cls, value: int, info) -> int:
@@ -858,6 +865,13 @@ class Settings(BaseSettings):
     NOTES_WINDOW_DAYS: int = 14
     CLAUDE_LIBRARY_WINDOW_DAYS: int = 14
     ACCESS_WINDOW_REMIND_H: int = 24
+
+    # R1, recall (anchor-recall-skills-plan.md section 3): `/find` over
+    # the user's own past dialogs, full-text, Telegram only. The results
+    # go to the user and never into a prompt. RECALL_MAX_SCENES (1-10)
+    # caps how many conversations one reply lists.
+    RECALL_ENABLED: bool = False
+    RECALL_MAX_SCENES: int = 5
 
     # The three /study packets. Comma-separated domains, parsed by the
     # validator below. GUIDES ships empty and /study guides refuses

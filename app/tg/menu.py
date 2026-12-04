@@ -273,6 +273,10 @@ def _planner_flows(settings: Settings) -> bool:
     return settings.PLANNER_ENABLED and settings.PLANNER_FLOWS
 
 
+def _recall(settings: Settings) -> bool:
+    return settings.RECALL_ENABLED
+
+
 def _research(settings: Settings) -> bool:
     return settings.RESEARCH_ENABLED
 
@@ -503,6 +507,7 @@ ACTIONS: dict[str, Action] = {
     "review": _run("📈 Итоги недели", "review"),
     # mem
     "memories": _run("🗂 Что я помню", "memories"),
+    "find": _prompt("✏️ Найти в прошлом", "find", gate=_recall),
     "remember": _prompt("✏️ Запомнить", "remember"),
     "pin": _prompt("✏️ Закрепить №", "pin"),
     "unpin": _prompt("✏️ Открепить №", "unpin"),
@@ -719,6 +724,7 @@ _PROMPTS = {
     "task": "Какую задачу добавить в планер? Например: купить хлеб завтра.",
     "event": "Какое событие добавить в планер? Например: врач в пятницу в 15:00.",
     "remember": "Что запомнить? " + _ONE_MESSAGE,
+    "find": "Что найти в наших прошлых разговорах? Напиши слово или несколько.",
     "pin": "Какую запись закрепить? Напиши её номер, например 12.",
     "unpin": "Какую запись открепить? Напиши её номер.",
     "forget": "Какую запись забыть? Напиши её номер — перед удалением я её покажу.",
@@ -1430,6 +1436,7 @@ def _render_mem(settings: Settings, *, web: bool, view: MenuView, origin: str | 
     rows: list[list[Btn]] = []
     for keys in (
         ("memories", "remember"),
+        ("find",),
         ("pin", "unpin"),
         ("forget",),
         ("mind", "mind_add"),

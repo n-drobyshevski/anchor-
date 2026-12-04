@@ -30,6 +30,7 @@ no model call, no outbound).
 | Planner integration (P2–P4) | **off** | `PLANNER_ENABLED`, `PLANNER_INTENT` |
 | Planner flows: each `PLANNER_SYNC` also asks the planner's `get_flows` for your own tasks grouped into streams (by tag) with an attention score; `/flows` shows them from the cache, the now-block gets at most one «Требует внимания» line, and `/task` takes `#теги` | **off** (needs `PLANNER_ENABLED`) | `PLANNER_FLOWS` |
 | Board sync: your Kanban Starlane boards in the vault (`Work tasks.md` ⇄ planner tag `work`, `General tasks.md` ⇄ `general`) and the planner's tasks with that tag kept in step both ways, in the background after each planner sync (at most every 15 minutes): a new card becomes a tagged task, a new open task becomes a card, title, done and due date travel whichever side changed them (the planner wins when both did), and so does a card's lane: to the planner column of the same name in the board's own collection (made from the board's lanes on the first pass; tasks in no collection are moved into it), else by its role (the first lane is planned, the `**Complete**` lane done, any other in progress: the planner task's state), a card taken off the board takes the tag off its task, and a task that lost the tag loses its card. A card's nested checklist follows its task's subtasks (added, changed and removed either way; a subtask you take off the card is let go of in the planner, never deleted there), and its `after:` line (links, or plain card titles that Echo turns into links) follows the task's blockers (`blockedBy`), across boards. `/boards preview` shows what a pass would do first | **off** (needs `PLANNER_ENABLED`, the planner linked, a `VAULT_MODE` other than `off`, and the boards named under `task_boards` in `Anchor/settings.md`) | `BOARD_SYNC_ENABLED`; `BOARD_SYNC_TAGS` (JSON, board file name → tag; the default is the two above, a board with no entry is left alone); `BOARD_SYNC_COLLECTIONS` (JSON, board file name → planner collection; default `Work tasks.md` → `Work tasks`, `General tasks.md` → `General tasks`): each board's tasks live in that collection, made from the board's lanes when it is missing, and a card's lane goes to the column of the same name (else by role), a board with no entry keeps its tasks in no collection; `BOARD_SYNC_CREATES_PER_PASS` (20, 1–100) caps new planner tasks per pass; `BOARD_SYNC_QUIET_S` (180): a board edited less than this long ago is not written to (its changes still reach the planner); `PLANNER_SUPABASE_ANON_KEY` (public) turns on the planner's Sync with Obsidian button. Setup in [docs/vault-setup.md](docs/vault-setup.md) |
+| Recall (R1): `/find <запрос>` and `/menu` → Память → «✏️ Найти в прошлом» search your own past conversations (Russian full-text: stemmed, every word required; chat and check-in messages and conversation summaries, never out-of-role ones). One entry per conversation, best first, with its date and up to two matching lines. Telegram only; the results go to you and never into the model's prompt, and the query is stored and logged nowhere | **off** | `RECALL_ENABLED`; `RECALL_MAX_SCENES` (5, 1–10) |
 | Web UI | **off** | `WEB_UI_ENABLED` |
 | Welfare shadow: Jev (TypeSafe's typed-decision model, via OpenRouter) is asked the welfare question beside the classifier, recorded in `welfare_shadow`, never acted on. Compare offline with `python -m eval.welfare` | **off** | `WELFARE_SHADOW_MODEL` (e.g. `typesafe/jev-1.14`); `WELFARE_SHADOW_TIMEOUT_SECONDS` (3); also on/off from `/menu` → Настройки → 🧠 Модели → 🫀 Welfare-тень |
 | Read-only access for grok.com | **off** | `GROK_ACCESS_ENABLED` (webhook mode) |
@@ -56,11 +57,12 @@ switched at run time from `/menu` → Настройки → 🧠 Модели (
 | Command | What it does | Gate |
 |---|---|---|
 | `/start` | Start | — |
-| `/menu` | A rich card with in-body buttons (Bot API 10.1) that reaches every command, grouped by task: a status table on top (pause, quiet, focus, intensity, main action), «Чек-ин» and «Состояние», and eight sections — «Сегодня» (main action, focus, planner task/event), «Договорённости» (orders with a cadence picker, debts, weekly review), «Память», «Исследования» (topics, study, read, cards; with `RESEARCH_ENABLED`), «Знания» (vault, notes consent, link pruning, board sync, the lens; with `VAULT_MODE`), «Подключения» (planner, Claude, Grok, web sessions), «Настройки» and «Данные»; «Тишина» is its own card, reachable from the menu and from «Настройки», which also holds «🧠 Модели» (below). A section whose feature is off is hidden. Every switch shows only the button that changes its current state and re-renders in place; every section ends with «‹ назад» and «✕ Закрыть». A button marked ✏️ **asks for text**: the next message you send runs that command (`✏️ Запомнить` → `/remember <ваш текст>`), is not treated as chat and never reaches the model; the prompt ends after `MENU_PROMPT_TTL_MIN` minutes (10), on «✕ Отмена», on any command, menu tap or pause word, and then text is ordinary chat again. A button marked ⚠️ **asks «Точно?»** first, and its «Да» works once (a double tap runs the command once). The sensitive acts — `/export`, `/delete`, `/grok`, `/planner_link`, `/lens code on`, `/claude connect`, `/weblogout`, the Claude undo and disconnect — are buttons in Telegram only; the web chat never shows them and refuses them if forged. Typing any command still works exactly as before. `/start` also adds a persistent «☰ Меню» button | — |
+| `/menu` | A rich card with in-body buttons (Bot API 10.1) that reaches every command, grouped by task: a status table on top (pause, quiet, focus, intensity, main action), «Чек-ин» and «Состояние», and eight sections — «Сегодня» (main action, focus, planner task/event), «Договорённости» (orders with a cadence picker, debts, weekly review), «Память», «Исследования» (topics, study, read, cards; with `RESEARCH_ENABLED`), «Знания» (vault, notes consent, link pruning, board sync, the lens; with `VAULT_MODE`), «Подключения» (planner, Claude, Grok, web sessions), «Настройки» and «Данные»; «Тишина» is its own card, reachable from the menu and from «Настройки», which also holds «🧠 Модели» (below). A section whose feature is off is hidden. Every switch shows only the button that changes its current state and re-renders in place; every section ends with «‹ назад» and «✕ Закрыть». A button marked ✏️ **asks for text**: the next message you send runs that command (`✏️ Запомнить` → `/remember <ваш текст>`), is not treated as chat and never reaches the model; the prompt ends after `MENU_PROMPT_TTL_MIN` minutes (10), on «✕ Отмена», on any command, menu tap or pause word, and then text is ordinary chat again. A button marked ⚠️ **asks «Точно?»** first, and its «Да» works once (a double tap runs the command once). The sensitive acts — `/export`, `/delete`, `/grok`, `/planner_link`, `/lens code on`, `/claude connect`, `/weblogout`, `/find`, the Claude undo and disconnect — are buttons in Telegram only; the web chat never shows them and refuses them if forged. Typing any command still works exactly as before. `/start` also adds a persistent «☰ Меню» button | — |
 | `/menu` → Настройки → 🧠 Модели | The model of each LLM role: «Чат», «Сводки», «Проверки» (strict JSON: welfare, memory, command parsing, the idle jobs), «Судья», «Сад», «Темы» and «Welfare-тень» (can be switched «выкл»). A role's card lists the models from `MODEL_CHOICES` that suit it, with prices per 1M tokens, ✏️ «Своя модель» (the next message is an OpenRouter id, which is checked first: it exists, it can return strict JSON with a temperature where the role needs it, one of its providers keeps no prompts, the judge is not the chat's model, a welfare-shadow id answers the Decisions API; otherwise a one-line reason), and ↩️ «По умолчанию» while the role is switched. Every pick, and the reset, asks «Сменить модель … на …?» with the price first; «Да» works once and the next request already uses the model. «Сад» and «Темы» run on the checks model unless env names one for them, follow a «Проверки» switch, and are set apart in their own card. The choice survives a restart; `/export` includes it and `/delete` puts every role back on its env model. Telegram only: the web chat never shows it and refuses it if forged. The cost OpenRouter reports for a call still decides the spend; the stored price is used only when it reports none | `MODEL_CHOICES`, `MODEL_CATALOG_TTL_H` |
 | `/state` | Current state: persona version, intensity, streak, mood, debts, spend, idle, backup, and one «Модель «…»» line per role, marked «· изменена» when it is not the model env names; a rich message with a 🔄 Обновить refresh button | — |
 | `/out`, `/in` | Pause the persona / come back | — |
 | `/remember`, `/memories`, `/forget`, `/pin`, `/unpin` | Memory | — |
+| `/find <запрос>` | Search your past conversations: one entry per conversation, with its date and up to two matching lines (see "R1 — recall" below). Telegram only | `RECALL_ENABLED` |
 | `/checkin` | The day's check-in | — |
 | `/due` | Main action (also the open focus debt); a bare `/due` clears it, and `/menu` → Сегодня asks «Снять главное?» before doing that | — |
 | `/paid` | Debts: list, `/paid N` closes one | — |
@@ -1705,6 +1707,37 @@ applied. It counts **false saves** (something surfaced on a turn where
 nothing should be remembered) and **misses** (a fact said outright that
 did not surface). R0 is accepted when the current prompt has fewer false
 saves than v1 across three runs, and at most one more miss.
+
+## R1 — recall
+
+`/find отпуск грузия` answers with the conversations where those words
+came up, best first: each one's date, then up to two matching lines
+marked «ты» or «Echo» (the whole message when it is short, the matching
+fragment when not), or the conversation's summary when only that
+matched. The search is Postgres's Russian full-text search, so
+«грузии» finds «Грузию» and «Грузия»; every word must be there, and
+"кавычки" and `-слово` work as in a search box. It reads chat and
+check-in messages, both sides, and closed conversations' summaries,
+never out-of-role messages, system or canned rows.
+
+What it does not do, on purpose (docs/decisions.md, "Recall: /find
+stays out of the prompt"):
+
+- **The results never reach the model.** Echo does not search its past
+  to answer you; only you do. An earlier decision already rejected
+  full-text ranking for what goes into the prompt, and that stands.
+- **Nothing about a search is kept.** The reply is sent directly and
+  the turn is recorded as `[/find]`, so neither the query nor the quoted
+  lines become a new message (a canned reply would have stored the
+  quotes, which the next search would then find). The log line has a
+  count and a duration only.
+- **Telegram only.** The reply quotes your history, so the web chat
+  neither shows the button nor runs the command, and refuses it if
+  forged, like `/export`.
+
+The index is two GIN expression indexes (migration `c4e8a2f61d39`),
+not a stored column: no second copy of the text, and `/delete` or the
+message retention sweep take its entries with their rows.
 
 ## Tests
 
