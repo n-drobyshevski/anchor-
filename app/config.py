@@ -426,6 +426,20 @@ class Settings(BaseSettings):
             raise ValueError(f"{info.field_name} must be 1-10, got {value}")
         return value
 
+    @field_validator("SKILL_DRAFT_TTL_DAYS")
+    @classmethod
+    def _skill_draft_ttl_in_range(cls, value: int, info) -> int:
+        if not 1 <= value <= 30:
+            raise ValueError(f"{info.field_name} must be 1-30, got {value}")
+        return value
+
+    @field_validator("SKILLS_MAX_ACTIVE")
+    @classmethod
+    def _skills_max_active_in_range(cls, value: int, info) -> int:
+        if not 1 <= value <= 50:
+            raise ValueError(f"{info.field_name} must be 1-50, got {value}")
+        return value
+
     @field_validator("RECALL_MAX_SCENES")
     @classmethod
     def _recall_max_scenes_in_range(cls, value: int, info) -> int:
@@ -896,6 +910,18 @@ class Settings(BaseSettings):
     MEMORY_CONFIRM_ENABLED: bool = False
     MEMORY_CANDIDATE_TTL_DAYS: int = 3
     MEMORY_CANDIDATE_MAX: int = 10
+
+    # R3, skills (anchor-recall-skills-plan.md section 5): the weekly
+    # `skill_draft` idle kind drafts at most two methods that seem to
+    # help you, each as a card you adopt, edit or decline; adopted ones
+    # are `technique` memories with source 'skill'. Needs IDLE_ENABLED
+    # for the drafting (the idle gate's row 1); /skills works without
+    # it. A card nobody answers expires after SKILL_DRAFT_TTL_DAYS
+    # (1-30); at most SKILLS_MAX_ACTIVE (1-50) skills are active, and
+    # adopting one more retires the least recently used unpinned one.
+    SKILLS_ENABLED: bool = False
+    SKILL_DRAFT_TTL_DAYS: int = 7
+    SKILLS_MAX_ACTIVE: int = 12
 
     # The three /study packets. Comma-separated domains, parsed by the
     # validator below. GUIDES ships empty and /study guides refuses

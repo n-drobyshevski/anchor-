@@ -32,6 +32,7 @@ from app.core.idle import (
     PREBRIEF,
     REFLECT,
     RESEARCH,
+    SKILL_DRAFT,
 )
 from app.db.models import IdleRun, InterestTopic
 
@@ -75,6 +76,9 @@ LENS_RESEARCH_LINE = "• Исследование линзы: {cards} {noun}, �
 # weekly suggestion batch, as a count only. The topics themselves are in
 # the batch's own Telegram message, never here.
 INTEREST_SUGGEST_LINE = "• Темы для поиска: предложено {n}"
+# R3 (anchor-recall-skills-plan.md section 5.2): one line per done
+# weekly skill drafting, counts only; the drafts are in their cards.
+SKILL_DRAFT_LINE = "• Приёмы: предложено {n}, из них уточнений {patches}"
 SKIPS_LINE = "Пропуски: {items}"
 
 _CARD_FORMS = ("карточка", "карточки", "карточек")
@@ -281,6 +285,20 @@ async def build_digest(
             INTEREST_SUGGEST_LINE.format(n=int((run.summary or {}).get("suggestions", 0) or 0))
         )
 
+    # R3: one line per done drafting run, newest first. 0 is news too:
+    # the week was read and nothing was worth a question.
+    skill_runs = sorted(
+        (r for r in done if r.kind == SKILL_DRAFT), key=lambda r: r.id, reverse=True
+    )
+    for run in skill_runs:
+        summary = run.summary or {}
+        lines.append(
+            SKILL_DRAFT_LINE.format(
+                n=int(summary.get("proposed", 0) or 0),
+                patches=int(summary.get("patches", 0) or 0),
+            )
+        )
+
     undoable = tuple(
         r.id
         for r in sorted(done, key=lambda r: r.id, reverse=True)
@@ -310,6 +328,7 @@ __all__ = [
     "LENS_GARDEN_LINE",
     "LENS_RESEARCH_LINE",
     "INTEREST_SUGGEST_LINE",
+    "SKILL_DRAFT_LINE",
     "Digest",
     "build_digest",
 ]

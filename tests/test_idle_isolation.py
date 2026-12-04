@@ -33,6 +33,7 @@ from app.core.idle import (
     PREBRIEF,
     REFLECT,
     RESEARCH,
+    SKILL_DRAFT,
 )
 from app.db.models import (
     BriefNote,
@@ -336,7 +337,7 @@ def test_docstring_stripping_does_not_flag_prose_about_the_rule(tmp_path):
     "kind",
     [
         BACKFILL, CONSOLIDATE, REFLECT, PREBRIEF, CRITIQUE, CANARY, RESEARCH, LENS_GARDEN,
-        LENS_RESEARCH, INTEREST_SUGGEST,
+        LENS_RESEARCH, INTEREST_SUGGEST, SKILL_DRAFT,
     ],
 )
 async def test_idle_kind_never_sends_or_edits(sessionmaker, monkeypatch, kind):
@@ -422,6 +423,18 @@ async def test_idle_kind_never_sends_or_edits(sessionmaker, monkeypatch, kind):
             session.add(PersonaAmendment(text="меньше вопросов", status="active", persona_sha="x"))
         if kind in (RESEARCH, INTEREST_SUGGEST):
             session.add(InterestTopic(text="бессонница", packet="forums", active=True))
+        skill_scene_ids = [scene_id]
+        if kind == SKILL_DRAFT:
+            # R3: three summarized conversations, the drafter's minimum.
+            for hours in (30, 54):
+                extra = Scene(
+                    started_at=now - datetime.timedelta(hours=hours + 1),
+                    ended_at=now - datetime.timedelta(hours=hours),
+                    summary="Начал с пяти минут, и дело пошло.",
+                )
+                session.add(extra)
+                await session.flush()
+                skill_scene_ids.append(extra.id)
         garden_ids: list[int] = []
         if kind in (LENS_GARDEN, REFLECT):
             # Three synthetic lens notes; the second mentions the first
@@ -514,6 +527,12 @@ async def test_idle_kind_never_sends_or_edits(sessionmaker, monkeypatch, kind):
         safety_text = (
             '{"cards": [{"kind": "technique", "text": "Совет со страницы.", '
             '"quote": "Спать лучше в прохладной комнате.", "risk": "low"}]}'
+        )
+    elif kind == SKILL_DRAFT:
+        safety_text = (
+            '{"skills": [{"situation": "трудно начать дело", "method": "начни с пяти минут", '
+            '"why": "маленький старт снимает напряжение", "evidence_scene_ids": [%d, %d], '
+            '"patches_id": null}]}' % tuple(skill_scene_ids[1:])
         )
     else:
         safety_text = '{"add": [], "close": [], "update": []}'
@@ -633,6 +652,8 @@ async def test_idle_kind_never_sends_or_edits(sessionmaker, monkeypatch, kind):
         monkeypatch.setattr("app.research.search.find_urls", _fake_find_urls)
 
     settings = Settings(RESEARCH_ENABLED=True) if kind in (RESEARCH, INTEREST_SUGGEST) else Settings()
+    if kind == SKILL_DRAFT:
+        settings = Settings(SKILLS_ENABLED=True)
     if kind == REFLECT:
         settings = Settings(LENS_ENABLED=True, LENS_REFLECT_ENABLED=True)
     if kind == LENS_RESEARCH:
@@ -699,6 +720,16 @@ async def test_idle_kind_never_sends_or_edits(sessionmaker, monkeypatch, kind):
             assert (batch.origin, batch.status, batch.sent_at) == ("weekly", "done", None)
             [row] = (await session.execute(select(InterestSuggestion))).scalars().all()
             assert row.text == "гигиена сна"
+        elif kind == SKILL_DRAFT:
+            from sqlalchemy import select
+
+            from app.db.models import SkillDraft
+
+            run = await session.get(IdleRun, run_id)
+            assert run.summary.get("proposed") == 1
+            [draft] = (await session.execute(select(SkillDraft))).scalars().all()
+            assert (draft.state, draft.card_message_id) == ("proposed", None)
+            assert draft.text.startswith("Когда трудно начать дело: начни с пяти минут")
         elif kind == LENS_RESEARCH:
             from sqlalchemy import select
 

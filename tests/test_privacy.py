@@ -139,3 +139,12 @@ def test_the_memory_confirmation_clause_is_in_both_places():
     doc = (pathlib.Path(__file__).resolve().parent.parent / "docs" / "privacy.md").read_text(encoding="utf-8")
     assert "Спрашивать перед записью" in PRIVACY_TEXT and "Спрашивать перед записью" in doc
     assert "30 дней после" in PRIVACY_TEXT and "30 days after" in doc
+
+
+def test_the_skills_clause_is_in_both_places():
+    """R3: skills are drafted from summaries, not messages, and a
+    declined one is kept 90 days."""
+    doc = (pathlib.Path(__file__).resolve().parent.parent / "docs" / "privacy.md").read_text(encoding="utf-8")
+    assert "/skills" in PRIVACY_TEXT and "/skills" in doc
+    assert "без самих сообщений" in PRIVACY_TEXT and "never the messages themselves" in doc
+    assert "90 дней" in PRIVACY_TEXT and "90\n  days" in doc

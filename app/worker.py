@@ -99,6 +99,7 @@ from app.core.outbound import record_inbound
 from app.core.outbound_send import SEND_OUTBOUND, run_send_outbound
 from app.core import access_windows
 from app.core import memory_confirm
+from app.core import skills as skills_module
 from app.core.report import may_report_now
 from app.core import review as review_module
 from app.core.review import REVIEW_EXPIRY
@@ -153,6 +154,7 @@ from app.tg import vault as vault_ui
 from app.tg import garden as garden_ui
 from app.tg import access_windows as access_windows_ui
 from app.tg import memory_confirm as memory_confirm_ui
+from app.tg import skills as skills_ui
 from app.tg import claude as claude_ui
 from app.tg import graph as graph_ui
 from app.tg import boards as boards_ui
@@ -614,6 +616,14 @@ async def _run_job(
             await memory_confirm_ui.run_job(session, settings, clock, bot, payload)
         return ExtractOutcome()
 
+    if kind == skills_module.SKILL_CARD:
+        # R3: one drafted skill's card (app/tg/skills.py), held by
+        # may_report_now inside run_job, which raises Deferred. Without a
+        # bot the draft waits, or expires.
+        if bot is not None:
+            await skills_ui.run_job(session, settings, clock, bot, payload)
+        return ExtractOutcome()
+
     if kind == GRAPH_PRUNE:
         # Footer link pruning's weekly dry run (app/tg/graph.py). One
         # vaultd read and one Telegram send; held by may_report_now
@@ -1032,6 +1042,11 @@ async def _heartbeat_loop(
             # has gone quiet, which is no fixed time of day.
             async with sessionmaker() as session:
                 await memory_confirm.maybe_enqueue(session, settings, clock)
+            # R3: skill drafts' sweep and a card for each new draft, every
+            # minute: a draft appears when an idle run ends, at no fixed
+            # time.
+            async with sessionmaker() as session:
+                await skills_module.maybe_enqueue(session, settings, clock)
             # Footer link pruning's weekly dry run, same cadence and same
             # "not inside heartbeat()" reasoning as the digest above.
             async with sessionmaker() as session:

@@ -22,7 +22,10 @@ constraint. `INTEREST_SUGGEST` is the weekly batch of suggested interest
 topics (app/core/idle/interest_suggest.py,
 anchor-interest-suggestions-plan.md section 5a); migration a5d1c8e3f702
 adds it. The same word is app/research/suggest.py's job kind for a
-`/interests suggest`, in the `job.kind` namespace, not this one.
+`/interests suggest`, in the `job.kind` namespace, not this one. R3
+(anchor-recall-skills-plan.md section 5) adds `SKILL_DRAFT`, the weekly
+drafting of skills (app/core/idle/skill_draft.py); migration
+e5a9c3d7f1b4 adds it.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ CRITIQUE = "critique"
 LENS_GARDEN = "lens_garden"
 LENS_RESEARCH = "lens_research"
 INTEREST_SUGGEST = "interest_suggest"
+SKILL_DRAFT = "skill_draft"
 RESEARCH = "research"
 CANARY = "canary"
 
@@ -47,6 +51,7 @@ KINDS = (
     LENS_GARDEN,
     LENS_RESEARCH,
     INTEREST_SUGGEST,
+    SKILL_DRAFT,
     RESEARCH,
     CANARY,
 )
@@ -65,6 +70,7 @@ __all__ = [
     "LENS_GARDEN",
     "LENS_RESEARCH",
     "INTEREST_SUGGEST",
+    "SKILL_DRAFT",
     "RESEARCH",
     "CANARY",
     "KINDS",

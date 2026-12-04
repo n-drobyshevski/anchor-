@@ -77,10 +77,11 @@ async def test_priority_order_matches_the_plan():
     # L4 (the L4 spec section 2): lens research right after the garden.
     # anchor-interest-suggestions-plan.md section 5a: the weekly
     # suggestion batch after the garden (and lens research), before
-    # idle research.
+    # idle research. R3: the weekly skill drafting after the batch, still
+    # ahead of idle research.
     assert PRIORITY == (
         "backfill", "consolidate", "prebrief", "reflect", "critique", "lens_garden",
-        "lens_research", "interest_suggest", "research", "canary",
+        "lens_research", "interest_suggest", "skill_draft", "research", "canary",
     )
 
 

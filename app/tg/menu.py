@@ -281,6 +281,10 @@ def _recall(settings: Settings) -> bool:
     return settings.RECALL_ENABLED
 
 
+def _skills(settings: Settings) -> bool:
+    return settings.SKILLS_ENABLED
+
+
 def _research(settings: Settings) -> bool:
     return settings.RESEARCH_ENABLED
 
@@ -512,6 +516,7 @@ ACTIONS: dict[str, Action] = {
     # mem
     "memories": _run("🗂 Что я помню", "memories"),
     "find": _prompt("✏️ Найти в прошлом", "find", gate=_recall),
+    "skills": _run("🧩 Приёмы", "skills", gate=_skills),
     # R2: «Спрашивать перед записью». No command behind it (like
     # hide_kb): the router's runners call app/core/memory_confirm.py.
     "mem_confirm_on": _run("🙋 Спрашивать перед записью", gate=_memory_confirm, refresh="mem"),
@@ -1445,7 +1450,7 @@ def _render_mem(settings: Settings, *, web: bool, view: MenuView, origin: str | 
     rows: list[list[Btn]] = []
     for keys in (
         ("memories", "remember"),
-        ("find",),
+        ("find", "skills"),
         ("mem_confirm_off" if view.memory_confirm else "mem_confirm_on",),
         ("pin", "unpin"),
         ("forget",),

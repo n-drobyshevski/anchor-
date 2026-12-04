@@ -39,6 +39,7 @@ from app.core.idle import (
     PREBRIEF,
     REFLECT,
     RESEARCH,
+    SKILL_DRAFT,
 )
 from app.vault.kinds import SYNC_MODES
 
@@ -93,6 +94,10 @@ NOTHING_TO_SUGGEST = KIND_RULE_PREFIX + "nothing_to_suggest"
 NO_SUGGEST_PACKET = KIND_RULE_PREFIX + "no_suggest_packet"
 SUGGESTED_RECENTLY = KIND_RULE_PREFIX + "suggested_recently"
 UNDECIDED = KIND_RULE_PREFIX + "undecided"
+# R3 (anchor-recall-skills-plan.md section 5.2), in the order
+# `_skill_draft_rule` checks them; it shares NOT_DUE and UNDECIDED.
+SKILLS_OFF = KIND_RULE_PREFIX + "skills_off"
+FEW_SCENES = KIND_RULE_PREFIX + "few_scenes"
 
 # L3: the garden needs a lens with some shape to it -- under three notes
 # there is no structure to garden -- and runs at most once in 168 hours
@@ -110,6 +115,12 @@ GARDEN_INTERVAL = datetime.timedelta(hours=168)
 # batch the user never saw does not hold the next one for long.)
 SUGGEST_INTERVAL = datetime.timedelta(days=6)
 UNDECIDED_FOR = datetime.timedelta(days=14)
+
+# R3: skills are drafted at most once in seven days, from at least three
+# conversations that closed with a summary since the last done run
+# (app/core/idle/skill_draft.py's MIN_SCENES; a test pins the two equal).
+SKILL_INTERVAL = datetime.timedelta(days=7)
+SKILL_MIN_SCENES = 3
 
 # 6c: prebrief may only write tonight's note after this local hour (plan
 # section 6.4's "after 19:00 local") -- a fixed hour, unlike IDLE_WINDOW
@@ -130,6 +141,7 @@ KIND_DAILY_MAX: dict[str, int] = {
     LENS_GARDEN: 1,
     LENS_RESEARCH: 1,
     INTEREST_SUGGEST: 1,
+    SKILL_DRAFT: 1,
     RESEARCH: 1,
     CANARY: 1,
 }
@@ -220,6 +232,8 @@ class IdleConfig:
     # which this pure module may not import; a test pins the two equal.
     suggest_weekly: bool = False
     suggest_packets: bool = False
+    # R3: `SKILLS_ENABLED` (drafting also needs `enabled`, row 1).
+    skills_enabled: bool = False
 
 
 def config_from_settings(settings) -> IdleConfig:
@@ -261,6 +275,7 @@ def config_from_settings(settings) -> IdleConfig:
         lens_packet=bool(settings.PACKET_LENS),
         suggest_weekly=settings.INTEREST_SUGGEST_WEEKLY,
         suggest_packets=bool(settings.PACKET_FORUMS or settings.PACKET_GUIDES or settings.PACKET_REF),
+        skills_enabled=settings.SKILLS_ENABLED,
     )
 
 
@@ -348,6 +363,13 @@ class IdleFacts:
     suggest_has_source: bool = False
     suggest_last_batch_at: datetime.datetime | None = None
     suggest_open_batch_at: datetime.datetime | None = None
+    # R3: app/core/idle/skill_draft.py's `gate_facts`, shared with the
+    # job: when the last done run finished, how many welfare-free scenes
+    # closed with a summary since, and whether a draft still waits for
+    # an answer. Left at these defaults while skills are switched off.
+    skill_last_run_at: datetime.datetime | None = None
+    skill_new_scenes: int = 0
+    skill_undecided: bool = False
 
 
 def _backfill_rule(facts: IdleFacts) -> GateResult:
@@ -497,6 +519,28 @@ def _interest_suggest_rule(facts: IdleFacts, config: IdleConfig) -> GateResult:
     return GateResult(True, OK)
 
 
+def _skill_draft_rule(facts: IdleFacts, config: IdleConfig) -> GateResult:
+    """anchor-recall-skills-plan.md section 5.2, in order:
+
+    1. `skills_off`: `SKILLS_ENABLED` off;
+    2. `not_due`: the last done run finished under seven days ago --
+       a fact of its own, since `KIND_DAILY_MAX` counts today only;
+    3. `few_scenes`: under three welfare-free summarized conversations
+       since then: no week to learn from;
+    4. `undecided`: an earlier draft still waits for an answer: a card
+       nobody answered is not met with another."""
+    if not config.skills_enabled:
+        return GateResult(False, SKILLS_OFF)
+    last = facts.skill_last_run_at
+    if last is not None and facts.local_now - last < SKILL_INTERVAL:
+        return GateResult(False, NOT_DUE)
+    if facts.skill_new_scenes < SKILL_MIN_SCENES:
+        return GateResult(False, FEW_SCENES)
+    if facts.skill_undecided:
+        return GateResult(False, UNDECIDED)
+    return GateResult(True, OK)
+
+
 # One pure predicate per kind (plan §5: "KIND_RULES is a dict of pure
 # per-kind predicates"), each taking (facts, config) -- most only need
 # facts, but prebrief/critique/canary/research also need settings-derived
@@ -512,6 +556,7 @@ KIND_RULES: dict[str, Callable[[IdleFacts, IdleConfig], GateResult]] = {
     LENS_GARDEN: _lens_garden_rule,
     LENS_RESEARCH: _lens_research_rule,
     INTEREST_SUGGEST: _interest_suggest_rule,
+    SKILL_DRAFT: _skill_draft_rule,
 }
 
 
@@ -646,6 +691,7 @@ __all__ = [
     "DAILY_LIMIT",
     "DISABLED",
     "EMPTY_LENS_PACKET",
+    "FEW_SCENES",
     "GARDEN_INTERVAL",
     "GARDEN_MIN_NOTES",
     "GARDEN_OFF",
@@ -676,6 +722,9 @@ __all__ = [
     "OK",
     "PAUSED",
     "RESERVE",
+    "SKILLS_OFF",
+    "SKILL_INTERVAL",
+    "SKILL_MIN_SCENES",
     "SUGGESTED_RECENTLY",
     "SUGGEST_INTERVAL",
     "SUGGEST_WEEKLY_OFF",

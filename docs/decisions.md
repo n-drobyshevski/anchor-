@@ -5059,3 +5059,44 @@ facts wait for the user instead of being written
 that the user would have kept. Then the default should be the other
 way round (written, with a daily «Я запомнил:» card to undo), which
 keeps the memory and still shows the user what went in.
+
+## Skills are technique rows
+
+R3 of anchor-recall-skills-plan.md, after Hermes Agent's self-written
+skills. The weekly `skill_draft` idle kind drafts methods that seemed to
+help; the user adopts them (app/core/skills.py,
+app/core/idle/skill_draft.py).
+
+- **A skill is `Memory(kind='technique', source='skill')`, not a new
+  kind.** An adopted research card and an adopted skill are the same
+  thing to the reply: a method the user chose. Reusing the row reuses
+  `retrieve_techniques`, its prompt block and cap, dedupe, supersede,
+  pinning, /forget and the vault, all already tested. A new kind would
+  have needed a second retrieval path competing for the same prompt
+  space.
+- **Drafts are proposals, never memory.** Hermes's agent writes its own
+  skills; here every draft is a card. So the drafter's default is
+  inverted: «nothing to propose» is the expected week, a new skill needs
+  two conversations behind it, and a declined line is never drafted
+  again (90 days).
+- **No raw messages in.** The drafter reads closed scenes' summaries
+  (welfare scenes excluded, as reflect does), the notebook's
+  observations and the adopted techniques. A method is a pattern across
+  conversations, which the summaries already are.
+- **Refine in place, reversibly.** The same lesson twice is one rule:
+  a draft may name the skill it refines, and adopting it supersedes
+  that row, so history stays readable and /forget still takes the
+  lineage. The cap retires the least recently used unpinned skill into
+  a `retired` draft that /skills can bring back: nothing is lost by
+  curation, and pinned skills are never touched.
+- **SKILL.md is an export, not a source.** Skills live in Postgres; the
+  Agent Skills rendering in /export is one-way. Writing them into the
+  vault (`Anchor/Skills/<name>/SKILL.md`) needs vaultd to allow a
+  subfolder under `Anchor/`, which it refuses on purpose today, so that
+  part waits for its own change.
+
+**Wrong if:** the cards are mostly declined, or adopted skills never
+match a turn (their `use_count` stays at the fallback's rotation). Then
+the drafter is reading too little or proposing too much, and the eval
+(`python -m eval.skills`) should get the failing weeks as cases first.
+

@@ -94,6 +94,9 @@ CONTENT_COLUMNS = {
     # R2: a held fact is the user's own; its view shows kind, state,
     # confidence and times.
     "memory_candidate": {"text", "card_message_id"},
+    # R3: a drafted skill is drawn from the user's week; its view shows
+    # states, ids, the evidence count and times.
+    "skill_draft": {"text", "card_message_id", "evidence_scene_ids"},
 }
 
 

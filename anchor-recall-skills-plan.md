@@ -305,6 +305,17 @@ and an edit to the file does not come back. It makes them readable by Claude Cod
 any agent that reads the format. In the vault this sits under `Anchor/`, so it is personal
 and closed to the code window, like the rest of `Anchor/`.
 
+**As built (R3):** `/export` carries the files as `skill_files` (path → text) beside its
+tables (app/core/skill_md.py; the name ends in the memory id, so two skills never collide).
+The vault half is not built: vaultd writes only `Anchor/(Memory|Journal|Reports)/<file>.md`
+and refuses any subfolder by design, so `Anchor/Skills/<name>/SKILL.md` needs its own
+vaultd change (a writable pattern, a `vault_file` role, purge) first.
+
+Also as built: a new skill needs evidence from two conversations (a patch, one); the
+drafter skips a week while an earlier draft still waits (`undecided`); retiring at the cap
+keeps the retired line as a `retired` draft that `/skills` can bring back; ✏️ opens a
+menu-style prompt under the key `skill_edit:<draft id>`, handled before the menu actions.
+
 ### 5.7 Data
 
 `skill_draft` goes into `PURGED_TABLES`, `/export` and `docs/privacy.md`.

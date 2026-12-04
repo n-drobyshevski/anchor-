@@ -120,6 +120,7 @@ def _settings(
     boards: bool = True,
     recall: bool = True,
     memory_confirm: bool = True,
+    skills: bool = True,
     **extra,
 ) -> Settings:
     """A deploy with the given feature flags. The defaults are the fully
@@ -143,6 +144,7 @@ def _settings(
         GRAPH_PRUNE_ENABLED=graph,
         RECALL_ENABLED=recall,
         MEMORY_CONFIRM_ENABLED=memory_confirm,
+        SKILLS_ENABLED=skills,
         PACKET_FORUMS="reddit.com" if packets else "",
         PACKET_GUIDES="example.com" if packets else "",
         PACKET_REF="ru.wikipedia.org" if packets else "",
@@ -673,7 +675,7 @@ def test_mem_layout():
     rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
     assert rows == [
         ["mn:a:memories", "mn:i:remember"],
-        ["mn:i:find"],
+        ["mn:i:find", "mn:a:skills"],
         ["mn:a:mem_confirm_on"],
         ["mn:i:pin", "mn:i:unpin"],
         ["mn:i:forget"],
@@ -685,6 +687,11 @@ def test_mem_layout():
     # Recall off (its default): no row for it, and nothing else moves.
     _, markup = _render("mem", settings=_settings(recall=False))
     assert "mn:i:find" not in {b.callback_data for row in markup.inline_keyboard for b in row}
+    # Skills off (their default): no button, and /skills' row keeps find.
+    _, markup = _render("mem", settings=_settings(skills=False))
+    rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
+    assert ["mn:i:find"] in rows
+    assert "mn:a:skills" not in {data for row in rows for data in row}
 
 
 def test_forget_is_a_prompt_that_leads_to_a_confirmation_card():
@@ -1258,7 +1265,7 @@ def test_action_count_and_kinds():
     # 95 with board sync's status, preview and undo, 96 with recall's
     # «Найти в прошлом», 98 with memory confirmation's on/off), plus a
     # pick, ✏️ and ↩️ per role.
-    assert len(menu.ACTIONS) == 98 + 3 * len(llm_models.ROLES)
+    assert len(menu.ACTIONS) == 99 + 3 * len(llm_models.ROLES)
     assert menu.KINDS == (menu.RUN, menu.PROMPT, menu.CONFIRM)
     for key, action in menu.ACTIONS.items():
         assert action.kind in menu.KINDS, key

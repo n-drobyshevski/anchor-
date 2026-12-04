@@ -297,6 +297,8 @@ async def _seed_everything(sessionmaker, *extra_update_ids: int) -> None:
         )
         # R2: a fact held for the confirmation card.
         session.add(models.MemoryCandidate(kind="preference", text=SECRET_TEXT, confidence=0.9))
+        # R3: a drafted skill.
+        session.add(models.SkillDraft(text=SECRET_TEXT))
         await session.commit()
 
     # L4: one of Echo's inbox writes (its gap and job are SET NULL, so

@@ -106,6 +106,7 @@ from app.tg import idle as idle_ui
 from app.tg import interests as interests_ui
 from app.tg import memory_confirm as memory_confirm_ui
 from app.tg import recall as recall_ui
+from app.tg import skills as skills_ui
 from app.tg import graph as graph_ui
 from app.tg import access_windows as access_windows_ui
 from app.tg import boards as boards_ui
@@ -154,7 +155,10 @@ PRIVACY_TEXT = (
     "договорённости и настройки — в базе Postgres на Railway. Там же полнотекстовый "
     "индекс сообщений и итогов разговоров для /find (только в Telegram); сами "
     "запросы /find не сохраняются. Если включено «Спрашивать перед записью», "
-    "факты для памяти ждут твоего ответа в базе: до решения и 30 дней после.\n"
+    "факты для памяти ждут твоего ответа в базе: до решения и 30 дней после. "
+    "Приёмы, которые я предлагаю (/skills), пишутся по итогам разговоров и "
+    "заметкам недели, без самих сообщений; отклонённые хранятся 90 дней, чтобы "
+    "не предлагать их снова.\n"
     "Запросы к модели идут через OpenRouter с запретом на сбор данных "
     "(data collection: deny); сам провайдер модели хранит данные по своим "
     "правилам.\n"
@@ -216,6 +220,7 @@ BOT_COMMANDS = [
     BotCommand(command="memories", description="Что я помню"),
     # R1 (anchor-recall-skills-plan.md section 3).
     BotCommand(command="find", description="Найти в прошлых разговорах"),
+    BotCommand(command="skills", description="Приёмы, которые ты одобрил"),
     BotCommand(command="forget", description="Забыть запись по id"),
     BotCommand(command="pin", description="Закрепить запись"),
     BotCommand(command="unpin", description="Открепить запись"),
@@ -1692,6 +1697,18 @@ def build_router(
             sessionmaker, clock=clock, update_id=event_update.update_id, text="[/find]", scene_id=scene_id
         )
 
+    @router.message(Command("skills"))
+    async def skills_command(message: Message, event_update: Update) -> None:
+        """R3 (anchor-recall-skills-plan.md section 5.5): the active
+        skills with ✖, the drafts waiting on a card, the retired ones
+        with ↩️. Telegram only: its buttons exist only there."""
+        if not await _once(event_update.update_id):
+            return
+        if getattr(message.bot, "is_web_sink", False):
+            await _reply_once(message, event_update.update_id, WEB_ONLY_REPLY)
+            return
+        await skills_ui.run_skills(sessionmaker, settings, message.bot, chat_id=message.chat.id)
+
     @router.message(Command("memories"))
     async def memories(message: Message, event_update: Update) -> None:
         if not await _once(event_update.update_id):
@@ -2647,6 +2664,7 @@ def build_router(
         "paid": _fixed(paid_command, "paid"),
         "review": review_command,
         "memories": memories,
+        "skills": skills_command,
         "mind": _fixed(mind, "mind"),
         "amendments": amendments_command,
         # args=None is /digest's own default window (idle_ui.parse_digest_args(None)).
@@ -2927,6 +2945,28 @@ def build_router(
 
         web = getattr(bot, "is_web_sink", False)
         key = prompt.key
+        draft_id = skills_ui.edit_draft_id(key)
+        if draft_id is not None:
+            # R3: a skill card's ✏️ (app/tg/skills.py). Not a menu
+            # action: the key carries the draft's id. Telegram only, like
+            # the card; from the web the prompt stays open, as for any
+            # Telegram-only prompt.
+            if web:
+                await _reply_once(message, update_id, WEB_ONLY_REPLY)
+                return True
+            if await _once(update_id):
+                reply = await skills_ui.answer_edit(
+                    sessionmaker, settings, clock, bot,
+                    chat_id=chat_id, draft_id=draft_id, text=text,
+                )
+                await turn.send_command_reply(
+                    sessionmaker, bot, clock=clock, chat_id=chat_id, update_id=update_id,
+                    text=reply, scene_id=await turn.ensure_scene(sessionmaker, settings, clock),
+                )
+            async with sessionmaker() as session:
+                await menu_prompt.close_prompt(session, key)
+            await _retire_menu_message(bot, chat_id, prompt.message_id, menu.PROMPT_ANSWERED_TEXT)
+            return True
         if key not in INPUT_ACTIONS or not menu.action_available(key, settings, web=web):
             if (
                 web
@@ -3411,6 +3451,23 @@ def build_router(
             message_text=getattr(callback.message, "text", None),
             data=callback.data,
             client_factory=VaultClient.from_settings,
+        )
+
+    @router.callback_query(F.data.startswith(skills_ui.CALLBACK_PREFIX))
+    async def skill_decision(callback: CallbackQuery) -> None:
+        """`sk:...` -- R3's skill card and /skills buttons
+        (app/tg/skills.py). A tap ends a pending menu prompt first, as a
+        menu tap does; ✏️ then opens its own."""
+        await _end_menu_prompt(callback.bot, callback.message.chat.id)
+        await skills_ui.handle_callback(
+            sessionmaker,
+            settings,
+            clock,
+            callback.bot,
+            callback_id=callback.id,
+            chat_id=callback.message.chat.id,
+            message_id=callback.message.message_id,
+            data=callback.data,
         )
 
     @router.callback_query(F.data.startswith(memory_confirm_ui.CALLBACK_PREFIX))

@@ -39,6 +39,7 @@ from app.core.idle import (
     PREBRIEF,
     REFLECT,
     RESEARCH,
+    SKILL_DRAFT,
 )
 from app.core.idle.facts import load_idle_facts
 from app.core.idle.gate import (
@@ -67,10 +68,12 @@ logger = logging.getLogger(__name__)
 # suggestions are drawn from the same lens notes -- and after lens
 # research, which keeps its place right after the garden: a research the
 # user tapped for outranks topics nobody asked for. It is still ahead of
-# idle research, which may spend the day's shared /study quota.
+# idle research, which may spend the day's shared /study quota. R3's
+# weekly skill drafting comes after reflect (whose observations it reads)
+# and the weekly proposals before it, and still ahead of idle research.
 PRIORITY: tuple[str, ...] = (
     BACKFILL, CONSOLIDATE, PREBRIEF, REFLECT, CRITIQUE, LENS_GARDEN, LENS_RESEARCH,
-    INTEREST_SUGGEST, RESEARCH, CANARY,
+    INTEREST_SUGGEST, SKILL_DRAFT, RESEARCH, CANARY,
 )
 
 

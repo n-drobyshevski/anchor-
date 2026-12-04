@@ -39,6 +39,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import clock as clock_module
+from app.core import skill_md
 from app.core.clock import Clock
 from app.db.models import (
     BoardPair,
@@ -70,6 +71,7 @@ from app.db.models import (
     ReviewProposal,
     SafetyEvent,
     Scene,
+    SkillDraft,
     SpendLedger,
     StandingOrder,
     StateChange,
@@ -214,6 +216,9 @@ EXPORTED_MODELS = (
     # R2: facts the extractor held for the confirmation card, pending or
     # decided (kept 30 days after a decision). The user's own facts.
     MemoryCandidate,
+    # R3: skill drafts, proposed, decided (kept 90 days after a decision)
+    # or retired. Drafted from the user's own week.
+    SkillDraft,
 )
 
 FILENAME_TEMPLATE = "anchor-export-{date}.json"
@@ -253,9 +258,20 @@ async def build_export(session: AsyncSession, clock: Clock) -> dict:
     for model in EXPORTED_MODELS:
         result = await session.execute(select(model).order_by(*model.__table__.primary_key))
         tables[model.__tablename__] = [_row_to_dict(row) for row in result.scalars().all()]
+    # R3 (anchor-recall-skills-plan.md section 5.6): every active skill
+    # also as an Agent Skills SKILL.md, path -> file text, so the file
+    # can be dropped into any agent that reads the format.
+    skill_rows = await session.execute(
+        select(Memory.id, Memory.text)
+        .where(Memory.superseded_by.is_(None))
+        .where(Memory.kind == "technique")
+        .where(Memory.source == "skill")
+        .order_by(Memory.id)
+    )
     return {
         "exported_at": clock.now_utc().isoformat(),
         "tables": tables,
+        "skill_files": skill_md.render_all([(row.id, row.text) for row in skill_rows.all()]),
     }
 
 

@@ -799,6 +799,54 @@ class MemoryCandidate(Base):
     )
 
 
+class SkillDraft(Base):
+    """A method Echo drafted from the week, waiting for the user (R3).
+
+    anchor-recall-skills-plan.md section 5; app/core/skills.py,
+    app/core/idle/skill_draft.py. One line, «Когда …: … — …», with the
+    scenes it rests on. Its card asks [Запомнить] [✏️ Править] [Нет];
+    adopting writes a `technique` memory with source 'skill' (`memory_id`)
+    and, for a refinement, supersedes `supersedes_memory_id`. A declined
+    text is never drafted again (90 days). `retired`: a skill the cap
+    moved aside, kept here so /skills can bring it back. Nothing here
+    reaches a prompt.
+    """
+
+    __tablename__ = "skill_draft"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    text: Mapped[str] = mapped_column(String, nullable=False)
+    evidence_scene_ids: Mapped[list[int]] = mapped_column(
+        ARRAY(BigInteger), nullable=False, default=list, server_default=sa.text("'{}'")
+    )
+    supersedes_memory_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("memory.id", ondelete="SET NULL")
+    )
+    state: Mapped[str] = mapped_column(
+        String, nullable=False, default="proposed", server_default=sa.text("'proposed'")
+    )
+    card_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    memory_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("memory.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    decided_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint(
+            "state in ('proposed', 'adopted', 'declined', 'expired', 'retired')",
+            name="ck_skill_draft_state",
+        ),
+        CheckConstraint("char_length(text) <= 300", name="ck_skill_draft_text"),
+        CheckConstraint(
+            "(state = 'proposed') = (decided_at IS NULL)", name="ck_skill_draft_decided"
+        ),
+        Index("ix_skill_draft_state_created", "state", "created_at"),
+    )
+
+
 class Journal(Base):
     """One neutral sentence per notable exchange (phase-2 plan section 8).
 
@@ -2158,9 +2206,10 @@ class IdleRun(Base):
             # which runs the research a garden tap asked for.
             # anchor-interest-suggestions-plan.md section 5a (migration
             # a5d1c8e3f702): `interest_suggest`, the weekly batch of
-            # suggested topics.
+            # suggested topics. R3 (migration e5a9c3d7f1b4): `skill_draft`.
             "kind in ('backfill', 'consolidate', 'reflect', 'prebrief', 'critique', "
-            "'lens_garden', 'lens_research', 'interest_suggest', 'research', 'canary')",
+            "'lens_garden', 'lens_research', 'interest_suggest', 'skill_draft', 'research', "
+            "'canary')",
             name="ck_idle_run_kind",
         ),
         CheckConstraint(

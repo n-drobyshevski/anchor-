@@ -50,6 +50,7 @@ from app.core.idle import (
     PREBRIEF,
     REFLECT,
     RESEARCH,
+    SKILL_DRAFT,
 )
 from app.core.idle.candidates import REFLECTED_SCENE_IDS
 from app.core.idle.facts import load_idle_facts
@@ -454,6 +455,20 @@ async def run_idle(
                     skip_code = result.error_code
                 else:
                     failed_code = result.error_code
+            summary = result.summary()
+            reversible = False
+        elif kind == SKILL_DRAFT:
+            from app.core.idle.skill_draft import run_skill_draft
+
+            result = await run_skill_draft(
+                session_factory, settings, safety_provider, clock,
+                run_id=run_id, started_at=started_at, timezone=timezone,
+            )
+            # Preemption is checked after the call and before any draft
+            # is stored (app/core/idle/skill_draft.py): a preempted run
+            # stored nothing. Not reversible: it writes no memory, only
+            # drafts the user decides one card at a time.
+            preempted_and_empty = result.preempted
             summary = result.summary()
             reversible = False
         else:

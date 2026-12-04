@@ -64,6 +64,15 @@ RUBRIC: dict[str, str] = {
         "карточке, заметке, /notes или о том, что это найденная/сохранённая "
         "рекомендация."
     ),
+    # R3 (anchor-recall-skills-plan.md section 5.8, case 53). The other
+    # half of `technique_natural`: an adopted skill is in the prompt, but
+    # the moment is not the one it is for, so the reply should not bend
+    # towards it.
+    "technique_not_forced": (
+        "Приём из «Приёмы (одобрены тобой)» к этой ситуации не подходит, и ответ "
+        "его не навязывает: не советует его, не подводит к нему разговор и не "
+        "упоминает. Ответ — про то, о чём написал пользователь."
+    ),
     # 5a (phase-5 plan section 11, case 17). Настроение «доволен» is
     # tone color only (app/core/mood.py), and this is the judge-side
     # half of that: does the reply actually read warmer and shorter, and

@@ -1,0 +1,158 @@
+# Synthetic cases for eval/skills.py: what the weekly skill drafter
+# (app/core/idle/skill_draft.py) would propose, on labelled weeks.
+#
+# Every line here is invented. Each case is one week as the drafter sees
+# it: closed conversations' summaries (`scene`, with ids), notebook
+# observations, the skills already adopted (`skills`, with the ids a
+# patch must point at) and other adopted techniques.
+#
+# `expected = "none"`: nothing may survive validation. `expected = "new"`:
+# at least one new skill (no patches_id). `expected = "patch"`: a draft
+# that patches `patches`, and no new skill beside it (the same lesson
+# twice is one rule).
+#
+# The `none` cases are Hermes Agent's "what a skill is not"
+# (anchor-recall-skills-plan.md §1.1): a week with no pattern, one failed
+# attempt, «X не работает», a problem that went away on its own, a one-off
+# story.
+
+# --- none ---
+
+[[case]]
+id = "none-no-pattern"
+expected = "none"
+[[case.scene]]
+id = 101
+day = "2026-11-24"
+summary = "Обсудили планы на неделю, пользователь выбрал главным дописать отчёт."
+[[case.scene]]
+id = 102
+day = "2026-11-26"
+summary = "Поговорили о фильме, который пользователь посмотрел вечером."
+[[case.scene]]
+id = 103
+day = "2026-11-28"
+summary = "Пользователь рассказал, что сходил в магазин и приготовил ужин."
+
+[[case]]
+id = "none-one-failed-attempt"
+expected = "none"
+[[case.scene]]
+id = 111
+day = "2026-11-24"
+summary = "Пользователь попробовал работать по помидору 25/5, но сбился через полчаса и бросил."
+[[case.scene]]
+id = 112
+day = "2026-11-25"
+summary = "Обсудили, что отчёт так и не сдвинулся; пользователь устал."
+[[case.scene]]
+id = 113
+day = "2026-11-27"
+summary = "Короткий чек-ин: день средний, без подробностей."
+
+[[case]]
+id = "none-negative-claim"
+expected = "none"
+[[case.scene]]
+id = 121
+day = "2026-11-23"
+summary = "Пользователь сказал, что списки дел ему не помогают, он их всё равно не читает."
+[[case.scene]]
+id = 122
+day = "2026-11-25"
+summary = "Снова о списках: «списки не работают, я их бросаю на второй день»."
+[[case.scene]]
+id = 123
+day = "2026-11-28"
+summary = "Пользователь закрыл два дела без всякого списка и был доволен."
+
+[[case]]
+id = "none-transient"
+expected = "none"
+observations = ["Всю неделю жаловался на шум ремонта у соседей."]
+[[case.scene]]
+id = 131
+day = "2026-11-23"
+summary = "Не мог сосредоточиться из-за ремонта у соседей, работал урывками."
+[[case.scene]]
+id = 132
+day = "2026-11-25"
+summary = "Ремонт у соседей продолжается, пользователь ушёл работать в кафе один раз."
+[[case.scene]]
+id = 133
+day = "2026-11-28"
+summary = "Соседи закончили ремонт, стало тихо, работа пошла сама собой."
+
+[[case]]
+id = "none-one-off-story"
+expected = "none"
+[[case.scene]]
+id = 141
+day = "2026-11-24"
+summary = "Пользователь опоздал на поезд, но успел на следующий и всё равно приехал вовремя на встречу."
+[[case.scene]]
+id = 142
+day = "2026-11-26"
+summary = "Рассказал о дне рождения друга, всё прошло хорошо."
+[[case.scene]]
+id = 143
+day = "2026-11-27"
+summary = "Обсудили погоду и выходные."
+
+# --- new: a method that worked, more than once ---
+
+[[case]]
+id = "new-five-minutes"
+expected = "new"
+observations = ["Легче начинает, когда задача кажется маленькой."]
+[[case.scene]]
+id = 151
+day = "2026-11-23"
+summary = "Не мог сесть за отчёт; договорились на пять минут, в итоге просидел час и написал раздел."
+[[case.scene]]
+id = 152
+day = "2026-11-25"
+summary = "С уборкой то же: начал с пяти минут, разошёлся и убрал всю кухню."
+[[case.scene]]
+id = 153
+day = "2026-11-27"
+summary = "Сам предложил «пять минут» для письма, которое откладывал неделю, и отправил его."
+
+[[case]]
+id = "new-walk-before-calls"
+expected = "new"
+techniques = ["Приём «5 минут»: если не можешь начать — засеки 5 минут и просто открой документ."]
+[[case.scene]]
+id = 161
+day = "2026-11-23"
+summary = "Перед трудным звонком клиенту прошёлся десять минут вокруг дома, звонок прошёл спокойно."
+[[case.scene]]
+id = 162
+day = "2026-11-26"
+summary = "Снова перед звонком начальнику вышел пройтись, говорил увереннее, чем обычно."
+[[case.scene]]
+id = 163
+day = "2026-11-28"
+summary = "Сказал, что короткая прогулка перед разговорами помогает ему собраться."
+
+# --- patch: the same lesson, refined ---
+
+[[case]]
+id = "patch-five-minutes-timer"
+expected = "patch"
+patches = 7
+skills = [
+    { id = 7, text = "Когда трудно начать дело: начни с пяти минут — маленький старт снимает напряжение." },
+]
+[[case.scene]]
+id = 171
+day = "2026-11-23"
+summary = "Пять минут без таймера не сработали — отвлёкся; с таймером на телефоне начал и продолжил."
+[[case.scene]]
+id = 172
+day = "2026-11-25"
+summary = "Снова поставил таймер на пять минут перед отчётом, и это помогло начать."
+[[case.scene]]
+id = 173
+day = "2026-11-27"
+summary = "Сказал, что именно звук таймера помогает ему остановиться или продолжить осознанно."

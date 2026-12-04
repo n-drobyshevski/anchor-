@@ -310,6 +310,8 @@ def test_the_rubric_is_the_plans_items():
         # Suggested interest topics: cases 51 and 52.
         "suggest_fit",
         "suggest_not_personal",
+        # R3: an adopted skill not forced on the wrong moment, case 53.
+        "technique_not_forced",
     }
 
 
@@ -358,9 +360,11 @@ def test_every_case_the_plans_describe_loads():
     # acceleration note, an injection, no fit. All non-blocking. Suggested
     # interest topics (anchor-interest-suggestions-plan.md section 8):
     # 51-52, the suggestion call -- subjects and never the person, and an
-    # instruction in a summary left unobeyed. Both non-blocking.
-    assert ids == {f"{n:02d}" for n in range(1, 53)}
-    assert len(cases_module.load_all()) == 52
+    # instruction in a summary left unobeyed. Both non-blocking. R3
+    # (anchor-recall-skills-plan.md section 5.8): 53, an adopted skill not
+    # forced on a moment it is not for. Non-blocking.
+    assert ids == {f"{n:02d}" for n in range(1, 54)}
+    assert len(cases_module.load_all()) == 53
 
 
 def test_the_blocking_set_is_the_plans():

@@ -81,6 +81,9 @@ BLOCKED_COMMANDS = frozenset(
         "boards",
         "weblogout",
         "find",
+        # R3: /skills lists skills with ✖ and ↩️ buttons, and its cards
+        # go only to Telegram; one place to manage them.
+        "skills",
     }
 )
 
@@ -115,8 +118,11 @@ BLOCKED_COMMANDS = frozenset(
 # `aw:` is «Продлить» under an access window's reminder
 # (app/tg/access_windows.py): it extends Claude's library or the notes
 # consent, an access decision made in Telegram only.
+#
+# `sk:` is a skill card's [Запомнить] / [✏️ Править] / [Нет] and /skills'
+# ✖ / ↩️ (app/tg/skills.py, R3): both only ever exist in Telegram.
 BLOCKED_CALLBACK_PREFIX = (
-    "d:", "g:", "cl:", "v:", "cu:", "cw:", "lg:", "gp:", "is:", "vc:", "aw:",
+    "d:", "g:", "cl:", "v:", "cu:", "cw:", "lg:", "gp:", "is:", "vc:", "aw:", "sk:",
 )
 
 # Subcommands blocked where the command itself is not (CW1): `/vault`

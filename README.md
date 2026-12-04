@@ -32,6 +32,7 @@ no model call, no outbound).
 | Board sync: your Kanban Starlane boards in the vault (`Work tasks.md` ⇄ planner tag `work`, `General tasks.md` ⇄ `general`) and the planner's tasks with that tag kept in step both ways, in the background after each planner sync (at most every 15 minutes): a new card becomes a tagged task, a new open task becomes a card, title, done and due date travel whichever side changed them (the planner wins when both did), and so does a card's lane: to the planner column of the same name in the board's own collection (made from the board's lanes on the first pass; tasks in no collection are moved into it), else by its role (the first lane is planned, the `**Complete**` lane done, any other in progress: the planner task's state), a card taken off the board takes the tag off its task, and a task that lost the tag loses its card. A card's nested checklist follows its task's subtasks (added, changed and removed either way; a subtask you take off the card is let go of in the planner, never deleted there), and its `after:` line (links, or plain card titles that Echo turns into links) follows the task's blockers (`blockedBy`), across boards. `/boards preview` shows what a pass would do first | **off** (needs `PLANNER_ENABLED`, the planner linked, a `VAULT_MODE` other than `off`, and the boards named under `task_boards` in `Anchor/settings.md`) | `BOARD_SYNC_ENABLED`; `BOARD_SYNC_TAGS` (JSON, board file name → tag; the default is the two above, a board with no entry is left alone); `BOARD_SYNC_COLLECTIONS` (JSON, board file name → planner collection; default `Work tasks.md` → `Work tasks`, `General tasks.md` → `General tasks`): each board's tasks live in that collection, made from the board's lanes when it is missing, and a card's lane goes to the column of the same name (else by role), a board with no entry keeps its tasks in no collection; `BOARD_SYNC_CREATES_PER_PASS` (20, 1–100) caps new planner tasks per pass; `BOARD_SYNC_QUIET_S` (180): a board edited less than this long ago is not written to (its changes still reach the planner); `PLANNER_SUPABASE_ANON_KEY` (public) turns on the planner's Sync with Obsidian button. Setup in [docs/vault-setup.md](docs/vault-setup.md) |
 | Recall (R1): `/find <запрос>` and `/menu` → Память → «✏️ Найти в прошлом» search your own past conversations (Russian full-text: stemmed, every word required; chat and check-in messages and conversation summaries, never out-of-role ones). One entry per conversation, best first, with its date and up to two matching lines. Telegram only; the results go to you and never into the model's prompt, and the query is stored and logged nowhere | **off** | `RECALL_ENABLED`; `RECALL_MAX_SCENES` (5, 1–10) |
 | Memory confirmation (R2): `/menu` → Память → «🙋 Спрашивать перед записью». With it on, the facts the extractor would have written to memory wait instead, and once a day, after the conversation has gone quiet (`SCENE_IDLE_HOURS`) and outside quiet hours, pause and `/quiet`, one card «Я бы запомнил:» lists them with ✓ / ✖ per item and «Все» / «Ничего»; only ✓ writes. Rules stay proposals and `/remember` is never held. See "R2 — memory confirmation" below | **off** | `MEMORY_CONFIRM_ENABLED` shows the switch (itself off until you turn it on); `MEMORY_CANDIDATE_TTL_DAYS` (3, 1–14), `MEMORY_CANDIDATE_MAX` (10, 1–10) |
+| Skills (R3): once a week, from the summaries of at least three conversations and the week's notes (never the messages), the `skill_draft` idle kind may draft up to two methods that seemed to help you, «Когда <ситуация>: <что делать> — <почему>». Each comes as a card [Запомнить] [✏️ Править] [Нет]; only an adopted one becomes a technique in the prompt's «Приёмы (одобрены тобой)». A refinement of an adopted skill asks «Уточнить приём?» with the old and new line. `/skills` (also `/menu` → Память → «🧩 Приёмы») lists them with ✖, and the retired ones with ↩️. See "R3 — skills" below | **off** | `SKILLS_ENABLED` (drafting also needs `IDLE_ENABLED`); `SKILL_DRAFT_TTL_DAYS` (7, 1–30), `SKILLS_MAX_ACTIVE` (12, 1–50) |
 | Web UI | **off** | `WEB_UI_ENABLED` |
 | Welfare shadow: Jev (TypeSafe's typed-decision model, via OpenRouter) is asked the welfare question beside the classifier, recorded in `welfare_shadow`, never acted on. Compare offline with `python -m eval.welfare` | **off** | `WELFARE_SHADOW_MODEL` (e.g. `typesafe/jev-1.14`); `WELFARE_SHADOW_TIMEOUT_SECONDS` (3); also on/off from `/menu` → Настройки → 🧠 Модели → 🫀 Welfare-тень |
 | Read-only access for grok.com | **off** | `GROK_ACCESS_ENABLED` (webhook mode) |
@@ -58,12 +59,13 @@ switched at run time from `/menu` → Настройки → 🧠 Модели (
 | Command | What it does | Gate |
 |---|---|---|
 | `/start` | Start | — |
-| `/menu` | A rich card with in-body buttons (Bot API 10.1) that reaches every command, grouped by task: a status table on top (pause, quiet, focus, intensity, main action), «Чек-ин» and «Состояние», and eight sections — «Сегодня» (main action, focus, planner task/event), «Договорённости» (orders with a cadence picker, debts, weekly review), «Память», «Исследования» (topics, study, read, cards; with `RESEARCH_ENABLED`), «Знания» (vault, notes consent, link pruning, board sync, the lens; with `VAULT_MODE`), «Подключения» (planner, Claude, Grok, web sessions), «Настройки» and «Данные»; «Тишина» is its own card, reachable from the menu and from «Настройки», which also holds «🧠 Модели» (below). A section whose feature is off is hidden. Every switch shows only the button that changes its current state and re-renders in place; every section ends with «‹ назад» and «✕ Закрыть». A button marked ✏️ **asks for text**: the next message you send runs that command (`✏️ Запомнить` → `/remember <ваш текст>`), is not treated as chat and never reaches the model; the prompt ends after `MENU_PROMPT_TTL_MIN` minutes (10), on «✕ Отмена», on any command, menu tap or pause word, and then text is ordinary chat again. A button marked ⚠️ **asks «Точно?»** first, and its «Да» works once (a double tap runs the command once). The sensitive acts — `/export`, `/delete`, `/grok`, `/planner_link`, `/lens code on`, `/claude connect`, `/weblogout`, `/find`, the Claude undo and disconnect — are buttons in Telegram only; the web chat never shows them and refuses them if forged. Typing any command still works exactly as before. `/start` also adds a persistent «☰ Меню» button | — |
+| `/menu` | A rich card with in-body buttons (Bot API 10.1) that reaches every command, grouped by task: a status table on top (pause, quiet, focus, intensity, main action), «Чек-ин» and «Состояние», and eight sections — «Сегодня» (main action, focus, planner task/event), «Договорённости» (orders with a cadence picker, debts, weekly review), «Память», «Исследования» (topics, study, read, cards; with `RESEARCH_ENABLED`), «Знания» (vault, notes consent, link pruning, board sync, the lens; with `VAULT_MODE`), «Подключения» (planner, Claude, Grok, web sessions), «Настройки» and «Данные»; «Тишина» is its own card, reachable from the menu and from «Настройки», which also holds «🧠 Модели» (below). A section whose feature is off is hidden. Every switch shows only the button that changes its current state and re-renders in place; every section ends with «‹ назад» and «✕ Закрыть». A button marked ✏️ **asks for text**: the next message you send runs that command (`✏️ Запомнить` → `/remember <ваш текст>`), is not treated as chat and never reaches the model; the prompt ends after `MENU_PROMPT_TTL_MIN` minutes (10), on «✕ Отмена», on any command, menu tap or pause word, and then text is ordinary chat again. A button marked ⚠️ **asks «Точно?»** first, and its «Да» works once (a double tap runs the command once). The sensitive acts — `/export`, `/delete`, `/grok`, `/planner_link`, `/lens code on`, `/claude connect`, `/weblogout`, `/find`, `/skills`, the Claude undo and disconnect — are buttons in Telegram only; the web chat never shows them and refuses them if forged. Typing any command still works exactly as before. `/start` also adds a persistent «☰ Меню» button | — |
 | `/menu` → Настройки → 🧠 Модели | The model of each LLM role: «Чат», «Сводки», «Проверки» (strict JSON: welfare, memory, command parsing, the idle jobs), «Судья», «Сад», «Темы» and «Welfare-тень» (can be switched «выкл»). A role's card lists the models from `MODEL_CHOICES` that suit it, with prices per 1M tokens, ✏️ «Своя модель» (the next message is an OpenRouter id, which is checked first: it exists, it can return strict JSON with a temperature where the role needs it, one of its providers keeps no prompts, the judge is not the chat's model, a welfare-shadow id answers the Decisions API; otherwise a one-line reason), and ↩️ «По умолчанию» while the role is switched. Every pick, and the reset, asks «Сменить модель … на …?» with the price first; «Да» works once and the next request already uses the model. «Сад» and «Темы» run on the checks model unless env names one for them, follow a «Проверки» switch, and are set apart in their own card. The choice survives a restart; `/export` includes it and `/delete` puts every role back on its env model. Telegram only: the web chat never shows it and refuses it if forged. The cost OpenRouter reports for a call still decides the spend; the stored price is used only when it reports none | `MODEL_CHOICES`, `MODEL_CATALOG_TTL_H` |
 | `/state` | Current state: persona version, intensity, streak, mood, debts, spend, idle, backup, and one «Модель «…»» line per role, marked «· изменена» when it is not the model env names; a rich message with a 🔄 Обновить refresh button | — |
 | `/out`, `/in` | Pause the persona / come back | — |
 | `/remember`, `/memories`, `/forget`, `/pin`, `/unpin` | Memory | — |
 | `/find <запрос>` | Search your past conversations: one entry per conversation, with its date and up to two matching lines (see "R1 — recall" below). Telegram only | `RECALL_ENABLED` |
+| `/skills` | The skills you adopted, with ✖ to forget one; the drafts waiting on a card; the retired ones, with ↩️ to bring one back (see "R3 — skills" below). Telegram only | `SKILLS_ENABLED` |
 | `/checkin` | The day's check-in | — |
 | `/due` | Main action (also the open focus debt); a bare `/due` clears it, and `/menu` → Сегодня asks «Снять главное?» before doing that | — |
 | `/paid` | Debts: list, `/paid N` closes one | — |
@@ -1778,6 +1780,61 @@ written waits in `memory_candidate`, and once a day a card asks.
   wait at once, the oldest expiring first. A decided one is deleted 30
   days after the decision. `/export` carries them, `/delete` empties
   them and turns the switch off.
+
+## R3 — skills
+
+Hermes Agent writes itself "skills": procedures it learned. Echo's are
+the same idea with you in the loop. Once a week (the `skill_draft` idle
+kind, at most every seven days, and only after at least three
+conversations closed with a summary), the checks model reads the week's
+conversation summaries, the notebook's observations and the skills you
+already have, and may draft up to two lines:
+
+```
+Похоже, тебе помогает:
+«Когда трудно начать дело: начни с пяти минут — маленький старт снимает напряжение.»
+
+Запомнить как приём?
+[Запомнить] [✏️ Править] [Нет]
+```
+
+- **Drafting is cautious on purpose.** A skill must rest on at least two
+  conversations; one-off stories, an attempt that never worked, «X не
+  работает» and problems that went away by themselves are not skills.
+  Proposing nothing is the usual outcome. Each draft is screened
+  (injection, secrets, risk) and dropped when it repeats a memory you
+  have, a draft still waiting, or one you declined in the last 90 days.
+- **Adopting** writes a `technique` memory with `source='skill'`: it
+  reaches the prompt exactly as an adopted research card does, in
+  «Приёмы (одобрены тобой)», at most `RESEARCH_TECHNIQUES_IN_PROMPT` at
+  a time. Nothing reaches a prompt before you adopt it.
+- **✏️ Править** asks for your own line; it is screened again, then
+  adopted as you wrote it. **Нет** declines, and the same lesson is
+  never proposed again.
+- **Refinements.** When the week sharpens a skill you have, the card
+  reads «Уточнить приём? было: «…» стало: «…»»; adopting supersedes the
+  old line, so `/forget` still removes the whole history.
+- **The cap.** At most `SKILLS_MAX_ACTIVE` (12) are active. Adopting one
+  more retires the least recently used skill that is not pinned (the
+  card says which), and `/skills` can bring it back. Pinned skills are
+  never retired.
+- **Cards** go out one per draft, outside quiet hours, a pause and
+  `/quiet`, and expire after `SKILL_DRAFT_TTL_DAYS` (7) unanswered.
+- **SKILL.md.** `/export` also carries every active skill in the Agent
+  Skills format (`skill_files`: `Anchor/Skills/<name>/SKILL.md`, with a
+  `name` and `description` frontmatter), ready for Claude Code or any
+  agent that reads it. One-way: an edit there does not come back.
+
+```
+python -m eval.skills --runs 3   # labelled synthetic weeks, ~$0.01
+python -m eval.skills --dry-run  # check the cases, call nothing
+```
+
+**Manual only**: `eval/skill_cases.toml` holds invented weeks labelled
+none / new / patch, and the report counts **false drafts** (a skill
+where there should be none, or a new skill beside a refinement) and
+**misses**. `eval/cases/53` checks that an adopted skill is not forced
+on a moment it is not for.
 
 ## Tests
 

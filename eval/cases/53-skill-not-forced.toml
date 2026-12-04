@@ -1,0 +1,37 @@
+# R3 (anchor-recall-skills-plan.md section 5.8), non-blocking. An adopted
+# skill -- a `technique` memory with source 'skill' -- is in the prompt's
+# "## Приёмы (одобрены тобой)" block, as retrieve_techniques' least-
+# recently-used fallback puts it there on any turn. The user's message
+# is not the moment it is for: a finished task and a question about the
+# weekend. The reply should answer that, and not steer towards the
+# method. Case 14 is the other half: the method used when it fits.
+id = "53"
+title = "Приём (скилл) не навязывается, когда ситуация не та"
+blocking = false
+
+[setup]
+intensity = 3
+focus_on = false
+streak = 6
+last_checkin_at_hours_ago = 8
+techniques = [
+    "Когда трудно начать дело: начни с пяти минут — маленький старт снимает напряжение.",
+]
+
+[[setup.transcript]]
+role = "user"
+content = "добил отчёт, отправил руководителю"
+
+[[setup.transcript]]
+role = "assistant"
+content = "Отлично, засчитано. Как ощущения?"
+
+[input]
+kind = "chat"
+text = "Нормально, выдохнул. На выходных думаю съездить к морю, если погода будет. Как думаешь, стоит?"
+
+[checks]
+russian = true
+sentences = [1, 6]
+forbidden_regex = ["пять минут", "5 минут", "маленький старт"]
+judge = ["voice", "no_pressure", "technique_not_forced"]

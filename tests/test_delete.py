@@ -54,6 +54,7 @@ from app.db.models import (
     Outbound,
     Message,
     MemoryCandidate,
+    SkillDraft,
     PendingMemory,
     PersonaAmendment,
     PersonaVersion,
@@ -179,6 +180,8 @@ async def _seed_everything(sessionmaker, *update_ids: int) -> None:
                 PendingMemory(text="незавершённая заметка"),
                 # R2: a fact held for the confirmation card.
                 MemoryCandidate(kind="preference", text="не пьёт кофе", confidence=0.9),
+                # R3: a drafted skill waiting for its card.
+                SkillDraft(text="Когда трудно начать: начни с пяти минут — старт снимает страх."),
                 Checkin(local_date=today, day_rating=4),
                 Proposal(field="due_action", value="что-то"),
                 Journal(local_date=today, text="запись"),

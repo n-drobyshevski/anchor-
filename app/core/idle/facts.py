@@ -27,6 +27,7 @@ from app.core.idle.lens_garden import gate_facts as lens_garden_gate_facts
 from app.core.idle.prebrief import note_exists as prebrief_note_exists
 from app.core.idle.reflect import has_new_summary_since, last_done_reflect_finished_at
 from app.core.idle.research import pick_topic as research_pick_topic
+from app.core.idle.skill_draft import gate_facts as skill_gate_facts
 from app.core.spend import today_idle_usd, today_usd
 from app.db.models import IdleRun, UserState
 from app.research.jobs import next_lens_job, study_quota_used
@@ -159,6 +160,12 @@ async def load_idle_facts(
     if config.research_enabled and config.suggest_weekly:
         suggest_facts = await suggest_gate_facts(session, settings, clock.now_utc())
 
+    # R3: shared with app/core/idle/skill_draft.py's own job. Queried
+    # only while skills are switched on, as above.
+    skill_facts = None
+    if config.skills_enabled:
+        skill_facts = await skill_gate_facts(session)
+
     return IdleFacts(
         persona_active=state.persona_active,
         local_now=local_now,
@@ -187,6 +194,9 @@ async def load_idle_facts(
         suggest_has_source=suggest_facts.has_source if suggest_facts else False,
         suggest_last_batch_at=suggest_facts.last_batch_at if suggest_facts else None,
         suggest_open_batch_at=suggest_facts.open_batch_at if suggest_facts else None,
+        skill_last_run_at=skill_facts.last_run_at if skill_facts else None,
+        skill_new_scenes=skill_facts.new_scenes if skill_facts else 0,
+        skill_undecided=skill_facts.undecided if skill_facts else False,
     )
 
 

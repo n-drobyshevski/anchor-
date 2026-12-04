@@ -111,6 +111,8 @@ PURGED_TABLES = (
     "pending_memory",
     # R2: facts held for the daily confirmation card.
     "memory_candidate",
+    # R3: drafted skills, waiting, decided or retired.
+    "skill_draft",
     # 3a: every proactive message ever planned, sent, skipped or
     # cancelled. Purged, not kept: it is a record of what the bot said
     # to this user and when, which is exactly what "delete all my data"
