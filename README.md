@@ -1675,6 +1675,37 @@ Polling mode calls `delete_webhook` on start, then long-polls
 `getUpdates`, feeding the same allow-list/enqueue path the webhook route
 uses. It is for local development only; production runs `MODE=webhook`.
 
+## R0 — what the extractor may remember
+
+The first milestone of `anchor-recall-skills-plan.md`. The post-turn
+extractor's prompt gains grounding rules adapted from Hermes Agent
+(Nous Research, MIT; `docs/licenses/MIT-hermes-agent.txt`):
+
+- a fact rests on the user's own words, and Echo's replies are not a
+  source;
+- nothing is read from tone, topic or a joke;
+- a one-off request or a day's mood is not a preference;
+- a preference or rule needs the user's own «всегда», «с этого момента»,
+  «больше не» or «запомни», or a standing like or dislike said outright;
+- when in doubt, nothing is saved.
+
+Nothing else in the extractor changes: the schema, `validate`, `_apply`
+and its write paths are as they were.
+
+```
+python -m eval.extract --runs 3              # the current prompt, ~$0.02
+python -m eval.extract --runs 3 --prompt v1  # the prompt before R0, as baseline
+python -m eval.extract --dry-run             # check the cases, call nothing
+```
+
+**Manual only**, like `eval.welfare`: it compares, it does not gate. It
+runs the cases in `eval/extract_cases.toml` (all invented) through the
+production call on the safety model and stops before anything is
+applied. It counts **false saves** (something surfaced on a turn where
+nothing should be remembered) and **misses** (a fact said outright that
+did not surface). R0 is accepted when the current prompt has fewer false
+saves than v1 across three runs, and at most one more miss.
+
 ## Tests
 
 ```bash

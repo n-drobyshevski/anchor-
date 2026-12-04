@@ -4840,3 +4840,58 @@ door would do), or if a window were opened by anything but you.
 - **Note text stays in the session.** CLAUDE.md applies the lens rule to
   window text word for word: not in commits, PR text, code comments,
   test fixtures, eval cases, logs or artifacts.
+
+---
+
+## R0 — Hermes Agent's rules, not its code
+
+`anchor-recall-skills-plan.md` takes ideas from Hermes Agent (Nous
+Research, MIT): its rules for what an agent may remember, skills it
+drafts itself, and search over past sessions. R0 is the first of those,
+and the only one that changes existing behaviour.
+
+**Taken: the text of the rules.** Hermes's memory review prompt
+(`agent/background_review.py`, commit `dc786c5`) carries grounding rules
+that its comments tie to real failures: a reviewer that saved trait
+guesses and one-off requests as standing facts. Echo's extractor had
+the same opening («Не выдумывай и не додумывай») and none of the
+specifics. R0 adds them, in Russian, as one block inside
+`EXTRACT_PROMPT`: Echo's replies are not a source of facts about the
+user; nothing is read from tone, topic or a joke; a one-off request or
+a day's mood is not a preference; a preference or rule needs the user's
+own generalising word or a standing like or dislike said outright;
+`confidence` reflects how directly it was said; when in doubt, nothing.
+
+One rule was adapted rather than translated. Hermes grounds a fact in
+"a user message or tool result you can point to". Echo has no tools,
+but it has its own replies in the extractor's input, and a guess the
+persona made («похоже, ты не любишь звонить») that the user did not
+argue with is the closest thing Echo has to Hermes's failure. So the
+rule says Echo's replies are never a source.
+
+**Not taken: the code.** Hermes's skill and memory tools are tools for
+an agent that calls tools, over files on disk, wired into its own
+config and registry; its session search is SQLite FTS5 over its own
+persistence layer. Echo's chat model calls no tools and its memory is
+in Postgres. Vendoring them would mean testing the glue, not the logic.
+Confidence comes instead from turning Hermes's documented failures into
+Echo's own eval cases.
+
+**Checked by an offline eval, not by CI.** `python -m eval.extract`
+runs `eval/extract_cases.toml` through the production call and stops
+before `_apply`. It counts false saves and misses. A miss counts as
+much as a false save, because rules that make the extractor mute would
+pass every test that only looks for false saves. The prompt before R0
+is kept as `EXTRACT_PROMPT_V1` in the eval module, not in `app/`, so
+production has exactly one prompt and the baseline cannot be wired in
+by accident. A unit test checks that R0 only *added* lines to it.
+
+**Acceptance** is fewer false saves than v1 across three runs, with at
+most one more miss. The first measured numbers for both prompts go
+here once the eval has been run against the real API (it needs
+`OPENROUTER_API_KEY`, which the development session does not have).
+
+**Wrong if:** the eval shows the new prompt missing facts said
+outright (the extractor going quiet), or false saves not dropping. In
+the second case the rules are not the lever, and the next one is
+`MEMORY_AUTOWRITE_MIN_CONF` or R2's confirmation card.

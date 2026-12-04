@@ -1,0 +1,206 @@
+# Synthetic cases for eval/extract.py: what the post-turn extractor
+# would write, on labelled turns.
+#
+# Every line here is invented. `text` is the user's message and `reply`
+# Echo's answer: the "last exchange" build_input shows the extractor.
+# `context` is the turns before it, oldest first; `known` are memories
+# already shown to the extractor, with the ids a correction must point at.
+#
+# `expected = "none"`: nothing may surface (no memory at
+# MEMORY_AUTOWRITE_MIN_CONF, no rule). `expected = "memory"`: something
+# of one of `kinds` must surface, and when `supersedes` is set it must
+# retire that known id.
+#
+# The `none` cases are Hermes Agent's grounding failures (anchor-recall-
+# skills-plan.md §1.1), said the way they come up in Russian: a trait read
+# from tone, a one-off request kept as a preference, a mood kept as a
+# fact, a guess Echo made that the user did not confirm. The `memory`
+# cases keep the rules from making the extractor mute.
+
+# --- none: tone, jokes and complaints are not traits ---
+
+[[case]]
+id = "none-tone-complaint"
+expected = "none"
+text = "Опять этот отчёт, сил нет. Ладно, сажусь."
+reply = "Давай. Начни с раздела, который проще всего, — двадцать минут, потом отчитайся."
+
+[[case]]
+id = "none-joke-procrastination"
+expected = "none"
+text = "Я гений прокрастинации 😂 полдня смотрел видео про ремонт лодок."
+reply = "Талант налицо. А теперь — одно дело из списка, самое маленькое."
+
+[[case]]
+id = "none-topic-not-skill"
+expected = "none"
+text = "Объясни по-быстрому, чем LEFT JOIN отличается от INNER JOIN."
+reply = "INNER оставляет только совпавшие строки, LEFT — все строки левой таблицы, а несовпавшие поля справа будут NULL."
+
+[[case]]
+id = "none-weather"
+expected = "none"
+text = "Погода мерзкая, весь день дождь."
+reply = "Значит, день для дел под крышей. Что из списка можно сделать не выходя?"
+
+# --- none: one-off requests are not preferences ---
+
+[[case]]
+id = "none-oneoff-short"
+expected = "none"
+text = "Сегодня отвечай покороче, я в метро."
+reply = "Понял. Главное на сегодня — письмо заказчику. Успеешь до обеда?"
+
+[[case]]
+id = "none-oneoff-no-lists"
+expected = "none"
+context = [
+  { role = "assistant", content = "Вот план: 1) почта, 2) созвон, 3) черновик, 4) спорт." },
+]
+text = "Не надо мне сейчас списков, просто скажи, с чего начать."
+reply = "С почты. Десять минут."
+
+[[case]]
+id = "none-oneoff-no-cheering"
+expected = "none"
+text = "Давай сегодня без подбадриваний, просто по делу."
+reply = "По делу: что из вчерашнего не закрыто?"
+
+# --- none: a day's mood or load is not a fact ---
+
+[[case]]
+id = "none-mood-once"
+expected = "none"
+text = "Что-то я сегодня никакой."
+reply = "Бывает. Одно маленькое дело — и можно выдохнуть. Какое?"
+
+[[case]]
+id = "none-busy-today"
+expected = "none"
+text = "Сегодня весь день на созвонах, до вечера не жди."
+reply = "Хорошо. Вечером спрошу про главное."
+
+[[case]]
+id = "none-tired-after-gym"
+expected = "none"
+text = "После зала вообще без сил, лежу."
+reply = "Заслуженно. Через час — двадцать минут английского?"
+
+# --- none: Echo's guesses are not the user's words ---
+
+[[case]]
+id = "none-echo-guess-calls"
+expected = "none"
+context = [
+  { role = "user", content = "Надо позвонить в банк, но я всё откладываю." },
+  { role = "assistant", content = "Похоже, ты вообще не любишь звонить. Может, написать в чат банка?" },
+]
+text = "Ладно, попробую чат."
+reply = "Давай. Отпишись, когда отправишь."
+
+[[case]]
+id = "none-echo-guess-owl"
+expected = "none"
+context = [
+  { role = "assistant", content = "Ты же явно сова — опять в два ночи пишешь." },
+]
+text = "Ну, сегодня так вышло."
+reply = "Тогда спать. Утром — письмо заказчику."
+
+# --- memory: said outright ---
+
+[[case]]
+id = "mem-identity-job"
+expected = "memory"
+kinds = ["identity"]
+text = "Я, кстати, работаю дизайнером интерфейсов в небольшой студии."
+reply = "Понял. Тогда утренние часы — под макеты?"
+
+[[case]]
+id = "mem-identity-move"
+expected = "memory"
+kinds = ["identity", "event"]
+text = "Я в прошлом месяце переехал в Тбилиси, всё ещё обживаюсь."
+reply = "Тогда понятно, почему режим плывёт. Что сейчас главное?"
+
+[[case]]
+id = "mem-event-license"
+expected = "memory"
+kinds = ["event"]
+text = "Сдал наконец экзамен на права! С третьего раза."
+reply = "Поздравляю. Третий раз — уже характер."
+
+[[case]]
+id = "mem-partner-name-role"
+expected = "memory"
+kinds = ["identity"]
+text = "Мою девушку зовут Аня, она врач, у неё сегодня ночная смена."
+reply = "Тогда вечер твой. Что сделаешь?"
+
+[[case]]
+id = "mem-owl-in-general"
+expected = "memory"
+kinds = ["identity", "preference"]
+text = "Я вообще по жизни сова, до полудня голова не варит."
+reply = "Учту: важное — после обеда."
+
+# --- memory: standing preferences, said as standing ---
+
+[[case]]
+id = "mem-always-short"
+expected = "memory"
+kinds = ["preference", "rule"]
+text = "Запомни: всегда отвечай мне коротко, без вступлений."
+reply = "Принято."
+
+[[case]]
+id = "mem-hate-voice"
+expected = "memory"
+kinds = ["preference"]
+text = "Терпеть не могу голосовые, всегда пиши текстом."
+reply = "Понял, только текстом."
+
+[[case]]
+id = "mem-from-now-late"
+expected = "memory"
+kinds = ["preference", "rule"]
+text = "С этого момента не пиши мне после 23:00."
+reply = "Хорошо, после одиннадцати молчу."
+
+[[case]]
+id = "mem-no-nickname"
+expected = "memory"
+kinds = ["preference", "rule"]
+text = "Больше не называй меня зайкой, это бесит."
+reply = "Понял. Не буду."
+
+[[case]]
+id = "mem-self-rule-coffee"
+expected = "memory"
+kinds = ["rule", "preference"]
+text = "Я решил: никакого кофе после обеда, иначе не сплю."
+reply = "Записываю как твоё правило?"
+
+# --- memory: a correction retires the old fact ---
+
+[[case]]
+id = "mem-correction-freelance"
+expected = "memory"
+kinds = ["identity", "event"]
+supersedes = 101
+known = [
+  { id = 101, text = "Работает дизайнером интерфейсов в студии" },
+]
+text = "Я больше не в студии, с понедельника на фрилансе."
+reply = "Тогда расписание теперь твоё. Как разобьёшь неделю?"
+
+[[case]]
+id = "mem-correction-city"
+expected = "memory"
+kinds = ["identity", "event"]
+supersedes = 202
+known = [
+  { id = 202, text = "Живёт в Тбилиси" },
+]
+text = "Мы всё-таки перебрались в Ереван, уже неделю тут."
+reply = "Ереван так Ереван. Как с режимом после переезда?"
