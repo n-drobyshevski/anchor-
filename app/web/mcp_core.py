@@ -159,10 +159,24 @@ TOOLS = {
     },
     "search_library": {
         "scope": grants.LIBRARY_SCOPE,
+        # The "when" and "how" sentences are the user's own request: they
+        # want their library consulted whenever a question touches a
+        # topic it may cover. The "how" follows the search itself: a
+        # Russian full-text OR over the query's lexemes with a floor of
+        # LIBRARY_MIN_MATCHED distinct lexemes (app/vault/_chunks.py), so
+        # a full sentence, an English query or a single word finds
+        # little, and a second phrasing is what stands in for semantic
+        # search.
         "description": (
             "Search the user's knowledge notes (reference material, not the user's own "
             "view) and return the best-matching excerpts, up to "
-            f"{notes_knowledge.LIBRARY_MAX_CHUNKS}. Claude only."
+            f"{notes_knowledge.LIBRARY_MAX_CHUNKS}. Claude only. "
+            "Call it before answering any question that touches a concept, person, book, "
+            "theory or topic the user's library may cover. The search matches words, not "
+            "meaning: pass 2-5 Russian keywords (not a sentence), and if nothing is found, "
+            "try once or twice more with synonyms or related terms. Ground the answer in "
+            "what it returns and name the note; if nothing fits, say so and answer on your "
+            "own."
         ),
         "inputSchema": {
             "type": "object",

@@ -48,6 +48,14 @@ CLOSED_TEXT = "Доступ закрыт. Открой его в Telegram: /clau
 NOTIFY_TEXT = "Claude (подключение #{connection}) прочитал: {{what}}. Закрыть: /revoke"
 INSTRUCTIONS = mcp_core.SERVER_INSTRUCTIONS + (
     " Read only what the user's current question needs; do not browse the rest."
+    # The user's request: their knowledge library is consulted by
+    # default, not on demand. Its tool description says how to search;
+    # this says when. A closed library answers with a refusal naming
+    # the Telegram command, which is not worth retrying in the same chat.
+    " The user's knowledge library (search_library) is their reference shelf: whenever a"
+    " question touches a concept, person, book, theory or topic it may cover, search it"
+    " first and build on what it holds. If it answers that the library is closed, say so"
+    " once and do not retry."
 )
 
 

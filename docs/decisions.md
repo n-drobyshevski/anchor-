@@ -4895,3 +4895,36 @@ here once the eval has been run against the real API (it needs
 outright (the extractor going quiet), or false saves not dropping. In
 the second case the rules are not the lever, and the next one is
 `MEMORY_AUTOWRITE_MIN_CONF` or R2's confirmation card.
+
+---
+
+## search_library: Claude is told when to search, and how
+
+The user asked for Claude chat to use their knowledge library whenever
+a question touches something it may cover. Nothing on the server can
+make claude.ai call a tool: Claude decides from the tool's description,
+the server's instructions and the user's own preferences. So the change
+is in the first two, and the third is the user's (their claude.ai
+profile or a Project's instructions).
+
+- **`search_library`'s description says when:** before answering any
+  question that touches a concept, person, book, theory or topic the
+  library may cover. It also says **how**, because the search matches
+  words, not meaning: a Russian full-text OR over the query's lexemes,
+  with at least `LIBRARY_MIN_MATCHED` (2) of them in a chunk. A full
+  sentence, an English query or a single word finds little, so the
+  description asks for 2-5 Russian keywords and one or two retries with
+  synonyms. Claude's own rephrasing is what stands in for semantic
+  search, which stays out until a local embedding model has its own
+  plan.
+- **The Claude connector's instructions say it again**, and that a
+  closed library is not worth retrying. The shared opening that Grok's
+  connector also serves is unchanged and names no tool Grok cannot call.
+- **Consent is unchanged.** The tool still answers only while
+  `/claude library on` and `/vault notes on` are both set, every search
+  is counted, and only knowledge notes are searched.
+
+**Wrong if:** searches become so frequent that the counts in the
+digest stop meaning anything, or the retries make answers slow. Then
+the "when" sentence narrows (to questions the user marks, say), and the
+user's own instruction is the place to widen it again.

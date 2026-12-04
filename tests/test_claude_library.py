@@ -316,3 +316,34 @@ async def test_delete_wipes_the_switch_and_the_counter(sessionmaker):
     async with sessionmaker() as session:
         assert (await session.execute(select(OauthConnection))).first() is None
         assert (await session.execute(select(ClaudeLibraryRead))).first() is None
+
+
+# --- when Claude should search: the description and the instructions ---
+#
+# The user asked for their library to be consulted by default whenever a
+# question touches a topic it may cover. Claude decides tool calls from
+# the tool's description and the server's instructions, so both say
+# when, and the description says how the search actually matches.
+
+
+def test_the_search_library_description_says_when_and_how():
+    from app.web import mcp_core
+
+    (tool,) = mcp_core.tools_for([grants.LIBRARY_SCOPE])
+    assert tool["name"] == "search_library"
+    description = tool["description"]
+    assert "before answering any question" in description
+    assert "Russian keywords" in description and "synonyms" in description
+    assert "name the note" in description
+
+
+def test_claude_is_told_to_search_the_library_first_and_grok_is_not():
+    from app.web import mcp_claude, mcp_core
+
+    assert "search_library" in mcp_claude.INSTRUCTIONS
+    assert "search it first" in mcp_claude.INSTRUCTIONS
+    assert "do not retry" in mcp_claude.INSTRUCTIONS
+    # The shared opening, which Grok's connector also serves, names no
+    # tool it cannot call.
+    assert "search_library" not in mcp_core.SERVER_INSTRUCTIONS
+    assert mcp_claude.INSTRUCTIONS.startswith(mcp_core.SERVER_INSTRUCTIONS)
