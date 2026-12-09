@@ -1,0 +1,23 @@
+{"v":3,"createdOnFiles":{"v":1,"at":"2026-12-09T23:53:12Z"},"title":"Echo Mini App — мокапы","launch":{"view":"canvas"},"pages":[],
+"boards":{
+"Main.dc.html":{"x":0,"y":0,"w":390,"h":844,"title":"Сегодня"},
+"Checkin.dc.html":{"x":470,"y":0,"w":390,"h":844,"title":"Сегодня · чек-ин"},
+"Facts.dc.html":{"x":940,"y":0,"w":390,"h":844,"title":"Память · факты"},
+"Skills.dc.html":{"x":1410,"y":0,"w":390,"h":844,"title":"Память · приёмы"},
+"Notes.dc.html":{"x":1880,"y":0,"w":390,"h":844,"title":"Память · заметки"},
+"Settings.dc.html":{"x":2350,"y":0,"w":390,"h":844,"title":"Настройки"},
+"Sheet.dc.html":{"x":2820,"y":0,"w":390,"h":844,"title":"Факт · действия"},
+"MainDark.dc.html":{"x":0,"y":1264,"w":390,"h":844,"title":"Сегодня · тёмная"},
+"CheckinDark.dc.html":{"x":470,"y":1264,"w":390,"h":844,"title":"Чек-ин · тёмная"},
+"FactsDark.dc.html":{"x":940,"y":1264,"w":390,"h":844,"title":"Факты · тёмная"},
+"SkillsDark.dc.html":{"x":1410,"y":1264,"w":390,"h":844,"title":"Приёмы · тёмная"},
+"NotesDark.dc.html":{"x":1880,"y":1264,"w":390,"h":844,"title":"Заметки · тёмная"},
+"SettingsDark.dc.html":{"x":2350,"y":1264,"w":390,"h":844,"title":"Настройки · тёмная"},
+"SheetDark.dc.html":{"x":2820,"y":1264,"w":390,"h":844,"title":"Действия · тёмная"}
+},
+"order":["Main.dc.html","Checkin.dc.html","Facts.dc.html","Skills.dc.html","Notes.dc.html","Settings.dc.html","Sheet.dc.html","MainDark.dc.html","CheckinDark.dc.html","FactsDark.dc.html","SkillsDark.dc.html","NotesDark.dc.html","SettingsDark.dc.html","SheetDark.dc.html"],
+"notes":{
+"light":{"x":0,"y":-300,"text":"Светлая — Telegram днём","kind":"title1","maxW":3210},
+"dark":{"x":0,"y":964,"text":"Тёмная — Telegram ночью","kind":"title1","maxW":3210}
+},
+"designSystems":[]}

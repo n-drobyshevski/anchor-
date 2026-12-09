@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Echo — Сегодня</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; display: flex; flex-direction: column; background: {{c.bg}}; color: {{c.text}}; font-family: Manrope, system-ui, sans-serif; font-size: 15px; line-height: 1.4; overflow: hidden">
+<header style="height: 48px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 8px">
+<button style="height: 44px; padding: 0 8px; border: 0; background: none; color: {{c.text}}; font-family: inherit; font-size: 15px">Закрыть</button>
+<div style="font-weight: 600">Echo</div>
+<button aria-label="Ещё" style="width: 44px; height: 44px; border: 0; background: none; color: {{c.text}}; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="currentColor"><circle cx="4" cy="10" r="1.6"></circle><circle cx="10" cy="10" r="1.6"></circle><circle cx="16" cy="10" r="1.6"></circle></svg></button>
+</header>
+<main style="flex: 1; min-height: 0; overflow: hidden; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<div style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px; color: {{c.muted}}">ср 09.12 · 14:32</div>
+<div style="display: flex; gap: 6px; flex-wrap: wrap; font-size: 13px">
+<span style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid {{c.border}}; border-radius: 999px"><span style="width: 6px; height: 6px; border-radius: 50%; background: {{c.accent}}"></span>в роли</span>
+<span style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid {{c.border}}; border-radius: 999px"><span style="width: 6px; height: 6px; border-radius: 50%; background: {{c.accent}}"></span>фокус</span>
+<span style="display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid {{c.border}}; border-radius: 999px; color: {{c.muted}}"><span style="width: 6px; height: 6px; border-radius: 50%; border: 1px solid {{c.muted}}; box-sizing: border-box"></span>тишина до <span style="font-family: 'JetBrains Mono', ui-monospace, monospace">16:00</span></span>
+</div>
+</div>
+<section style="background: {{c.surface}}; border: 1px solid {{c.border}}; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px">
+<div style="font-size: 13px; color: {{c.muted}}">Главное на сегодня</div>
+<div style="font-size: 17px; font-weight: 600; line-height: 1.3">Дописать раздел отчёта про метрики</div>
+<div style="display: flex; gap: 8px">
+<button style="height: 36px; padding: 0 14px; border: 0; border-radius: 6px; background: {{c.accent}}; color: {{c.onAccent}}; font-family: inherit; font-size: 14px; font-weight: 600">Сделано</button>
+<button style="height: 36px; padding: 0 14px; border: 0; border-radius: 6px; background: {{c.fill}}; color: {{c.text}}; font-family: inherit; font-size: 14px; font-weight: 500">Изменить</button>
+</div>
+</section>
+<section style="background: {{c.surface}}; border: 1px solid {{c.border}}; border-radius: 10px; padding: 0 12px; min-height: 52px; display: flex; align-items: center; justify-content: space-between">
+<div>Чек-ин <span style="color: {{c.muted}}">· вечером в </span><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; color: {{c.muted}}">21:00</span></div>
+<button style="height: 36px; padding: 0 12px; border: 1px solid {{c.border}}; border-radius: 6px; background: none; color: {{c.text}}; font-family: inherit; font-size: 14px; font-weight: 500">Начать</button>
+</section>
+<section style="display: flex; flex-direction: column; gap: 6px">
+<div style="font-size: 13px; color: {{c.muted}}; padding: 0 4px">Договорённости · сегодня</div>
+<div style="background: {{c.surface}}; border: 1px solid {{c.border}}; border-radius: 10px">
+<div style="display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 12px"><span>Зарядка 10 минут</span><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: {{c.muted}}">ежедн.</span></div>
+<div style="display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 12px; border-top: 1px solid {{c.border}}"><span>Без телефона после 23:00</span><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: {{c.muted}}">будни</span></div>
+</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 6px">
+<div style="font-size: 13px; color: {{c.muted}}; padding: 0 4px">Долги · <span style="font-family: 'JetBrains Mono', ui-monospace, monospace">2</span></div>
+<div style="background: {{c.surface}}; border: 1px solid {{c.border}}; border-radius: 10px">
+<div style="display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 4px 0 12px"><span style="flex: 1">Ответить Лене про субботу</span><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: {{c.muted}}">3 дн.</span><button style="height: 44px; padding: 0 10px; border: 0; background: none; color: {{c.accent}}; font-family: inherit; font-size: 14px; font-weight: 600">Закрыть</button></div>
+<div style="display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 4px 0 12px; border-top: 1px solid {{c.border}}"><span style="flex: 1">Отправить счёт за ноябрь</span><span style="font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 12px; color: {{c.muted}}">1 дн.</span><button style="height: 44px; padding: 0 10px; border: 0; background: none; color: {{c.accent}}; font-family: inherit; font-size: 14px; font-weight: 600">Закрыть</button></div>
+</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; align-items: baseline; padding: 0 4px; font-size: 13px; color: {{c.muted}}"><span>Тишина</span><button style="border: 0; background: none; padding: 0; color: {{c.accent}}; font-family: inherit; font-size: 13px; font-weight: 600">Снять</button></div>
+<div style="display: flex; gap: 2px; padding: 2px; background: {{c.fill}}; border-radius: 6px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 13px">
+<button style="flex: 1; height: 36px; border: 0; border-radius: 5px; background: none; color: {{c.text}}; font-family: inherit; font-size: 13px">30 м</button>
+<button style="flex: 1; height: 36px; border: 1px solid {{c.border}}; border-radius: 5px; background: {{c.surface}}; color: {{c.text}}; font-family: inherit; font-size: 13px; font-weight: 500">2 ч</button>
+<button style="flex: 1; height: 36px; border: 0; border-radius: 5px; background: none; color: {{c.text}}; font-family: inherit; font-size: 13px">8 ч</button>
+<button style="flex: 1; height: 36px; border: 0; border-radius: 5px; background: none; color: {{c.text}}; font-family: inherit; font-size: 13px">1 д</button>
+</div>
+</section>
+</main>
+<nav style="height: 60px; flex: none; display: flex; border-top: 1px solid {{c.border}}; background: {{c.bg}}">
+<button aria-current="page" style="flex: 1; border: 0; border-top: 2px solid {{c.accent}}; margin-top: -1px; background: none; color: {{c.accent}}; font-family: inherit; font-size: 12px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7"></circle><circle cx="10" cy="10" r="2.2" fill="currentColor" stroke="none"></circle></svg>Сегодня</button>
+<button style="flex: 1; border: 0; background: none; color: {{c.muted}}; font-family: inherit; font-size: 12px; font-weight: 500; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="14" height="4" rx="1.5"></rect><rect x="3" y="9" width="14" height="4" rx="1.5"></rect><path d="M5 16h10"></path></svg>Память</button>
+<button style="flex: 1; border: 0; background: none; color: {{c.muted}}; font-family: inherit; font-size: 12px; font-weight: 500; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 6h14M3 14h14"></path><circle cx="7" cy="6" r="2" fill="currentColor"></circle><circle cx="13" cy="14" r="2" fill="currentColor"></circle></svg>Настройки</button>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() {
+const P = {
+light: { bg: '#f4f4f1', surface: '#ffffff', text: '#0a0a0a', muted: '#555753', border: '#d6d6d0', fill: '#e9e9e4', accent: '#146c34', onAccent: '#ffffff', danger: '#a11414', scrim: 'rgba(10,10,10,.32)' },
+dark: { bg: '#161917', surface: '#1d201e', text: '#c8cbc4', muted: '#999c95', border: '#2d312e', fill: '#252926', accent: '#56c882', onAccent: '#161917', danger: '#f2a3a3', scrim: 'rgba(0,0,0,.55)' }
+};
+return { c: this.props.theme === 'dark' ? P.dark : P.light };
+}
+}
+</script>
+</body>
+</html>
