@@ -5132,3 +5132,42 @@ signature check. Both show as `miniapp_login_fail` reasons or a blank
 page; then the bridge or `frame-ancestors` is what to fix, not the rule
 that the browser stays out.
 
+## Claude models go straight to Anthropic's API, by model id
+
+"Allow passing to the Anthropic API": a role may run on Claude without
+OpenRouter in between.
+
+- **By id, not by a switch.** `anthropic-api/claude-...` names the route.
+  `OpenRouterProvider.complete` hands such a call to the `AnthropicBackend`
+  app/main.py installed (app/llm/anthropic_api.py); everything above the
+  seam -- the resolver, the menu, the ledger, the audit -- treats it as one
+  more model id. The backend is a registry like the resolver, so the six
+  places that build providers needed no change.
+- **Only three models.** Opus 5.5, Sonnet 5.5 and Haiku 5.5 each need
+  their own request shape (no temperature; Opus cannot stop thinking, so
+  low effort plus headroom on `max_tokens`; Sonnet turns thinking off with
+  `between_tools`, Haiku with `disabled`), so a custom `anthropic-api/` id
+  is refused rather than guessed at.
+- **The conversation keeps its order where the API allows it.** Leading
+  system messages are the top-level `system` (cached); the "## Сейчас"
+  block, which stood before the user's text, goes right after it, the
+  only place a mid-conversation system message may stand. A searched call
+  (research) still needs OpenRouter's web plugin, so it runs on the role's
+  env model.
+- **Refusals fall back server-side** (`fallbacks: "default"`) on Opus and
+  Sonnet; a refusal that survives is an `LLMError`, like any failed call.
+- **Privacy is the user's call.** OpenRouter's `data_collection=deny` does
+  not reach Anthropic; their API keeps data under the key's account
+  retention. The route exists only with `ANTHROPIC_API_KEY`, and only for
+  the roles the user points at it (docs/privacy.md).
+- **Prices** come from the table (Anthropic's list prices), stored with
+  the override like OpenRouter's; cache writes are billed at the input
+  price, a slight undercount.
+
+The Mini App's Настройки › Модели offers the same picks as the chat menu
+(no custom id) through the same `validate_choice` and resolver.
+
+**Wrong if:** Claude roles fail more often than OpenRouter ones (watch
+`llm_error` codes: `refusal`, `anthropic_not_configured`), or the cost a
+Claude role logs is far from Anthropic's console. Then the request shape
+or the price table is what to fix.

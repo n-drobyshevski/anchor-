@@ -155,6 +155,8 @@ def test_role_needs_cover_every_role_and_refusals_are_closed():
         "not_decisions",
         "not_prose",
         "unreachable",
+        "anthropic_unknown",
+        "anthropic_off",
     }
     assert REFUSALS["unreachable"] == "Не удалось проверить модель, попробуй позже."
 

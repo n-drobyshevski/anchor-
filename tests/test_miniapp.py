@@ -504,3 +504,117 @@ async def test_memory_rows_untouched_by_a_browser_list(sessionmaker):
         bearer = await _sign_in(client)
         body = await (await client.get("/api/memories", headers=bearer)).json()
     assert [item["text"] for item in body["items"]] == ["Живёт в Казани"]
+
+
+# --- models ----------------------------------------------------------------
+
+
+@pytest.fixture()
+def installed_resolver(sessionmaker):
+    from app.llm import anthropic_api
+    from app.llm import models as llm_models
+
+    settings = _settings()
+    resolver = llm_models.ModelResolver(settings, sessionmaker)
+    llm_models.install(resolver)
+    yield settings, resolver
+    llm_models.install(None)
+    anthropic_api.install(None)
+
+
+async def test_models_list_switch_and_reset(sessionmaker, installed_resolver):
+    from app.llm import catalog
+
+    settings, resolver = installed_resolver
+    await _seed(sessionmaker)
+    # The default list has one prose pick, which cheap already runs on;
+    # a second one makes the switch a real change.
+    settings = settings.model_copy(
+        update={"MODEL_CHOICES": (*settings.MODEL_CHOICES, "vendor/other-prose|Other|prose")}
+    )
+    pick = "vendor/other-prose"
+    assert pick in [c.id for c in catalog.choices_for("cheap", settings)]
+    app = _app(settings, sessionmaker, FrozenClock(START))
+    async with TestClient(TestServer(app)) as client:
+        bearer = await _sign_in(client)
+        body = await (await client.get("/api/miniapp/models", headers=bearer)).json()
+        assert body["editable"] is True and body["anthropic"] is False
+        cheap = next(r for r in body["roles"] if r["role"] == "cheap")
+        assert pick in [c["id"] for c in cheap["choices"]]
+        assert cheap["overridden"] is False
+        assert not any(c["route"] == "anthropic" for r in body["roles"] for c in r["choices"])
+
+        resp = await client.post("/api/miniapp/models/cheap", headers={**bearer, **JSON}, data=json.dumps({"model": pick}))
+        assert resp.status == 200
+        assert (await resp.json()) == {"model": pick, "changed": True}
+        assert resolver.effective("cheap") == pick and resolver.overridden("cheap")
+
+        resp = await client.post("/api/miniapp/models/cheap/reset", headers={**bearer, **JSON}, data="{}")
+        assert resp.status == 200
+        assert resolver.overridden("cheap") is False
+
+        # Only the offered list: a custom id stays a chat prompt.
+        resp = await client.post(
+            "/api/miniapp/models/cheap", headers={**bearer, **JSON}, data=json.dumps({"model": "vendor/custom"})
+        )
+        assert (resp.status, (await resp.json())["error"]) == (400, "not_offered")
+        assert (await client.post("/api/miniapp/models/nobody", headers={**bearer, **JSON}, data="{}")).status == 404
+
+
+async def test_models_refusal_comes_back_with_its_text(sessionmaker, installed_resolver):
+    from app.llm import catalog
+
+    settings, resolver = installed_resolver
+    await _seed(sessionmaker)
+    judge_pick = catalog.choices_for("judge", settings)[0].id
+    await resolver.set("persona", judge_pick)
+    app = _app(settings, sessionmaker, FrozenClock(START))
+    async with TestClient(TestServer(app)) as client:
+        bearer = await _sign_in(client)
+        resp = await client.post(
+            "/api/miniapp/models/judge", headers={**bearer, **JSON}, data=json.dumps({"model": judge_pick})
+        )
+        body = await resp.json()
+    assert resp.status == 409
+    assert body == {
+        "error": "judge_equals_persona",
+        "message": catalog.REFUSALS["judge_equals_persona"],
+    }
+
+
+async def test_models_offer_claude_once_the_anthropic_route_is_connected(sessionmaker, installed_resolver):
+    from app.llm import anthropic_api
+
+    settings, resolver = installed_resolver
+    await _seed(sessionmaker)
+    anthropic_api.install(anthropic_api.AnthropicBackend("test-key"))
+    app = _app(settings, sessionmaker, FrozenClock(START))
+    async with TestClient(TestServer(app)) as client:
+        bearer = await _sign_in(client)
+        body = await (await client.get("/api/miniapp/models", headers=bearer)).json()
+        assert body["anthropic"] is True
+        persona = next(r for r in body["roles"] if r["role"] == "persona")
+        claude = [c for c in persona["choices"] if c["route"] == "anthropic"]
+        assert [c["id"] for c in claude] == list(anthropic_api.MODELS)
+        assert claude[0]["price_in"] == "4" and claude[0]["price_out"] == "20"
+        shadow = next(r for r in body["roles"] if r["role"] == "welfare_shadow")
+        assert not any(c["route"] == "anthropic" for c in shadow["choices"])
+
+        sonnet = "anthropic-api/claude-sonnet-5-5"
+        resp = await client.post("/api/miniapp/models/cheap", headers={**bearer, **JSON}, data=json.dumps({"model": sonnet}))
+        assert resp.status == 200, await resp.text()
+    assert resolver.effective("cheap") == sonnet
+    assert str(resolver.override("cheap").prices.price_in) == "2.000000"
+
+
+async def test_models_are_miniapp_only(sessionmaker, installed_resolver):
+    settings, _resolver = installed_resolver
+    await _seed(sessionmaker)
+    clock = FrozenClock(START)
+    token = await _browser_token(sessionmaker, clock, settings)
+    app = _app(settings, sessionmaker, clock)
+    headers = {"Cookie": f"{auth.SESSION_COOKIE}={token}", "Sec-Fetch-Site": "same-origin", "Origin": ORIGIN}
+    async with TestClient(TestServer(app)) as client:
+        assert (await client.get("/api/miniapp/models", headers=headers)).status == 403
+        resp = await client.post("/api/miniapp/models/cheap", headers={**headers, **JSON}, data=json.dumps({"model": "x/y"}))
+        assert resp.status == 403

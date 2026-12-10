@@ -85,6 +85,7 @@ import openai
 from openai import AsyncOpenAI
 
 from app.config import _MODEL_ID_RE, ModelChoice, Settings, model_choices
+from app.llm import anthropic_api
 from app.llm.models import NO_PRICES, OFF_ROLE, ROLES, ModelPrices, ModelResolver
 from app.llm.openrouter import OpenRouterDecisionProvider
 from app.llm.provider import Choice, LLMError, LLMRetryableError, LLMUsage
@@ -123,6 +124,10 @@ REFUSALS: dict[str, str] = {
     "not_decisions": "Это не модель Decisions API — Welfare-тени она не подойдёт.",
     "not_prose": "Эта модель в списке не для текста — для этой роли не подойдёт.",
     "unreachable": "Не удалось проверить модель, попробуй позже.",
+    "anthropic_unknown": (
+        "Через Anthropic API доступны только Claude Opus 5.5, Sonnet 5.5 и Haiku 5.5."
+    ),
+    "anthropic_off": "Anthropic API не подключён: нет ANTHROPIC_API_KEY.",
 }
 
 # A menu render must never hang on OpenRouter: the client's own timeout
@@ -426,7 +431,11 @@ class ModelCatalog:
     async def prices(self, model_id: str, *, deny: bool | None = None) -> ModelPrices:
         """Best-effort prices for display (a curated button): the highest
         across the endpoints a request could reach, NO_PRICES when the
-        model is unknown or OpenRouter unreachable. Never raises."""
+        model is unknown or OpenRouter unreachable. Never raises.
+        A Claude model on the Anthropic route is priced from its table,
+        without asking OpenRouter."""
+        if anthropic_api.is_anthropic(model_id):
+            return anthropic_prices(model_id)
         if deny is None:
             deny = self._deny
         try:
@@ -473,9 +482,37 @@ class ModelCatalog:
 # --- the checks ----------------------------------------------------------------
 
 
+def anthropic_prices(model_id: str) -> ModelPrices:
+    """The table's prices for an `anthropic-api/` model, else NO_PRICES."""
+    model = anthropic_api.known(model_id)
+    if model is None:
+        return NO_PRICES
+    return ModelPrices(model.price_in, model.price_cached, model.price_out)
+
+
+def anthropic_choices() -> tuple[ModelChoice, ...]:
+    """The Claude models on the Anthropic route, offered while a backend
+    is installed (ANTHROPIC_API_KEY set). Prose and strict JSON both;
+    never the Decisions API."""
+    if not anthropic_api.available():
+        return ()
+    return tuple(
+        ModelChoice(model.id, model.label, ("prose", "json"))
+        for model in anthropic_api.MODELS.values()
+    )
+
+
+def all_choices(settings: Settings) -> tuple[ModelChoice, ...]:
+    """MODEL_CHOICES, then the Anthropic route's models (an id already
+    in MODEL_CHOICES is not listed twice)."""
+    curated = model_choices(settings)
+    seen = {choice.id for choice in curated}
+    return curated + tuple(choice for choice in anthropic_choices() if choice.id not in seen)
+
+
 def curated_choice(model_id: str, settings: Settings) -> ModelChoice | None:
-    """The MODEL_CHOICES entry for `model_id`, if it is one."""
-    for choice in model_choices(settings):
+    """The MODEL_CHOICES (or Anthropic route) entry for `model_id`, if it is one."""
+    for choice in all_choices(settings):
         if choice.id == model_id:
             return choice
     return None
@@ -483,9 +520,10 @@ def curated_choice(model_id: str, settings: Settings) -> ModelChoice | None:
 
 def choices_for(role: str, settings: Settings) -> tuple[ModelChoice, ...]:
     """The curated entries a role's screen offers: those whose caps
-    include what the role needs, in MODEL_CHOICES order."""
+    include what the role needs, in MODEL_CHOICES order, then the
+    Anthropic route's models while it is connected."""
     need = ROLE_NEEDS[role]
-    return tuple(choice for choice in model_choices(settings) if need in choice.caps)
+    return tuple(choice for choice in all_choices(settings) if need in choice.caps)
 
 
 _CAP_REFUSAL = {"prose": "not_prose", "json": "no_structured", "decisions": "not_decisions"}
@@ -526,6 +564,18 @@ async def validate_choice(
         return _refuse(model_id, "judge_equals_persona")
 
     need = ROLE_NEEDS[role]
+    if anthropic_api.is_anthropic(model_id):
+        # Anthropic's own API, not OpenRouter: nothing to look up, only
+        # the table and whether the route is connected.
+        if anthropic_api.known(model_id) is None:
+            return _refuse(model_id, "anthropic_unknown")
+        if need == "decisions":
+            return _refuse(model_id, "not_decisions")
+        if not anthropic_api.available():
+            return _refuse(model_id, "anthropic_off")
+        return Verdict(
+            model_id, None, anthropic_prices(model_id), curated_choice(model_id, settings)
+        )
     deny = settings.LLM_DATA_COLLECTION == "deny"
     curated = curated_choice(model_id, settings)
     if curated is not None:

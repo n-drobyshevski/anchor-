@@ -9,6 +9,9 @@ already inside the user's Telegram. A browser session -- passphrase plus
 a code, possibly a stolen cookie -- still gets 403 `miniapp_only`, so
 these stay exactly as closed to the browser as before.
 
+It also switches models (Настройки › Модели): the chat menu's curated
+picks, checked and stored exactly as there.
+
 Still chat-only everywhere: /export, /delete, /weblogout, linking
 accounts, and opening an access window that is closed (only *extending*
 an open one is here, the same as the reminder's «Продлить»).
@@ -26,6 +29,7 @@ Logs carry event names and ids only, never a fact, a skill or a query.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from aiohttp import web
@@ -34,6 +38,8 @@ from app.config import Settings
 from app.core import access_windows, memory_confirm, recall, skills, turn
 from app.core import checkin as checkin_core
 from app.core.state import get_state
+from app.llm import anthropic_api
+from app.llm import catalog as model_catalog
 from app.llm import models as llm_models
 from app.tg import checkin as checkin_ui
 from app.tg.menu import MODEL_ROLE_LABELS
@@ -421,6 +427,186 @@ async def post_extend(request: web.Request) -> web.Response:
     return _json(200, {"until": _iso(until), "access": access})
 
 
+# --- models ---------------------------------------------------------------
+#
+# The curated picks of ⚙️ Настройки › 🧠 Модели (MODEL_CHOICES, plus the
+# Anthropic route's Claude models while ANTHROPIC_API_KEY connects it),
+# checked by the same `validate_choice` and stored by the same resolver,
+# so a switch here is the switch the chat menu makes. A custom id
+# (✏️ «Своя модель») stays a chat prompt: the Mini App offers only the
+# list. Audited with source "web".
+
+
+class _NoCatalog:
+    """A web app built without main()'s catalog (a test): no prices, and
+    `validate_choice` sees OpenRouter as unreachable, which still lets a
+    curated pick through, exactly like the chat menu's outage."""
+
+    async def prices(self, model_id: str):
+        if anthropic_api.is_anthropic(model_id):
+            return model_catalog.anthropic_prices(model_id)
+        return llm_models.NO_PRICES
+
+    async def fetch_model(self, model_id: str):
+        raise model_catalog.CatalogUnreachable("no catalog")
+
+    async def probe_decisions(self, model_id: str):
+        raise model_catalog.CatalogUnreachable("no catalog")
+
+
+def _catalog(request: web.Request):
+    return request.app.get("model_catalog") or _NoCatalog()
+
+
+def _price(value) -> str | None:
+    return None if value is None else format(value.normalize(), "f")
+
+
+def _route(model_id: str) -> str:
+    return "anthropic" if anthropic_api.is_anthropic(model_id) else "openrouter"
+
+
+async def _models_dto(request: web.Request) -> dict:
+    settings: Settings = request.app["settings"]
+    resolver = llm_models.installed()
+    catalog = _catalog(request)
+    roles = []
+    ids: set[str] = set()
+    for role in llm_models.ROLES:
+        effective = (
+            resolver.effective(role) if resolver is not None else llm_models.env_model(settings, role)
+        )
+        choices = model_catalog.choices_for(role, settings)
+        ids.update(choice.id for choice in choices)
+        if effective:
+            ids.add(effective)
+        roles.append((role, effective, choices))
+    ordered = sorted(ids)
+    found = await asyncio.gather(*(catalog.prices(model) for model in ordered))
+    prices = dict(zip(ordered, found))
+
+    def priced(model_id: str) -> dict:
+        p = prices.get(model_id)
+        if p is None or not p.usable():
+            return {"price_in": None, "price_out": None}
+        return {"price_in": _price(p.price_in), "price_out": _price(p.price_out)}
+
+    return {
+        "editable": resolver is not None,
+        "anthropic": anthropic_api.available(),
+        "roles": [
+            {
+                "role": role,
+                "label": MODEL_ROLE_LABELS[role],
+                "model": effective,
+                "route": _route(effective) if effective else None,
+                **priced(effective),
+                "default": resolver.default(role) if resolver is not None else effective,
+                "overridden": bool(resolver is not None and resolver.overridden(role)),
+                "follows_safety": bool(resolver is not None and resolver.follows_safety(role)),
+                "can_off": role == llm_models.OFF_ROLE,
+                "choices": [
+                    {
+                        "id": choice.id,
+                        "label": choice.label,
+                        "route": _route(choice.id),
+                        **priced(choice.id),
+                    }
+                    for choice in choices
+                ],
+            }
+            for role, effective, choices in roles
+        ],
+    }
+
+
+async def get_models(request: web.Request) -> web.Response:
+    """Every role: its model, where it is served from, its default, and
+    the picks it may switch to, with prices (best effort: an OpenRouter
+    outage leaves them null)."""
+    error = await _guard(request)
+    if error is not None:
+        return error
+    return _json(200, await _models_dto(request))
+
+
+def _role_of(request: web.Request) -> str | None:
+    role = request.match_info.get("role", "")
+    return role if role in llm_models.ROLES else None
+
+
+async def post_model(request: web.Request) -> web.Response:
+    """Switch a role to one of its offered picks ("" switches the welfare
+    shadow off). 409 with the refusal's code and text when
+    `validate_choice` says no."""
+    role = _role_of(request)
+    if role is None:
+        return _json(404, {"error": "not_found"})
+    error = await _write_guard(request)
+    if error is not None:
+        return error
+    body, error = await _read_body(request)
+    if error is not None:
+        return error
+    if not isinstance(body.get("model"), str):
+        return _json(400, {"error": "invalid"})
+    settings: Settings = request.app["settings"]
+    model = body["model"].strip()
+    offered = {choice.id for choice in model_catalog.choices_for(role, settings)}
+    if model not in offered and not (model == "" and role == llm_models.OFF_ROLE):
+        return _json(400, {"error": "not_offered"})
+    resolver = llm_models.installed()
+    if resolver is None:
+        return _json(503, {"error": "unavailable"})
+    if model == resolver.effective(role) and (
+        resolver.overridden(role) or not resolver.follows_safety(role)
+    ):
+        return _json(200, {"model": model, "changed": False})
+    verdict = await model_catalog.validate_choice(
+        role, model, resolver, settings, _catalog(request)
+    )
+    if not verdict.ok:
+        logger.info(
+            "model choice refused in the mini app",
+            extra={"event": "model_choice_refused", "kind": role, "error_code": verdict.code},
+        )
+        return _json(409, {"error": verdict.code, "message": verdict.message})
+    _settings, sessionmaker, _clock, _bot = _cookie_settings(request)
+    async with sessionmaker() as session:
+        await checkin_core.clear_awaiting(session)
+        await session.commit()
+    new = await resolver.set(role, verdict.model, verdict.prices, source="web")
+    logger.info("model switched from the mini app", extra={"event": "miniapp_model_set", "kind": role})
+    _hub(request).publish_invalidate("settings")
+    return _json(200, {"model": new, "changed": True})
+
+
+async def post_model_reset(request: web.Request) -> web.Response:
+    """↩️ «По умолчанию»: drop the role's own pick."""
+    role = _role_of(request)
+    if role is None:
+        return _json(404, {"error": "not_found"})
+    error = await _write_guard(request)
+    if error is not None:
+        return error
+    resolver = llm_models.installed()
+    if resolver is None:
+        return _json(503, {"error": "unavailable"})
+    if not resolver.overridden(role):
+        return _json(200, {"model": resolver.effective(role), "changed": False})
+    if not model_catalog._independence(role, resolver.default(role), resolver):
+        code = "judge_equals_persona"
+        return _json(409, {"error": code, "message": model_catalog.REFUSALS[code]})
+    _settings, sessionmaker, _clock, _bot = _cookie_settings(request)
+    async with sessionmaker() as session:
+        await checkin_core.clear_awaiting(session)
+        await session.commit()
+    await resolver.reset(role, source="web")
+    logger.info("model reset from the mini app", extra={"event": "miniapp_model_reset", "kind": role})
+    _hub(request).publish_invalidate("settings")
+    return _json(200, {"model": resolver.effective(role), "changed": True})
+
+
 # --- check-in -------------------------------------------------------------
 
 
@@ -460,3 +646,6 @@ def register(app: web.Application) -> None:
     r.add_get("/api/miniapp/recall", get_recall)
     r.add_post("/api/miniapp/access/{kind}/extend", post_extend)
     r.add_post("/api/miniapp/checkin/start", post_checkin_start)
+    r.add_get("/api/miniapp/models", get_models)
+    r.add_post("/api/miniapp/models/{role}/reset", post_model_reset)
+    r.add_post("/api/miniapp/models/{role}", post_model)

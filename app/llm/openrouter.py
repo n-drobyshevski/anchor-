@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING
 import openai
 from openai import AsyncOpenAI
 
+from app.llm import anthropic_api
 from app.llm.provider import (
     Choice,
     ChoiceAnswer,
@@ -360,6 +361,25 @@ class OpenRouterProvider:
             # Without a resolver the constructor's model goes out as it
             # always did.
             raise LLMError("no model for this role")
+        if anthropic_api.is_anthropic(model):
+            if web_search is None:
+                # Not OpenRouter's: Anthropic's Messages API, with this
+                # role's own cap and schema (app/llm/anthropic_api.py).
+                backend = anthropic_api.installed()
+                if backend is None:
+                    raise LLMError("anthropic_not_configured")
+                return await backend.complete(
+                    model,
+                    messages,
+                    max_tokens=self._max_tokens,
+                    json_schema=json_schema if self._structured_outputs else None,
+                )
+            # A searched call needs OpenRouter's web plugin, and the
+            # model's prose is thrown away (app/research/search.py), so
+            # it runs on the role's env model instead.
+            model = self._model
+            if anthropic_api.is_anthropic(model):
+                raise LLMError("no_search_model")
         extra_body = {"provider": {"data_collection": self._data_collection}}
         request: dict = {}
         if json_schema is not None and self._structured_outputs:

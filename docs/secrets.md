@@ -27,6 +27,17 @@ where noted).
    on OpenRouter's dashboard.
 4. No downtime: both keys are valid during the overlap.
 
+## Anthropic API key (`ANTHROPIC_API_KEY`, optional)
+
+Only needed for the Anthropic route (Claude models picked in 🧠 Модели or
+the Mini App, `app/llm/anthropic_api.py`).
+
+1. https://platform.claude.com/settings/keys -> create a new key.
+2. Set `ANTHROPIC_API_KEY` to it in Railway's variables, redeploy.
+3. Once a role on a Claude model answers, revoke the old key in the
+   Console. Unset, Claude models disappear from the lists and a role
+   already pointed at one fails its calls until it is switched back.
+
 ## S3 keys (`BACKUP_S3_ACCESS_KEY_ID` / `BACKUP_S3_SECRET_ACCESS_KEY`)
 
 The Railway bucket's credentials.

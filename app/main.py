@@ -71,6 +71,7 @@ from aiohttp import web
 from app.config import Settings, check_runtime_settings, get_settings
 from app.core.clock import Clock, SystemClock
 from app.db.session import create_engine_and_sessionmaker, dispose_engine
+from app.llm import anthropic_api
 from app.llm import models as llm_models
 from app.llm.catalog import ModelCatalog
 from app.llm.openrouter import OpenRouterDecisionProvider, OpenRouterProvider, build_client
@@ -358,6 +359,9 @@ async def _on_cleanup(app: web.Application) -> None:
         # close() actually does.
         await web_bot.session.close()
     await app["llm_client"].close()
+    backend = anthropic_api.installed()
+    if backend is not None:
+        await backend.close()
     if app["planner_http"] is not None:
         await app["planner_http"].close()
     await dispose_engine(app["engine"])
@@ -381,6 +385,7 @@ def build_webhook_app(
     planner_client: PlannerClient | None = None,
     planner_http: aiohttp.ClientSession | None = None,
     claude_pending: oauth_store.PendingStore | None = None,
+    model_catalog: ModelCatalog | None = None,
 ) -> web.Application:
     """`hub` (web-chat plan track 2) is passed in, not built here, so the
     same WebHub instance `main()` handed to `build_dispatcher()` (for
@@ -407,6 +412,11 @@ def build_webhook_app(
     app["cheap_provider"] = cheap_provider
     app["safety_provider"] = safety_provider
     app["llm_client"] = llm_client
+    # The Mini App's model editor (app/web/miniapp_api.py) checks picks
+    # against the very catalog the chat menu uses, when main() passes it.
+    app["model_catalog"] = (
+        model_catalog if model_catalog is not None else ModelCatalog(llm_client, settings)
+    )
     app["clock"] = clock
     app["planner_client"] = planner_client
     app["planner_http"] = planner_http
@@ -528,6 +538,11 @@ def main() -> None:
     # each one binds to it; loaded once the event loop runs
     # (_load_model_overrides). Constructing it touches no database.
     llm_models.install(llm_models.ModelResolver(settings, sessionmaker))
+    # The Anthropic route (app/llm/anthropic_api.py): connected only with
+    # a key. Every provider reads it at request time, so a role switched
+    # to `anthropic-api/...` reaches Anthropic from its next call.
+    if settings.ANTHROPIC_API_KEY:
+        anthropic_api.install(anthropic_api.AnthropicBackend(settings.ANTHROPIC_API_KEY))
     provider, cheap_provider, safety_provider, llm_client = build_providers(settings)
     clock = SystemClock()
     # Web-chat plan track 2: one WebHub per process, built here (never
@@ -544,12 +559,14 @@ def main() -> None:
     # Claude access: one PendingStore, shared by /oauth/authorize (which
     # fills it) and /claude connect and /delete (which match and empty it).
     claude_pending = oauth_store.PendingStore(clock) if settings.CLAUDE_ACCESS_ENABLED else None
+    # On the chat providers' own client: same key, same pool. One
+    # instance for the chat menu and the Mini App, so both share a cache.
+    model_catalog = ModelCatalog(llm_client, settings)
     dp = build_dispatcher(
         sessionmaker, settings, provider, safety_provider, clock, hub, code_store,
         claude_pending=claude_pending,
         welfare_decider=build_welfare_decider(settings, llm_client),
-        # On the chat providers' own client: same key, same pool.
-        model_catalog=ModelCatalog(llm_client, settings),
+        model_catalog=model_catalog,
     )
     # planner_client/planner_http are NOT built here: see _on_startup
     # and _run_polling_mode, which build them once the event loop is
@@ -570,6 +587,7 @@ def main() -> None:
             hub,
             code_store,
             claude_pending=claude_pending,
+            model_catalog=model_catalog,
         )
         # access_log=None: the default access log prints the request
         # path and query: /mcp/{token} carries a credential in its path,

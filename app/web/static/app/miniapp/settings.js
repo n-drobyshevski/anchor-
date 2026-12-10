@@ -1,11 +1,12 @@
-// Настройки: rhythm, memory confirmation, access windows, models (read
-// only), and what stays in the chat. Export, delete and opening a closed
+// Настройки: rhythm, memory confirmation, access windows, models
+// (models.js), and what stays in the chat. Export, delete and opening a closed
 // access window are chat commands on purpose; this screen says so.
 import { html } from '../html.js';
 import { useState } from '../../vendor/hooks.module.js';
 import { get, post, failText } from './api.js';
 import { useLoad } from './load.js';
 import { haptic } from './tg.js';
+import { Models } from './models.js';
 import { Loading, ddmm, say } from './ui.js';
 
 export function Settings({ overview, reloadOverview }) {
@@ -76,18 +77,7 @@ export function Settings({ overview, reloadOverview }) {
       </div>
     </section>`}
 
-    <section class="stack">
-      <div class="label">Модели</div>
-      <div class="list">
-        ${overview.models.map(
-          (m) => html`<div class="row" key=${m.role}>
-            <span class="row-text">${m.label}</span>
-            <span class="row-end small muted">${m.model ? html`<span class="mono">${m.model}</span>` : 'выкл'}</span>
-          </div>`,
-        )}
-      </div>
-      <div class="note">Сменить модель — /menu в чате.</div>
-    </section>
+    <${Models} />
 
     <section class="stack">
       <div class="label">Данные</div>

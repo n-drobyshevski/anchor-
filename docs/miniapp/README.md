@@ -94,8 +94,18 @@ Endpoints under `/api/miniapp/`: `overview`; `candidates`,
 `candidates/{id}/accept|reject`, `candidates/all/accept|reject`, `confirm
 {on}`; `skills`, `skills/drafts/{id}/adopt {text?}|decline`,
 `skills/{memory_id}/forget`, `skills/retired/{id}/restore`; `recall?q=`;
-`access/{notes|library}/extend`; `checkin/start`. Everything else on the
+`access/{notes|library}/extend`; `checkin/start`; `models`,
+`models/{role} {model}`, `models/{role}/reset`. Everything else on the
 screens is the web UI's existing `/api/*`.
+
+**Models.** Настройки › Модели lists every role; a tap opens a sheet with
+the role's picks from `MODEL_CHOICES` and, while `ANTHROPIC_API_KEY` is
+set, Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5 on the Anthropic route
+(prices per 1M tokens, input / output). A pick goes through the same
+`validate_choice` and `ModelResolver.set` as the chat menu's (audited as
+`web`), so a refusal comes back with the menu's own text; ↩️ «По
+умолчанию» resets. A custom id (✏️ «Своя модель») stays in the chat.
+`models.png`: the sheet in Chromium (synthetic data).
 
 The Telegram bridge is written by hand in `app/miniapp/tg.js` (Telegram's
 `telegram-web-app.js` would be a third-party script under `script-src

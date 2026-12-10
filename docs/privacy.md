@@ -18,6 +18,12 @@ and that both name Obsidian (8e).
   days so they are not suggested again.
 - Model calls go through OpenRouter with data collection set to deny;
   the model provider itself keeps data according to its own policies.
+  The exception is a role you point at a Claude model on the Anthropic
+  route (`anthropic-api/...`, offered only while `ANTHROPIC_API_KEY` is
+  set): that role's prompts go straight to Anthropic's API, where
+  OpenRouter's deny setting does not apply and Anthropic keeps them under
+  the retention of the account the key belongs to (30 days by default,
+  not used for training). Switching the role back stops further calls.
 - If the planner is connected: the agenda (including a partner's shared
   events) and, with PLANNER_HEALTH, sleep and heart-rate metrics go into
   the model's prompt; the planner's tokens are stored in the database

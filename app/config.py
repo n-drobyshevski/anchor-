@@ -45,6 +45,7 @@ _STRIPPED_FIELDS = (
     "PUBLIC_URL",
     "DATABASE_URL",
     "OPENROUTER_API_KEY",
+    "ANTHROPIC_API_KEY",
     "LLM_MODEL",
     "LLM_MODEL_CHEAP",
     "LLM_MODEL_SAFETY",
@@ -153,6 +154,12 @@ class Settings(BaseSettings):
     # --- 1c: LLM provider, prompt assembly, cost and the daily spend cap ---
     # 1e: vendor is OpenRouter (app/llm/openrouter.py), Chat Completions API.
     OPENROUTER_API_KEY: str = ""
+    # Optional. Set, it connects the Anthropic route (app/llm/anthropic_api.py):
+    # a role pointed at `anthropic-api/claude-...` (⚙️ Настройки › 🧠 Модели
+    # or the Mini App) is sent to Anthropic's Messages API with this key
+    # instead of to OpenRouter. Empty, those models are not offered and
+    # such a pick is refused. A secret like OPENROUTER_API_KEY.
+    ANTHROPIC_API_KEY: str = ""
     LLM_MODEL: str = "thedrummer/cydonia-24b-v4.1"
     LLM_MAX_TOKENS: int = 700
     LLM_TEMPERATURE: float = 0.9
@@ -1505,6 +1512,16 @@ def get_settings() -> Settings:
     return Settings()
 
 
+# The env defaults of the switchable roles (app/llm/models.py's ROLE_SETTINGS).
+_ROLE_MODEL_FIELDS = (
+    "LLM_MODEL",
+    "LLM_MODEL_CHEAP",
+    "LLM_MODEL_SAFETY",
+    "LLM_MODEL_JUDGE",
+    "GARDEN_MODEL",
+    "INTEREST_SUGGEST_MODEL",
+)
+
 VALID_MODES = ("webhook", "polling")
 # Credentials and connection details with no usable default. Every one
 # of these is consumed by a constructor that rejects an empty string, so
@@ -1700,6 +1717,23 @@ def check_runtime_settings(settings: Settings) -> None:
         )
     if not 60 <= settings.MINIAPP_AUTH_MAX_AGE_S <= 86400:
         raise SystemExit("MINIAPP_AUTH_MAX_AGE_S must be between 60 and 86400.")
+
+    # An env default on the Anthropic route must be a model the route
+    # serves, with the key that connects it: otherwise every call of
+    # that role fails, from the first turn on.
+    from app.llm import anthropic_api
+
+    for name in _ROLE_MODEL_FIELDS:
+        value = getattr(settings, name)
+        if not anthropic_api.is_anthropic(value):
+            continue
+        if anthropic_api.known(value) is None:
+            raise SystemExit(
+                f"{name}: only {', '.join(anthropic_api.MODELS)} are served by the "
+                "Anthropic route."
+            )
+        if not settings.ANTHROPIC_API_KEY:
+            raise SystemExit(f"{name} names an Anthropic route model; set ANTHROPIC_API_KEY.")
 
     if settings.CLAUDE_ACCESS_ENABLED and (
         settings.MODE != "webhook" or not settings.PUBLIC_URL.strip().startswith("https://")
