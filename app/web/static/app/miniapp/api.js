@@ -76,5 +76,7 @@ export function failText(res) {
   if (code === 'refused') return 'Так не получится, перепиши короче';
   if (code === 'invalid' && res.data.detail === 'too_long') return 'Слишком длинно';
   if (code === 'invalid' && res.data.detail === 'empty') return 'Пусто';
+  if (code === 'invalid' && res.data.detail === 'unknown_timezone') return 'Нет такого пояса';
+  if (code === 'not_linked') return 'Сначала подключи в чате';
   return 'Не получилось';
 }

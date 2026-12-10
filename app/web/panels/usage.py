@@ -17,6 +17,15 @@
   minutes, so reloading the screen does not hammer OpenRouter. Any
   failure is `{"available": false}` with a 200, so the screen says
   "недоступно" instead of showing an error.
+- `search` (while RESEARCH_ENABLED): the web searches research made
+  today and over the window -- `study_job.searches_used`, the same
+  count each run is capped by (RESEARCH_MAX_SEARCHES) -- and the
+  research category's spend over the window, which carries the search
+  plugin's price.
+- `anthropic`: whether the direct Anthropic route is connected
+  (ANTHROPIC_API_KEY), and what its `anthropic-api/` models cost over
+  the window by the ledger. Anthropic has no balance endpoint for an
+  ordinary API key, so there is no balance to show for it.
 
 Nothing here writes, so there is no panel-write bucket and no
 invalidate.
@@ -25,10 +34,12 @@ invalidate.
 from __future__ import annotations
 
 import asyncio
+import datetime
 import logging
 
 import aiohttp
 from aiohttp import web
+from sqlalchemy import func, select
 
 from app.core import clock as clock_module
 from app.core import claude_write_limits as write_limits
@@ -36,9 +47,12 @@ from app.core import spend
 from app.core.idle.facts import idle_jobs_today
 from app.core.outbound import sent_today
 from app.core.state import get_state
+from app.db.models import StudyJob
+from app.llm import anthropic_api
 from app.llm.openrouter import OPENROUTER_BASE_URL
 from app.planner import actions as planner_actions
 from app.research import jobs as research_jobs
+from app.research.distill import RESEARCH_CATEGORY
 from app.web.http import _cookie_settings, _json, _session_token_valid
 from app.web.panels.state import claude_usage
 from app.web.ratelimit import SEND_PER_DAY_LIMIT, WebRateLimiter
@@ -128,6 +142,34 @@ async def _claude_dto(session, settings, clock) -> list[dict] | None:
     ]
 
 
+async def _searches_since(session, since) -> int:
+    result = await session.execute(
+        select(func.coalesce(func.sum(StudyJob.searches_used), 0)).where(StudyJob.local_date >= since)
+    )
+    return int(result.scalar_one())
+
+
+async def _search_dto(session, settings, clock, timezone: str, history) -> dict | None:
+    if not settings.RESEARCH_ENABLED:
+        return None
+    today = clock_module.local_date(clock, timezone)
+    first = today - datetime.timedelta(days=HISTORY_DAYS - 1)
+    usd = sum((categories.get(RESEARCH_CATEGORY, 0) for _date, _total, categories in history.days), 0)
+    return {
+        "today": await _searches_since(session, today),
+        "window": await _searches_since(session, first),
+        "per_run_max": settings.RESEARCH_MAX_SEARCHES,
+        "window_usd": _usd(usd),
+    }
+
+
+def _anthropic_dto(history) -> dict:
+    usd = sum(
+        (total for model, total in history.by_model.items() if model.startswith(anthropic_api.PREFIX)), 0
+    )
+    return {"connected": anthropic_api.available(), "window_usd": _usd(usd)}
+
+
 async def _usage_dto(session, settings, clock, limiter: WebRateLimiter) -> dict:
     state = await get_state(session)
     timezone = state.timezone
@@ -151,6 +193,9 @@ async def _usage_dto(session, settings, clock, limiter: WebRateLimiter) -> dict:
         },
         "quotas": await _quotas(session, settings, clock, timezone, limiter),
         "claude": await _claude_dto(session, settings, clock),
+        "search": await _search_dto(session, settings, clock, timezone, history),
+        "anthropic": _anthropic_dto(history),
+        "window_days": HISTORY_DAYS,
     }
 
 

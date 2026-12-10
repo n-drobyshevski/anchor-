@@ -14,7 +14,9 @@ picks, checked and stored exactly as there.
 
 Still chat-only everywhere: /export, /delete, /weblogout, linking
 accounts, and opening an access window that is closed (only *extending*
-an open one is here, the same as the reminder's «Продлить»).
+an open one is here, the same as the reminder's «Продлить», and
+*closing* one early: it only takes access away, like `/vault notes off`
+and `/claude library off`).
 
 A feature whose flag is off (RECALL_ENABLED, MEMORY_CONFIRM_ENABLED,
 SKILLS_ENABLED) answers 404 `off`. Every write: the shared panel-write
@@ -43,6 +45,7 @@ from app.llm import catalog as model_catalog
 from app.llm import models as llm_models
 from app.tg import checkin as checkin_ui
 from app.tg.menu import MODEL_ROLE_LABELS
+from app.vault import consent as vault_consent
 from app.web import auth, oauth_store
 from app.web.hub import WebHub
 from app.web.http import _cookie_settings, _json, _rate_limited, _read_body, _session_via
@@ -145,6 +148,10 @@ async def get_overview(request: web.Request) -> web.Response:
             "quiet": {
                 "start": settings.QUIET_START.strftime("%H:%M"),
                 "end": settings.QUIET_END.strftime("%H:%M"),
+            },
+            "checkins": {
+                "morning": settings.MORNING_TIME.strftime("%H:%M"),
+                "evening": settings.EVENING_TIME.strftime("%H:%M"),
             },
         },
     )
@@ -427,6 +434,34 @@ async def post_extend(request: web.Request) -> web.Response:
     return _json(200, {"until": _iso(until), "access": access})
 
 
+async def post_close(request: web.Request) -> web.Response:
+    """Close an open access window now: `/vault notes off` (which also
+    drops what was read from notes, rebuilt when reopened) or `/claude
+    library off` (which also turns writing off). Reopening stays a chat
+    command. Closing one already closed is a no-op 200."""
+    kind = request.match_info["kind"]
+    if kind not in access_windows.KINDS:
+        return _json(404, {"error": "not_found"})
+    error = await _write_guard(request)
+    if error is not None:
+        return error
+    settings, sessionmaker, clock, _bot = _cookie_settings(request)
+    if kind == access_windows.NOTES and settings.VAULT_MODE == "off":
+        return _json(404, {"error": "off"})
+    if kind == access_windows.LIBRARY and not settings.CLAUDE_ACCESS_ENABLED:
+        return _json(404, {"error": "off"})
+    async with sessionmaker() as session:
+        await checkin_core.clear_awaiting(session)
+        if kind == access_windows.NOTES:
+            await vault_consent.set_notes_consent(session, False, until=None)
+        else:
+            await oauth_store.set_library(session, clock, False)
+        access = await _access_dto(session, settings, clock)
+    logger.info("access window closed from the mini app", extra={"event": "miniapp_close", "kind": kind})
+    _hub(request).publish_invalidate("settings")
+    return _json(200, {"access": access})
+
+
 # --- models ---------------------------------------------------------------
 #
 # The curated picks of ⚙️ Настройки › 🧠 Модели (MODEL_CHOICES, plus the
@@ -645,6 +680,7 @@ def register(app: web.Application) -> None:
     r.add_post("/api/miniapp/skills/{id}/forget", post_forget_skill)
     r.add_get("/api/miniapp/recall", get_recall)
     r.add_post("/api/miniapp/access/{kind}/extend", post_extend)
+    r.add_post("/api/miniapp/access/{kind}/close", post_close)
     r.add_post("/api/miniapp/checkin/start", post_checkin_start)
     r.add_get("/api/miniapp/models", get_models)
     r.add_post("/api/miniapp/models/{role}/reset", post_model_reset)

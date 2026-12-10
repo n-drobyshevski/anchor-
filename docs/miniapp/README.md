@@ -53,7 +53,8 @@ surfaces with hairline edges, radii 6 / 10 / 999. On top of that:
 | Факты | `GET /api/memories`, `/{id}/pin\|unpin\|edit\|forget` | memory-confirm: list candidates, accept / reject one, all, none (`app/core/memory_confirm.py`) |
 | Приёмы | — | skills: drafts, adopt / edit / decline, forget, restore (`app/core/skills.py`) |
 | Заметки | `GET/POST /api/notebook`, `/{id}/close` | — |
-| Настройки | `POST /api/state/intensity\|timezone`, `GET /api/settings` | memory-confirm switch; access windows and «Продлить» (`app/core/access_windows.py`); model list (read-only) |
+| Лимиты | `GET /api/usage`, `GET /api/usage/openrouter` | — (`/api/usage` gained `search` and `anthropic`) |
+| Настройки | `POST /api/state/intensity\|timezone\|pause`, `GET /api/settings`, `POST /api/settings/planner` | memory-confirm switch; access windows, «Продлить» and «Закрыть» (`app/core/access_windows.py`); models |
 | Поиск | — | recall (`app/core/recall.py`), see question 2 |
 
 ## What was built
@@ -75,7 +76,7 @@ The four questions from step 1, as decided:
 2. **Telegram-only actions.** Allowed for a Mini App session, refused with
    403 `miniapp_only` for a browser session: the «Я бы запомнил» card,
    `/skills`, `/find`, «Продлить» on an open access window, and starting a
-   check-in. Each answers 404 `off` while its flag
+   check-in, closing an open access window early. Each answers 404 `off` while its flag
    (`MEMORY_CONFIRM_ENABLED`, `SKILLS_ENABLED`, `RECALL_ENABLED`) is off.
    Export, delete, `/weblogout`, linking accounts and *opening* a closed
    access window stay chat-only.
@@ -94,7 +95,7 @@ Endpoints under `/api/miniapp/`: `overview`; `candidates`,
 `candidates/{id}/accept|reject`, `candidates/all/accept|reject`, `confirm
 {on}`; `skills`, `skills/drafts/{id}/adopt {text?}|decline`,
 `skills/{memory_id}/forget`, `skills/retired/{id}/restore`; `recall?q=`;
-`access/{notes|library}/extend`; `checkin/start`; `models`,
+`access/{notes|library}/extend|close`; `checkin/start`; `models`,
 `models/{role} {model}`, `models/{role}/reset`. Everything else on the
 screens is the web UI's existing `/api/*`.
 
@@ -106,6 +107,31 @@ set, Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5 on the Anthropic route
 `web`), so a refusal comes back with the menu's own text; ↩️ «По
 умолчанию» resets. A custom id (✏️ «Своя модель») stays in the chat.
 `models.png`: the sheet in Chromium (synthetic data).
+
+**Лимиты** (fourth tab) is read-only and reuses the browser UI's
+`GET /api/usage` and `GET /api/usage/openrouter` (asked separately, so a
+slow OpenRouter never holds the screen). It shows the OpenRouter balance
+(or what is left of the key's limit), the key's limit and its spend today
+and this month; Echo's spend today against `DAILY_USD_CAP` and
+`IDLE_USD_CAP`, and over 14 days; web search: queries today and over 14
+days (`study_job.searches_used`, capped per run by
+`RESEARCH_MAX_SEARCHES`) and what research cost; the daily quotas; and
+Claude's write caps. For the Anthropic route it shows only what its models
+cost by Echo's own ledger: Anthropic has no balance endpoint for an
+ordinary API key, so the balance stays in the Console.
+
+**Settings coverage.** Настройки now has everything the chat's ⚙️
+Настройки has that makes sense on a phone: intensity, the pause («Echo в
+роли», the same queued `/out` / `/in` the browser UI sends, so Echo's
+reply lands in the chat), the timezone (the phone's own one offered first,
+then any IANA name), the morning / evening and night times (deploy
+settings, shown), the planner's sync switch, and closing an access window
+early (`/vault notes off`, `/claude library off`; reopening stays in the
+chat). Quiet presets stay on Сегодня; the Telegram reply keyboard
+(`hide_kb`) has no meaning here. Still chat-only, and listed at the bottom
+of the screen: `/privacy`, linking Claude / the lens / Grok (`/menu`),
+`/weblogout`, `/export`, `/delete`. `limits.png`: both screens in Chromium
+(synthetic data, a stubbed OpenRouter answer).
 
 The Telegram bridge is written by hand in `app/miniapp/tg.js` (Telegram's
 `telegram-web-app.js` would be a third-party script under `script-src

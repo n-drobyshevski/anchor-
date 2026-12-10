@@ -1,5 +1,5 @@
 // The Telegram Mini App's entry point (docs/miniapp/README.md): sign in
-// with Telegram's initData, then three tabs. Opened outside Telegram it
+// with Telegram's initData, then four tabs. Opened outside Telegram it
 // only says so: there is no other way to sign in here.
 import { html, render } from '../html.js';
 import { useEffect, useState } from '../../vendor/hooks.module.js';
@@ -7,6 +7,7 @@ import { get, signIn } from './api.js';
 import { useLoad } from './load.js';
 import { Memory } from './memory.js';
 import { Settings } from './settings.js';
+import { Limits } from './limits.js';
 import { insideTelegram, start } from './tg.js';
 import { Today } from './today.js';
 import { Icon, Toast } from './ui.js';
@@ -14,6 +15,7 @@ import { Icon, Toast } from './ui.js';
 const TABS = [
   ['today', 'Сегодня', 'sun'],
   ['memory', 'Память', 'bookmark'],
+  ['limits', 'Лимиты', 'gauge'],
   ['settings', 'Настройки', 'sliders'],
 ];
 
@@ -34,6 +36,7 @@ function Signed() {
     <main class="main" key=${tab}>
       ${tab === 'today' && html`<${Today} />`}
       ${tab === 'memory' && html`<${Memory} overview=${ov} />`}
+      ${tab === 'limits' && html`<${Limits} />`}
       ${tab === 'settings' && html`<${Settings} overview=${ov} reloadOverview=${overview.reload} />`}
     </main>
     <${Tabs} tab=${tab} setTab=${setTab} />

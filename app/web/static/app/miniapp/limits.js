@@ -1,0 +1,129 @@
+// Лимиты: balance, today's spend against the caps, web search, the daily
+// quotas and Claude's write caps. Read-only, from the browser UI's own
+// GET /api/usage and GET /api/usage/openrouter (app/web/panels/usage.py).
+// OpenRouter is asked separately, so a slow OpenRouter never holds the
+// rest of the screen back.
+import { html } from '../html.js';
+import { get } from './api.js';
+import { useLoad } from './load.js';
+import { Loading, hhmm } from './ui.js';
+
+export function usd(value) {
+  if (value === null || value === undefined) return '—';
+  if (value > 0 && value < 0.01) return '<$0.01';
+  return `$${value.toFixed(2)}`;
+}
+
+function bytes(n) {
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} МБ`;
+  if (n >= 1024) return `${Math.round(n / 1024)} КБ`;
+  return `${n} Б`;
+}
+
+// A used-against-limit row: the numbers, and a bar under them. The bar is
+// a native <progress>, so no inline width is needed (strict CSP).
+function Gauge({ label, sub, used, limit, fmt = String }) {
+  const over = limit > 0 && used >= limit;
+  return html`<div class="row gauge">
+    <span class="row-text">${label}${sub && html`<span class="row-sub">${sub}</span>`}
+      <progress class=${over ? 'over' : ''} max=${limit > 0 ? limit : 1} value=${Math.min(used, limit > 0 ? limit : 0)}></progress>
+    </span>
+    <span class="row-end mono small${over ? ' danger-text' : ''}">${fmt(used)} / ${fmt(limit)}</span>
+  </div>`;
+}
+
+function Value({ label, sub, value, muted }) {
+  return html`<div class="row">
+    <span class="row-text">${label}${sub && html`<span class="row-sub">${sub}</span>`}</span>
+    <span class=${`row-end mono${muted ? ' small muted' : ''}`}>${value}</span>
+  </div>`;
+}
+
+function Balance({ usage, router }) {
+  const or = router && router.available ? router : null;
+  let main = 'недоступно';
+  let sub = 'OpenRouter не ответил, попробуй позже';
+  if (or) {
+    if (or.balance !== null) {
+      main = usd(or.balance);
+      sub = 'остаток на счёте';
+    } else if (or.limit_remaining !== null) {
+      main = usd(or.limit_remaining);
+      sub = 'осталось по лимиту ключа';
+    } else {
+      main = 'без лимита';
+      sub = 'баланс счёта ключу не виден';
+    }
+  }
+  const anthropic = usage.anthropic;
+  return html`<section class="stack">
+    <div class="label"><span>Баланс</span>${or && html`<span class="mono">${hhmm(or.fetched_at)}</span>`}</div>
+    <div class="list">
+      <${Value} label="OpenRouter" sub=${router ? sub : 'загрузка…'} value=${router ? main : '…'} />
+      ${or && or.limit !== null && html`<${Gauge} label="Лимит ключа" used=${or.usage || 0} limit=${or.limit} fmt=${usd} />`}
+      ${or &&
+      html`<${Value} label="Ключ потратил" sub="сегодня · за месяц"
+        value=${`${usd(or.usage_daily)} · ${usd(or.usage_monthly)}`} muted />`}
+      ${anthropic &&
+      (anthropic.connected || anthropic.window_usd > 0) &&
+      html`<${Value} label="Anthropic API"
+        sub=${anthropic.connected ? `за ${usage.window_days} дн. · баланс — в Console` : 'ключ не задан'}
+        value=${usd(anthropic.window_usd)} />`}
+    </div>
+  </section>`;
+}
+
+export function Limits() {
+  const main = useLoad(get, ['/api/usage']);
+  const router = useLoad(get, ['/api/usage/openrouter']);
+  if (!main.data) return main.failed ? html`<div class="note">Не загрузилось</div>` : html`<${Loading} />`;
+  const [usage] = main.data;
+  const routerData = router.data ? router.data[0] : router.failed ? { available: false } : null;
+  const { spend, search, quotas, claude } = usage;
+  const windowUsd = spend.history.reduce((sum, day) => sum + day.usd, 0);
+
+  return html`
+    <${Balance} usage=${usage} router=${routerData} />
+
+    <section class="stack">
+      <div class="label">Расходы Echo</div>
+      <div class="list">
+        <${Gauge} label="Сегодня" sub="дневной потолок" used=${spend.today_usd} limit=${spend.cap_usd} fmt=${usd} />
+        ${spend.idle_cap_usd !== null &&
+        html`<${Gauge} label="Фоновая работа" used=${spend.idle_today_usd} limit=${spend.idle_cap_usd} fmt=${usd} />`}
+        <${Value} label=${`За ${usage.window_days} дней`} value=${usd(windowUsd)} />
+      </div>
+    </section>
+
+    ${search &&
+    html`<section class="stack">
+      <div class="label">Веб-поиск</div>
+      <div class="list">
+        <${Value} label="Запросов сегодня" value=${search.today} />
+        <${Value} label=${`За ${usage.window_days} дней`} sub=${`не больше ${search.per_run_max} за одно исследование`} value=${search.window} />
+        <${Value} label="Исследования стоили" sub=${`за ${usage.window_days} дней, с поиском`} value=${usd(search.window_usd)} />
+      </div>
+    </section>`}
+
+    ${quotas.length > 0 &&
+    html`<section class="stack">
+      <div class="label">Квоты на сегодня</div>
+      <div class="list">
+        ${quotas.map((q) => html`<${Gauge} key=${q.key} label=${q.label} sub=${q.window === '24h' ? 'за 24 часа' : null} used=${q.used} limit=${q.limit} />`)}
+      </div>
+    </section>`}
+
+    ${claude &&
+    claude.length > 0 &&
+    html`<section class="stack">
+      <div class="label">Записи Claude</div>
+      <div class="list">
+        ${claude.map(
+          (c) => html`<${Gauge} key=${c.key} label=${c.label} sub=${c.window === 'hour' ? 'за час' : 'за день'}
+            used=${c.used} limit=${c.limit} fmt=${c.unit === 'bytes' ? bytes : String} />`,
+        )}
+      </div>
+      <div class="note">Менять потолки — /claude limits в чате.</div>
+    </section>`}
+  `;
+}

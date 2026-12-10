@@ -307,6 +307,8 @@ async def test_overview_shape(sessionmaker):
     assert body["access"] == {"notes": None, "library": None}
     assert [m["role"] for m in body["models"]][0] == "persona"
     assert body["quiet"] == {"start": "22:30", "end": "08:00"}
+    assert set(body["checkins"]) == {"morning", "evening"}
+    assert all(len(value) == 5 and value[2] == ":" for value in body["checkins"].values())
 
 
 async def _hold(sessionmaker, settings, clock, text):
@@ -449,6 +451,42 @@ async def test_extend_only_an_open_window(sessionmaker):
         assert datetime.datetime.fromisoformat(body["until"]) > START + datetime.timedelta(days=1)
         assert (await client.post("/api/miniapp/access/library/extend", headers=bearer, data="{}")).status == 404
         assert (await client.post("/api/miniapp/access/other/extend", headers=bearer, data="{}")).status == 404
+
+
+async def test_close_a_window_from_the_miniapp(sessionmaker):
+    await _seed(sessionmaker)
+    settings = _settings(VAULT_MODE="status", VAULT_API_TOKEN="t" * 32)
+    clock = FrozenClock(START)
+    async with sessionmaker() as session:
+        state = await session.get(UserState, 1)
+        state.notes_consent = True
+        state.notes_consent_until = START + datetime.timedelta(days=5)
+        await session.commit()
+    app = _app(settings, sessionmaker, clock)
+    async with TestClient(TestServer(app)) as client:
+        bearer = {**(await _sign_in(client)), **JSON}
+        resp = await client.post("/api/miniapp/access/notes/close", headers=bearer, data="{}")
+        assert resp.status == 200
+        assert (await resp.json())["access"]["notes"] == {"on": False, "until": None}
+        # Closing again is harmless; extending a closed one is still refused.
+        assert (await client.post("/api/miniapp/access/notes/close", headers=bearer, data="{}")).status == 200
+        assert (await client.post("/api/miniapp/access/notes/extend", headers=bearer, data="{}")).status == 409
+        assert (await client.post("/api/miniapp/access/library/close", headers=bearer, data="{}")).status == 404
+        assert (await client.post("/api/miniapp/access/other/close", headers=bearer, data="{}")).status == 404
+    async with sessionmaker() as session:
+        state = await session.get(UserState, 1)
+        assert state.notes_consent is False and state.notes_consent_until is None
+
+
+async def test_close_is_miniapp_only(sessionmaker):
+    await _seed(sessionmaker)
+    settings, clock = _settings(VAULT_MODE="status", VAULT_API_TOKEN="t" * 32), FrozenClock(START)
+    token = await _browser_token(sessionmaker, clock, settings)
+    app = _app(settings, sessionmaker, clock)
+    headers = {"Cookie": f"{auth.SESSION_COOKIE}={token}", "Sec-Fetch-Site": "same-origin", "Origin": ORIGIN, **JSON}
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post("/api/miniapp/access/notes/close", headers=headers, data="{}")
+        assert resp.status == 403
 
 
 async def test_checkin_start_asks_in_telegram(sessionmaker):

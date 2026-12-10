@@ -212,3 +212,17 @@ button:disabled { opacity: 0.5; cursor: default; }
 .accent-text { color: var(--accent); }
 .row:disabled { opacity: 1; color: inherit; }
 .row svg { width: 18px; height: 18px; }
+
+/* --- Лимиты -------------------------------------------------------------- */
+
+.gauge progress {
+  display: block; width: 100%; height: 4px; margin-top: 6px; border: 0; border-radius: 2px;
+  background: var(--fill); appearance: none; -webkit-appearance: none; overflow: hidden;
+}
+.gauge progress::-webkit-progress-bar { background: var(--fill); }
+.gauge progress::-webkit-progress-value { background: var(--accent); }
+.gauge progress::-moz-progress-bar { background: var(--accent); }
+.gauge progress.over::-webkit-progress-value { background: var(--danger); }
+.gauge progress.over::-moz-progress-bar { background: var(--danger); }
+.gauge .row-end { align-self: flex-start; padding-top: 2px; }
+.confirm-row { display: flex; gap: 6px; }

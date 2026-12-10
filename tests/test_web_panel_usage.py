@@ -17,7 +17,8 @@ import decimal
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from app.db.models import ClaudeChangeset, OauthConnection, SpendLedger
+from app.db.models import ClaudeChangeset, OauthConnection, SpendLedger, StudyJob
+from app.llm import anthropic_api
 from app.web.panels import usage as usage_panel
 from test_web_panel_settings import (
     START,
@@ -155,6 +156,44 @@ async def test_usage_quotas_follow_the_feature_switches(sessionmaker):
     }
     assert quotas["planner_writes"]["limit"] == 20
     assert all(q["used"] == 0 for q in quotas.values())
+
+
+async def test_usage_web_search_and_anthropic(sessionmaker, monkeypatch):
+    await _seed_state(sessionmaker)
+    await _spend(
+        sessionmaker,
+        [
+            (TODAY, "research", "main/model", "0.04"),
+            (TODAY - datetime.timedelta(days=3), "research", "main/model", "0.02"),
+            (TODAY, "chat", "anthropic-api/claude-sonnet-5-5", "0.10"),
+            (TODAY - datetime.timedelta(days=1), "chat", "anthropic-api/claude-haiku-5-5", "0.01"),
+        ],
+    )
+    async with sessionmaker() as session:
+        for local_date, searches in (
+            (TODAY, 3),
+            (TODAY, 1),
+            (TODAY - datetime.timedelta(days=3), 4),
+            (TODAY - datetime.timedelta(days=20), 4),  # outside the window
+        ):
+            session.add(StudyJob(kind="study", local_date=local_date, status="done", searches_used=searches))
+        await session.commit()
+
+    app, _hub, fake = await _app(sessionmaker)
+    async with TestClient(TestServer(app)) as client:
+        cookies = await _log_in(client, fake)
+        body = await (await _get(client, "/api/usage", cookies=cookies)).json()
+    assert body["search"] is None  # RESEARCH_ENABLED off
+    assert body["anthropic"] == {"connected": False, "window_usd": pytest.approx(0.11)}
+    assert body["window_days"] == usage_panel.HISTORY_DAYS
+
+    monkeypatch.setattr(anthropic_api, "_installed", object())
+    app, _hub, fake = await _app(sessionmaker, RESEARCH_ENABLED=True)
+    async with TestClient(TestServer(app)) as client:
+        cookies = await _log_in(client, fake)
+        body = await (await _get(client, "/api/usage", cookies=cookies)).json()
+    assert body["search"] == {"today": 4, "window": 8, "per_run_max": 4, "window_usd": pytest.approx(0.06)}
+    assert body["anthropic"]["connected"] is True
 
 
 async def test_usage_claude_counts(sessionmaker):

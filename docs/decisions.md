@@ -5171,3 +5171,22 @@ The Mini App's Настройки › Модели offers the same picks as the 
 `llm_error` codes: `refusal`, `anthropic_not_configured`), or the cost a
 Claude role logs is far from Anthropic's console. Then the request shape
 or the price table is what to fix.
+
+## The Mini App may close an access window, never open one
+
+Настройки lets a Mini App session close an open window early (`POST
+/api/miniapp/access/{notes|library}/close`): `/vault notes off` (which also
+drops what was read from notes) and `/claude library off` (which also turns
+writing off). Closing only takes access away, so it needs no more trust
+than «Продлить», and it is the one thing you want to do quickly from a
+phone. Opening a closed window stays a chat command, as before; a browser
+session still gets 403 `miniapp_only`.
+
+The fourth tab, Лимиты, shows balances and caps from the existing
+`/api/usage` and `/api/usage/openrouter`. Anthropic's route shows only its
+ledger spend: an ordinary API key cannot read the account balance, and an
+admin key is not worth holding for a number.
+
+**Wrong if:** a window gets closed by accident (the inline «Закрыть?»
+confirmation is not enough), or the Лимиты balance disagrees with
+OpenRouter's own page by more than the five-minute cache explains.
