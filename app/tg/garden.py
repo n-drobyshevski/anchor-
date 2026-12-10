@@ -763,6 +763,11 @@ async def _refresh_garden(sessionmaker, bot: Bot, settings: Settings, gap_id: in
         )
 
 
+# The Mini App's Знания › Сад (app/web/miniapp_knowledge.py) re-renders
+# the garden message after its own taps, through the same function.
+refresh_garden = _refresh_garden
+
+
 # --- the `lg:` callback ----------------------------------------------------------
 
 

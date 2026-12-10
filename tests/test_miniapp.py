@@ -291,7 +291,7 @@ async def test_flags_off_answer_off(sessionmaker):
             resp = await client.get(path, headers=bearer)
             assert resp.status == 404, path
         overview = await (await client.get("/api/miniapp/overview", headers=bearer)).json()
-        assert overview["features"] == {"recall": False, "memory_confirm": False, "skills": False}
+        assert overview["features"] == {"recall": False, "memory_confirm": False, "skills": False, "garden": False, "research": False}
         assert overview["confirm"] is None and overview["skills"] is None
 
 
@@ -301,7 +301,7 @@ async def test_overview_shape(sessionmaker):
     async with TestClient(TestServer(app)) as client:
         bearer = await _sign_in(client)
         body = await (await client.get("/api/miniapp/overview", headers=bearer)).json()
-    assert body["features"] == {"recall": True, "memory_confirm": True, "skills": True}
+    assert body["features"] == {"recall": True, "memory_confirm": True, "skills": True, "garden": False, "research": False}
     assert body["confirm"] == {"on": False, "pending": 0}
     assert body["skills"]["max"] == 12
     assert body["access"] == {"notes": None, "library": None}

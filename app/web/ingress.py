@@ -109,7 +109,10 @@ BLOCKED_COMMANDS = frozenset(
 # interests.py, anchor-interest-suggestions-plan.md section 5): its
 # message is only ever sent to Telegram, like the garden's, because its
 # text can be drawn from lens notes and a tap can start a paid search. A
-# tuple, because str.startswith takes one.
+# tuple, because str.startswith takes one. The Mini App's Знания tab
+# (app/web/miniapp_knowledge.py) offers the same garden and research
+# actions through its own endpoints, to Mini App sessions only: a
+# browser session gets 403 there, and these prefixes stay blocked here.
 #
 # `vc:` is the code window card's «Открыть» / «Отмена» (app/tg/vault.py,
 # anchor-code-window-plan.md section 4.3): a window lets Claude Code read

@@ -137,8 +137,9 @@ async def session(request: web.Request) -> web.Response:
 
 def setup_miniapp(app: web.Application) -> None:
     """Called from app/web/routes.py's setup_web when MINIAPP_ENABLED."""
-    from app.web import miniapp_api
+    from app.web import miniapp_api, miniapp_knowledge
 
     app.router.add_get("/app", page)
     app.router.add_post("/api/miniapp/session", session)
     miniapp_api.register(app)
+    miniapp_knowledge.register(app)

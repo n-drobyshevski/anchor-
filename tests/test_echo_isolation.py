@@ -58,9 +58,12 @@ WORKER = "app/worker.py"
 # Each of echo_write.py's entry points, and the only module besides
 # echo_write.py that may name it: the tap or command that runs it, or,
 # for `write_board`, the board-sync job (the documented exception).
+# The garden's research result is also decided from the Mini App's
+# Знания tab, through its one facade (app/core/garden_panel.py).
+GARDEN_CALLERS = ("app/tg/garden.py", "app/core/garden_panel.py")
 WRITER_CALLERS = {
-    "adopt_research": "app/tg/garden.py",
-    "settle_open": "app/tg/garden.py",
+    "adopt_research": GARDEN_CALLERS,
+    "settle_open": GARDEN_CALLERS,
     "orphan_rows": "app/tg/garden.py",
     "undo_last": "app/tg/lens.py",
     "write_stream_notes": "app/tg/planner.py",
@@ -153,8 +156,10 @@ def _violations(path: Path, rel: str) -> list[str]:
         found.append(f"{rel}: names graph_prune_apply")
     if "post_board" in words and rel not in (WRITER, CLIENT):
         found.append(f"{rel}: names post_board")
-    for name, caller in WRITER_CALLERS.items():
-        if name in words and rel not in (WRITER, caller):
+    for name, callers in WRITER_CALLERS.items():
+        if isinstance(callers, str):
+            callers = (callers,)
+        if name in words and rel not in (WRITER, *callers):
             found.append(f"{rel}: names {name}")
     if _imports_board_job(tree) and rel not in (*BOARD_JOB_IMPORTERS, BOARD_JOB):
         found.append(f"{rel}: imports the board-sync job")
@@ -192,8 +197,9 @@ def test_the_board_exception_is_real_and_named():
     writer = ast.parse((ROOT / WRITER).read_text(encoding="utf-8"))
     assert "post_board" in _words(writer)
     # Each named caller really does call its writer.
-    for name, caller in WRITER_CALLERS.items():
-        assert name in _words(ast.parse((ROOT / caller).read_text(encoding="utf-8"))), (name, caller)
+    for name, callers in WRITER_CALLERS.items():
+        for caller in (callers,) if isinstance(callers, str) else callers:
+            assert name in _words(ast.parse((ROOT / caller).read_text(encoding="utf-8"))), (name, caller)
 
 
 def test_echo_write_never_writes_a_memory():

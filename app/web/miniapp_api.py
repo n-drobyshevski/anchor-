@@ -44,7 +44,7 @@ from app.llm import anthropic_api
 from app.llm import catalog as model_catalog
 from app.llm import models as llm_models
 from app.tg import checkin as checkin_ui
-from app.tg.menu import MODEL_ROLE_LABELS
+from app.tg.menu import MODEL_ROLE_LABELS, _lens_garden
 from app.vault import consent as vault_consent
 from app.web import auth, oauth_store
 from app.web.hub import WebHub
@@ -137,6 +137,8 @@ async def get_overview(request: web.Request) -> web.Response:
                 "recall": settings.RECALL_ENABLED,
                 "memory_confirm": settings.MEMORY_CONFIRM_ENABLED,
                 "skills": settings.SKILLS_ENABLED,
+                "garden": _lens_garden(settings),
+                "research": settings.RESEARCH_ENABLED,
             },
             "confirm": confirm,
             "skills": skill_counts,

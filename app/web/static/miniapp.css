@@ -226,3 +226,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 .gauge progress.over::-moz-progress-bar { background: var(--danger); }
 .gauge .row-end { align-self: flex-start; padding-top: 2px; }
 .confirm-row { display: flex; gap: 6px; }
+
+/* --- Знания -------------------------------------------------------------- */
+
+.gap-titles { font-size: 15px; overflow-wrap: anywhere; }
+.line .field { flex: 1; min-width: 0; }
+.line .row-end { margin-left: auto; }

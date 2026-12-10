@@ -1,6 +1,6 @@
 # Echo Mini App
 
-A Telegram Mini App for Echo: three screens over the chat, not a second chat.
+A Telegram Mini App for Echo: a few screens over the chat, not a second chat.
 Step 1 was the mockups (this folder). Step 2 built it: `GET /app`, behind
 `MINIAPP_ENABLED` (off by default; needs `WEB_UI_ENABLED`). See
 [What was built](#what-was-built) below.
@@ -53,6 +53,7 @@ surfaces with hairline edges, radii 6 / 10 / 999. On top of that:
 | Факты | `GET /api/memories`, `/{id}/pin\|unpin\|edit\|forget` | memory-confirm: list candidates, accept / reject one, all, none (`app/core/memory_confirm.py`) |
 | Приёмы | — | skills: drafts, adopt / edit / decline, forget, restore (`app/core/skills.py`) |
 | Заметки | `GET/POST /api/notebook`, `/{id}/close` | — |
+| Знания | — | garden: gaps and their research (`app/core/garden_panel.py`); research: topics, /study, /read, cards (`app/web/miniapp_knowledge.py`) |
 | Лимиты | `GET /api/usage`, `GET /api/usage/openrouter` | — (`/api/usage` gained `search` and `anthropic`) |
 | Настройки | `POST /api/state/intensity\|timezone\|pause`, `GET /api/settings`, `POST /api/settings/planner` | memory-confirm switch; access windows, «Продлить» and «Закрыть» (`app/core/access_windows.py`); models |
 | Поиск | — | recall (`app/core/recall.py`), see question 2 |
@@ -132,6 +133,30 @@ chat). Quiet presets stay on Сегодня; the Telegram reply keyboard
 of the screen: `/privacy`, linking Claude / the lens / Grok (`/menu`),
 `/weblogout`, `/export`, `/delete`. `limits.png`: both screens in Chromium
 (synthetic data, a stubbed OpenRouter answer).
+
+**Знания** (between Память and Лимиты, shown while the garden or research
+is on) has two segments. **Сад**: the latest garden's open gaps (and any
+older one still open or researched), with the garden message's own taps:
+«Сделал», «Не нужно», «Исследовать» (paid: spends /study's daily quota,
+the button shows what is left), and on a finished research «В Inbox» /
+«Не нужно»; «Сад сейчас» is `/lens garden now`. Only a gap whose Telegram
+message went out can be decided, and after each tap that message is
+re-rendered, so its buttons never contradict the screen. The web layer
+reaches the lens only through `app/core/garden_panel.py`
+(`tests/test_vault_notes_isolation.py` allowlists it). **Исследования**:
+today's quotas, topics (▶ search one, ✖ retire, add one, «Искать
+следующую», «Предложить темы»), /study by packet, /read a page, the
+pending cards (В приёмы / ✖), and the latest runs. Each paid action is
+the chat command's own function and answers with the chat's own reply;
+the results still arrive in Telegram. Deciding a batch of suggested
+topics (`is:`) stays in the chat: each batch is bound to its message.
+Endpoints: `GET /api/miniapp/garden`, `POST /api/miniapp/garden/now`,
+`POST /api/miniapp/garden/gaps/{id}/{done|dismiss|research|adopt|reject}`,
+`GET /api/miniapp/research`, `POST /api/miniapp/research/{topics|run|suggest|study|read}`,
+`POST /api/miniapp/research/topics/{id}/retire`,
+`POST /api/miniapp/research/cards/{id}/{adopt|reject}`; all Mini App
+sessions only. `knowledge.png`: Сад after a tap (light) and Исследования
+(dark) in Chromium, synthetic data.
 
 The Telegram bridge is written by hand in `app/miniapp/tg.js` (Telegram's
 `telegram-web-app.js` would be a third-party script under `script-src

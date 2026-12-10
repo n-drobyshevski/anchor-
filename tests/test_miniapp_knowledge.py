@@ -1,0 +1,319 @@
+"""The Mini App's Знания tab (app/web/miniapp_knowledge.py): the lens
+garden and research, for a Mini App session only.
+
+- Сад: the list (only a sent run's gaps can be decided), «сделал» and
+  «не нужно» with a stale second tap, «исследовать» enqueuing a lens
+  study and spending the day's quota, the switches (404 `off`), and a
+  browser session's 403;
+- Исследования: the overview's shape, adding and retiring a topic, a
+  bad body, /read refusing a bad URL in the chat's own words, deciding
+  a pending card, and a browser session's 403.
+
+All notes, topics and cards are synthetic.
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from sqlalchemy import select
+
+from app.core.clock import FrozenClock
+from app.db.models import InterestTopic, LensGap, StudyCard, StudyClip, StudyJob, UserState
+from app.vault import lens
+from app.web import auth
+from test_miniapp import CHAT_ID, JSON, ORIGIN, START, _app, _browser_token, _settings, _sign_in
+
+pytestmark = pytest.mark.asyncio
+
+EPOCH = "k3f7qa"
+GARDEN = dict(
+    VAULT_MODE="sync",
+    VAULT_KNOWLEDGE_ENABLED=True,
+    LENS_ENABLED=True,
+    LENS_GARDEN_ENABLED=True,
+)
+RESEARCH = dict(RESEARCH_ENABLED=True, IDLE_ENABLED=True)
+
+
+def _sig(*parts: str) -> str:
+    return hashlib.sha256("|".join(("v1",) + parts).encode("utf-8")).hexdigest()
+
+
+def _gap(titles, *, kind="link", title=None) -> lens.NewGap:
+    return lens.NewGap(
+        kind=kind,
+        note_ids=tuple(range(1, len(titles) + 1)),
+        titles=tuple(titles),
+        title=title,
+        detail="Синтетическая деталь.",
+        signature=_sig(kind, *(titles if title is None else (title,))),
+        recheck={"titles": list(titles)},
+    )
+
+
+async def _seed(sessionmaker, *, sent=True) -> list[int]:
+    """A user, and a garden run with a `link` and a `missing_note` gap;
+    marked sent unless `sent` is False."""
+    async with sessionmaker() as session:
+        session.add(UserState(id=1, chat_id=CHAT_ID, timezone="Europe/Moscow", vault_epoch=EPOCH))
+        await session.flush()
+        record = await lens.record_garden(
+            session,
+            idle_run_id=None,
+            iso_week="2026-W50",
+            version_id=None,
+            findings={},
+            resolved_ids=(),
+            reopened_ids=(),
+            new=[_gap(("Альфа", "Бета")), _gap(("Гамма",), kind="missing_note", title="Дельта")],
+            now=START,
+        )
+        if sent:
+            await lens.mark_run_sent(session, record.run_id, 777, now=START)
+        await session.commit()
+    async with sessionmaker() as session:
+        return list((await session.execute(select(LensGap.id).order_by(LensGap.id))).scalars())
+
+
+async def _status(sessionmaker, gap_id: int) -> str:
+    async with sessionmaker() as session:
+        return (await session.get(LensGap, gap_id)).status
+
+
+def _browser(token: str) -> dict:
+    return {
+        "Cookie": f"{auth.SESSION_COOKIE}={token}",
+        "Sec-Fetch-Site": "same-origin",
+        "Origin": ORIGIN,
+        **JSON,
+    }
+
+
+# --- Сад ---------------------------------------------------------------------
+
+
+async def test_garden_lists_a_sent_run_and_decides_its_gaps(sessionmaker):
+    link, missing = await _seed(sessionmaker)
+    settings, clock = _settings(**GARDEN), FrozenClock(START)
+    app = _app(settings, sessionmaker, clock)
+    async with TestClient(TestServer(app)) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        resp = await client.get("/api/miniapp/garden", headers=bearer)
+        assert resp.status == 200
+        body = await resp.json()
+        assert body["week"] == "2026-W50" and body["open"] == 2
+        assert body["research_on"] is False
+        gaps = {g["id"]: g for g in body["gaps"]}
+        assert gaps[link]["titles"] == ["Альфа", "Бета"]
+        assert gaps[link]["can_decide"] is True and gaps[link]["can_research"] is False
+        assert gaps[missing]["title"] == "Дельта"
+        assert gaps[missing]["kind_label"]
+
+        resp = await client.post(f"/api/miniapp/garden/gaps/{link}/done", headers=bearer, data="{}")
+        assert resp.status == 200 and (await resp.json())["message"]
+        assert await _status(sessionmaker, link) == "done"
+        # The same tap again is stale, like a second press in Telegram.
+        resp = await client.post(f"/api/miniapp/garden/gaps/{link}/dismiss", headers=bearer, data="{}")
+        assert resp.status == 409 and (await resp.json()) == {"error": "stale"}
+
+        resp = await client.post(f"/api/miniapp/garden/gaps/{missing}/dismiss", headers=bearer, data="{}")
+        assert resp.status == 200
+        assert await _status(sessionmaker, missing) == "dismissed"
+
+        # Research is off here: the action is 404 `off`, not a quota spent.
+        resp = await client.post(f"/api/miniapp/garden/gaps/{missing}/research", headers=bearer, data="{}")
+        assert resp.status == 404
+        assert (await client.post(f"/api/miniapp/garden/gaps/{link}/other", headers=bearer, data="{}")).status == 404
+
+
+async def test_an_unsent_run_cannot_be_decided(sessionmaker):
+    link, _missing = await _seed(sessionmaker, sent=False)
+    settings, clock = _settings(**GARDEN), FrozenClock(START)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        body = await (await client.get("/api/miniapp/garden", headers=bearer)).json()
+        assert all(g["can_decide"] is False for g in body["gaps"])
+        resp = await client.post(f"/api/miniapp/garden/gaps/{link}/done", headers=bearer, data="{}")
+        assert resp.status == 409
+    assert await _status(sessionmaker, link) == "open"
+
+
+async def test_research_enqueues_a_lens_study_once(sessionmaker):
+    link, missing = await _seed(sessionmaker)
+    settings, clock = _settings(**GARDEN, **RESEARCH), FrozenClock(START)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        body = await (await client.get("/api/miniapp/garden", headers=bearer)).json()
+        gaps = {g["id"]: g for g in body["gaps"]}
+        assert body["research_on"] is True
+        assert body["research_left"] == settings.RESEARCH_JOBS_PER_DAY
+        assert gaps[missing]["can_research"] is True
+        assert gaps[link]["can_research"] is False  # a link is not researchable
+
+        resp = await client.post(f"/api/miniapp/garden/gaps/{missing}/research", headers=bearer, data="{}")
+        assert resp.status == 200, await resp.text()
+        gaps = {g["id"]: g for g in (await (await client.get("/api/miniapp/garden", headers=bearer)).json())["gaps"]}
+        assert gaps[missing]["can_research"] is False
+        assert gaps[missing]["research"] == "running"
+        # A second tap does not enqueue a second job.
+        resp = await client.post(f"/api/miniapp/garden/gaps/{missing}/research", headers=bearer, data="{}")
+        assert resp.status == 409
+    async with sessionmaker() as session:
+        jobs = (await session.execute(select(StudyJob).where(StudyJob.lens_gap_id == missing))).scalars().all()
+    assert len(jobs) == 1
+
+
+async def test_research_refuses_past_the_days_quota(sessionmaker):
+    _link, missing = await _seed(sessionmaker)
+    settings = _settings(**GARDEN, **RESEARCH, RESEARCH_JOBS_PER_DAY=0)
+    clock = FrozenClock(START)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        resp = await client.post(f"/api/miniapp/garden/gaps/{missing}/research", headers=bearer, data="{}")
+        assert resp.status == 409
+        body = await resp.json()
+        assert body["error"] == "refused" and body["message"]
+    assert await _status(sessionmaker, missing) == "open"
+    async with sessionmaker() as session:
+        assert (await session.execute(select(StudyJob))).first() is None
+
+
+async def test_garden_is_off_without_its_switches(sessionmaker):
+    await _seed(sessionmaker)
+    settings, clock = _settings(), FrozenClock(START)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        resp = await client.get("/api/miniapp/garden", headers=bearer)
+        assert resp.status == 404 and (await resp.json()) == {"error": "off"}
+        assert (await client.post("/api/miniapp/garden/now", headers=bearer, data="{}")).status == 404
+        overview = await (await client.get("/api/miniapp/overview", headers=bearer)).json()
+        assert overview["features"]["garden"] is False
+
+
+async def test_garden_and_research_refuse_a_browser_session(sessionmaker):
+    link, _missing = await _seed(sessionmaker)
+    settings, clock = _settings(**GARDEN, **RESEARCH), FrozenClock(START)
+    token = await _browser_token(sessionmaker, clock, settings)
+    headers = _browser(token)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        for method, path in (
+            ("GET", "/api/miniapp/garden"),
+            ("POST", "/api/miniapp/garden/now"),
+            ("POST", f"/api/miniapp/garden/gaps/{link}/done"),
+            ("GET", "/api/miniapp/research"),
+            ("POST", "/api/miniapp/research/topics"),
+            ("POST", "/api/miniapp/research/run"),
+            ("POST", "/api/miniapp/research/read"),
+        ):
+            resp = await client.request(method, path, headers=headers, data="{}")
+            assert resp.status == 403, path
+            assert (await resp.json()) == {"error": "miniapp_only"}
+    assert await _status(sessionmaker, link) == "open"
+
+
+# --- Исследования ------------------------------------------------------------
+
+
+async def _seed_user(sessionmaker):
+    async with sessionmaker() as session:
+        session.add(UserState(id=1, chat_id=CHAT_ID, timezone="Europe/Moscow", vault_epoch=EPOCH))
+        await session.commit()
+
+
+async def _seed_card(sessionmaker) -> int:
+    async with sessionmaker() as session:
+        job = StudyJob(kind="read", local_date=datetime.date(2026, 12, 9), status="done")
+        session.add(job)
+        await session.flush()
+        clip = StudyClip(job_id=job.id, url="https://example.com/a", domain="example.com", text="текст")
+        session.add(clip)
+        await session.flush()
+        card = StudyCard(
+            job_id=job.id,
+            clip_id=clip.id,
+            kind="technique",
+            text="Синтетический приём.",
+            quote="Синтетическая цитата.",
+            source_url=clip.url,
+            risk_model="low",
+            risk_rules="low",
+            risk_final="low",
+            status="pending",
+        )
+        session.add(card)
+        await session.commit()
+        return card.id
+
+
+async def test_research_overview_topics_and_cards(sessionmaker):
+    await _seed_user(sessionmaker)
+    card_id = await _seed_card(sessionmaker)
+    settings, clock = _settings(RESEARCH_ENABLED=True), FrozenClock(START)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        resp = await client.get("/api/miniapp/research", headers=bearer)
+        assert resp.status == 200
+        body = await resp.json()
+        # The seeded read ran yesterday, so today's quota is untouched.
+        assert body["quotas"]["read"] == {"used": 0, "limit": settings.RESEARCH_READS_PER_DAY}
+        assert "forums" in body["packets"] and "guides" not in body["packets"]
+        assert body["topics"] == [] and body["topics_max"] >= 1
+        assert [c["id"] for c in body["cards"]] == [card_id]
+        assert body["cards"][0]["domain"] == "example.com"
+        assert body["jobs"][0]["kind"] == "read" and body["jobs"][0]["cards"] == 1
+
+        resp = await client.post(
+            "/api/miniapp/research/topics", headers=bearer, data=json.dumps({"packet": "forums", "text": "сон"})
+        )
+        assert resp.status == 200 and (await resp.json())["message"]
+        topics = (await (await client.get("/api/miniapp/research", headers=bearer)).json())["topics"]
+        assert [t["text"] for t in topics] == ["сон"]
+        topic_id = topics[0]["id"]
+
+        # A body without text, and an unknown action, change nothing.
+        resp = await client.post("/api/miniapp/research/topics", headers=bearer, data=json.dumps({"packet": "forums"}))
+        assert resp.status == 400
+        assert (await client.post(f"/api/miniapp/research/cards/{card_id}/other", headers=bearer, data="{}")).status == 404
+
+        resp = await client.post(f"/api/miniapp/research/topics/{topic_id}/retire", headers=bearer, data="{}")
+        assert resp.status == 200
+        resp = await client.post(f"/api/miniapp/research/topics/{topic_id}/retire", headers=bearer, data="{}")
+        assert resp.status == 409
+
+        resp = await client.post(f"/api/miniapp/research/cards/{card_id}/reject", headers=bearer, data="{}")
+        assert resp.status == 200
+        body = await (await client.get("/api/miniapp/research", headers=bearer)).json()
+        assert body["cards"] == [] and body["cards_total"] == 0
+    async with sessionmaker() as session:
+        assert (await session.get(StudyCard, card_id)).status == "rejected"
+        topic = await session.get(InterestTopic, topic_id)
+        assert topic.active is False
+
+
+async def test_read_refuses_a_bad_url_in_the_chats_words(sessionmaker):
+    await _seed_user(sessionmaker)
+    settings, clock = _settings(RESEARCH_ENABLED=True), FrozenClock(START)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        resp = await client.post("/api/miniapp/research/read", headers=bearer, data=json.dumps({"url": "не ссылка"}))
+        assert resp.status == 200
+        assert (await resp.json())["message"]
+        assert (await client.post("/api/miniapp/research/read", headers=bearer, data="{}")).status == 400
+    async with sessionmaker() as session:
+        assert (await session.execute(select(StudyJob))).first() is None
+
+
+async def test_research_is_off_without_its_flag(sessionmaker):
+    await _seed_user(sessionmaker)
+    settings, clock = _settings(), FrozenClock(START)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        resp = await client.get("/api/miniapp/research", headers=bearer)
+        assert resp.status == 404 and (await resp.json()) == {"error": "off"}
+        resp = await client.post("/api/miniapp/research/run", headers=bearer, data="{}")
+        assert resp.status == 404

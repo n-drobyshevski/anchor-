@@ -117,6 +117,13 @@ ALLOWED_IMPORTERS = {
         # same provider. Never a body past the catalog's fallback start,
         # never a knowledge note, never the round or gap tables.
         "app/research/suggest.py",
+        # The Mini App's Знания › Сад (docs/miniapp/README.md): the web
+        # layer stays banned, and reaches the garden only through this
+        # one core module. It reads what the garden's Telegram message
+        # already shows the user (kind, titles, proposed title, detail)
+        # and applies the same taps through the same functions; never a
+        # lens note body, never the catalog.
+        "app/core/garden_panel.py",
     ),
 }
 

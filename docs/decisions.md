@@ -5190,3 +5190,26 @@ admin key is not worth holding for a number.
 **Wrong if:** a window gets closed by accident (the inline «Закрыть?»
 confirmation is not enough), or the Лимиты balance disagrees with
 OpenRouter's own page by more than the five-minute cache explains.
+
+## The Mini App may decide the garden and run research
+
+The fifth tab, Знания, gives a Mini App session the lens garden's taps
+(«сделал», «не нужно», «исследовать», and «в Inbox» / «не нужно» on a
+research result) and research (topics, /study, /read, deciding cards).
+The reason is the same as for /skills and «Продлить»: Telegram's initData
+signed the session in, so whoever holds it is already inside the user's
+Telegram, where the same buttons are. The browser keeps getting 403
+`miniapp_only`, and `lg:` / `is:` stay blocked for the web chat
+(app/web/ingress.py).
+
+Every paid action goes through the chat command's own function, with its
+quota and budget checks, and the garden's «исследовать» shows the quota
+left before the tap. The web layer reaches the lens through one facade,
+`app/core/garden_panel.py`, which the notes-isolation test allowlists;
+logs carry ids and event names, never a gap's titles, a topic, a card or
+a URL. Deciding a batch of suggested topics stays in the chat: each batch
+is bound to its Telegram message and epoch.
+
+**Wrong if:** a gap decided in the Mini App still shows live buttons in
+Telegram (the re-render failed silently), or research from the Mini App
+spends past a daily quota the chat would have refused.

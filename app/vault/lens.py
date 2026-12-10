@@ -1584,6 +1584,71 @@ async def garden_status(session: AsyncSession) -> GardenStatus | None:
     return GardenStatus(last_run_at=last[0], iso_week=last[1], open=int(open_count))
 
 
+@dataclass(frozen=True)
+class PanelGap:
+    """A gap as the Mini App's Сад lists it (app/core/garden_panel.py):
+    the same line the garden message shows, plus what the screen needs
+    to draw its buttons -- whether the gap went out in a message (only a
+    sent gap may be decided), whether it was ever sent to research, and
+    the id of its research's result message (None until sent)."""
+
+    id: int
+    run_id: int
+    iso_week: str
+    kind: str
+    titles: tuple[str, ...]
+    title: str | None
+    detail: str
+    status: str
+    reopened: int
+    sent: bool
+    research_requested: bool
+    research_message_id: int | None
+
+
+PANEL_MAX_GAPS = 60
+
+
+async def panel_gaps(session: AsyncSession) -> list[PanelGap]:
+    """The gaps worth a screen: every open or researched gap of any run,
+    then the latest run's decided ones (done, dismissed) so a week's
+    marks stay visible. Never a resolved gap. Open and researched first,
+    newest run first, then by id. Reads only."""
+    latest = (
+        await session.execute(select(func.max(LensGardenRun.id)))
+    ).scalar_one_or_none()
+    live = LensGap.status.in_(("open", "researched"))
+    condition = live if latest is None else or_(
+        live, (LensGap.garden_run_id == latest) & LensGap.status.in_(("done", "dismissed"))
+    )
+    rows = (
+        await session.execute(
+            select(LensGap, LensGardenRun.iso_week)
+            .join(LensGardenRun, LensGardenRun.id == LensGap.garden_run_id)
+            .where(condition)
+            .order_by(live.desc(), LensGap.garden_run_id.desc(), LensGap.id)
+            .limit(PANEL_MAX_GAPS)
+        )
+    ).all()
+    return [
+        PanelGap(
+            id=row.id,
+            run_id=row.garden_run_id,
+            iso_week=iso_week,
+            kind=row.kind,
+            titles=tuple(row.titles or ()),
+            title=row.title,
+            detail=row.detail,
+            status=row.status,
+            reopened=row.reopened,
+            sent=row.tg_message_id is not None,
+            research_requested=row.research_requested_at is not None,
+            research_message_id=row.research_message_id,
+        )
+        for row, iso_week in rows
+    ]
+
+
 async def delete_garden(session: AsyncSession) -> int:
     """Every gap and run: the garden dies with the lens. Called wherever
     `lens_note` is emptied -- a flag or consent going off (consent's own
