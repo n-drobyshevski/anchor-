@@ -312,7 +312,11 @@ async def _on_startup(app: web.Application) -> None:
         allowed_updates=["message", "callback_query"],
     )
     logger.info("startup step", extra={"event": "register_commands"})
-    await register_commands(bot, web_ui_enabled=settings.WEB_UI_ENABLED)
+    await register_commands(
+        bot,
+        web_ui_enabled=settings.WEB_UI_ENABLED,
+        miniapp_url=settings.PUBLIC_URL.rstrip("/") + "/app" if settings.MINIAPP_ENABLED else None,
+    )
 
     # Web-chat plan track 2: started only when WEB_UI_ENABLED, after the
     # worker knows about web_bot but before anything can race it -- the

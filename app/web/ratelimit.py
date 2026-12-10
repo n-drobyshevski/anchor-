@@ -57,6 +57,11 @@ PRESS_PER_MINUTE_WINDOW_S = 60
 # remember to wire up correctly.
 PANEL_WRITE_PER_MINUTE_LIMIT = 60
 PANEL_WRITE_PER_MINUTE_WINDOW_S = 60
+# The Mini App's initData sign-in (app/web/miniapp.py): it runs once per
+# open, so 20 in 15 minutes is far above real use and still slows a
+# flood of forged initData down.
+MINIAPP_SIGN_IN_LIMIT = 20
+MINIAPP_SIGN_IN_WINDOW_S = 15 * 60
 
 LOCKOUT_ALERT_TEXT = "5 неудачных входов в веб"
 
@@ -123,6 +128,7 @@ class WebRateLimiter:
         self._panel_write_minute = _SlidingWindow(
             PANEL_WRITE_PER_MINUTE_LIMIT, PANEL_WRITE_PER_MINUTE_WINDOW_S
         )
+        self._miniapp_sign_in = _SlidingWindow(MINIAPP_SIGN_IN_LIMIT, MINIAPP_SIGN_IN_WINDOW_S)
         self._lockout_until: float | None = None
 
     def _now(self) -> float:
@@ -187,6 +193,11 @@ class WebRateLimiter:
 
     def check_panel_write(self) -> float | None:
         return self._panel_write_minute.hit(self._now())
+
+    # --- Mini App sign-in: 20 / 15 min ---
+
+    def check_miniapp_sign_in(self) -> float | None:
+        return self._miniapp_sign_in.hit(self._now())
 
 
 async def pending_web_count(session: AsyncSession) -> int:

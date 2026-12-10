@@ -10,7 +10,7 @@ and that both name Obsidian (8e).
 - What is stored, and where: messages, memory, notes, check-ins, the
   journal, standing orders and settings live in a Postgres database on
   Railway, with a full-text index of messages and conversation summaries
-  for `/find` (Telegram only); `/find` queries themselves are not stored.
+  for `/find` (Telegram and its Mini App); the queries themselves are not stored.
   With «Спрашивать перед записью» on, facts for memory wait for your
   answer in the database: until you decide, and 30 days after. The skills
   I suggest (`/skills`) are drafted from the week's conversation summaries

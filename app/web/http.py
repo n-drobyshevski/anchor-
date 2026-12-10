@@ -56,11 +56,36 @@ def _cookie_settings(request: web.Request) -> tuple[Settings, async_sessionmaker
     return app["settings"], app["sessionmaker"], app["clock"], app["bot"]
 
 
-async def _session_token_valid(request: web.Request) -> bool:
+BEARER = "Bearer "
+
+
+def _request_token(request: web.Request) -> str | None:
+    """The session token a request carries: `Authorization: Bearer` when
+    the header is there (the Mini App, app/web/miniapp.py, which cannot
+    rely on cookies inside Telegram's webviews), else the session cookie.
+
+    A request with an Authorization header is judged by that header
+    alone, never by a cookie it may also carry: a malformed one is no
+    session at all. That keeps the CSRF exemption for bearer requests
+    (app/web/security.py) from ever covering a cookie-authenticated one.
+    """
+    header = request.headers.get("Authorization")
+    if header is not None:
+        if header.startswith(BEARER) and len(header) > len(BEARER):
+            return header[len(BEARER):].strip() or None
+        return None
+    return request.cookies.get(auth.SESSION_COOKIE)
+
+
+async def _session_via(request: web.Request) -> str | None:
+    """How this request's live session was signed in, or None."""
     settings, sessionmaker, clock, _bot = _cookie_settings(request)
-    token = request.cookies.get(auth.SESSION_COOKIE)
     async with sessionmaker() as session:
-        return await auth.validate_session(session, clock, settings, token)
+        return await auth.session_via(session, clock, settings, _request_token(request))
+
+
+async def _session_token_valid(request: web.Request) -> bool:
+    return await _session_via(request) is not None
 
 
 def _set_pre_cookie(response: web.Response, token: str, ttl_s: int) -> None:

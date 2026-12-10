@@ -154,8 +154,13 @@ class Decision:
     memory_id: int | None = None
 
 
-def _stale(row: MemoryCandidate | None, message_id: int) -> bool:
-    return row is None or row.state != PENDING or row.card_message_id != message_id
+def _stale(row: MemoryCandidate | None, message_id: int | None) -> bool:
+    """`message_id=None` is the Mini App (app/web/miniapp_api.py): it
+    lists every pending item, on a card or not, so any pending one is
+    fair game; a Telegram tap must match the card it was on."""
+    if row is None or row.state != PENDING:
+        return True
+    return message_id is not None and row.card_message_id != message_id
 
 
 async def _decide_row(
@@ -186,7 +191,7 @@ async def _decide_row(
 
 
 async def decide(
-    session: AsyncSession, clock: Clock, candidate_id: int, *, accept: bool, message_id: int
+    session: AsyncSession, clock: Clock, candidate_id: int, *, accept: bool, message_id: int | None
 ) -> Decision:
     """✓ or ✖ on one item of the card `message_id`. Commits."""
     row = await session.get(MemoryCandidate, candidate_id, populate_existing=True)
@@ -202,11 +207,16 @@ async def decide(
 
 
 async def decide_all(
-    session: AsyncSession, clock: Clock, *, accept: bool, message_id: int
+    session: AsyncSession, clock: Clock, *, accept: bool, message_id: int | None
 ) -> int:
-    """«Все» / «Ничего»: every pending item on the card. Returns how many
+    """«Все» / «Ничего»: every pending item on the card (`message_id`),
+    or every pending item at all (None, the Mini App). Returns how many
     were decided (0: the tap is stale). Commits."""
-    rows = [row for row in await pending(session) if row.card_message_id == message_id]
+    rows = [
+        row
+        for row in await pending(session)
+        if message_id is None or row.card_message_id == message_id
+    ]
     for row in rows:
         await _decide_row(session, clock, row, accept)
     await session.commit()

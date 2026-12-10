@@ -62,6 +62,22 @@ CONTENT_SECURITY_POLICY = (
     "require-trusted-types-for 'script'; trusted-types 'none'"
 )
 
+# GET /app, the Telegram Mini App's page (app/web/miniapp.py): the same
+# policy, except that Telegram Web may frame it. Telegram's mobile and
+# desktop clients open a Mini App in a webview of their own (no frame);
+# web.telegram.org (/k and /a) loads it in an iframe. Every other page
+# keeps `frame-ancestors 'none'` and X-Frame-Options: DENY.
+MINIAPP_FRAME_ANCESTORS = "https://web.telegram.org"
+MINIAPP_PATH = "/app"
+MINIAPP_CONTENT_SECURITY_POLICY = CONTENT_SECURITY_POLICY.replace(
+    "frame-ancestors 'none'", f"frame-ancestors {MINIAPP_FRAME_ANCESTORS}"
+)
+# Exchanged for a session by POST, with no session yet: its credential is
+# the initData itself (an HMAC of the bot token), not anything a browser
+# attaches on its own, so there is nothing for a cross-site request to
+# borrow -- and Telegram's older iOS webviews send no fetch metadata.
+MINIAPP_SESSION_PATH = "/api/miniapp/session"
+
 PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
 HSTS_VALUE = "max-age=63072000; includeSubDomains"
 
@@ -70,7 +86,7 @@ def _is_https(public_url: str) -> bool:
     return urllib.parse.urlparse(public_url.strip()).scheme == "https"
 
 
-def build_headers(settings: Settings) -> dict[str, str]:
+def build_headers(settings: Settings, path: str | None = None) -> dict[str, str]:
     """The path-independent security headers. HSTS only over https --
     sending it to an http://localhost dev deploy would tell the browser
     to *require* https for this host from then on, which is exactly
@@ -88,11 +104,14 @@ def build_headers(settings: Settings) -> dict[str, str]:
     }
     if _is_https(settings.PUBLIC_URL):
         headers["Strict-Transport-Security"] = HSTS_VALUE
+    if path == MINIAPP_PATH:
+        headers["Content-Security-Policy"] = MINIAPP_CONTENT_SECURITY_POLICY
+        del headers["X-Frame-Options"]
     return headers
 
 
 def _cache_control_for(path: str) -> str | None:
-    if path == "/" or path.startswith("/api/"):
+    if path in ("/", MINIAPP_PATH) or path.startswith("/api/"):
         return "no-store"
     if path.startswith("/static/"):
         return "no-cache"
@@ -100,11 +119,15 @@ def _cache_control_for(path: str) -> str | None:
 
 
 def _is_web_path(path: str) -> bool:
-    return path == "/" or path.startswith("/static/") or path.startswith("/api/")
+    return (
+        path in ("/", MINIAPP_PATH)
+        or path.startswith("/static/")
+        or path.startswith("/api/")
+    )
 
 
 def _apply_headers(response: web.StreamResponse, settings: Settings, path: str) -> None:
-    for name, value in build_headers(settings).items():
+    for name, value in build_headers(settings, path).items():
         response.headers[name] = value
     cache_control = _cache_control_for(path)
     if cache_control is not None:
@@ -164,11 +187,27 @@ def _json_error(status: int, error: str) -> web.Response:
     return web.json_response({"error": error}, status=status)
 
 
+def _bearer(request: web.Request) -> bool:
+    """A request that names its session in an Authorization header (the
+    Mini App). A browser never attaches that header by itself, and a
+    cross-site page cannot set it without a CORS preflight this server
+    never answers, so such a request is no CSRF risk; and
+    app/web/http.py's `_request_token` judges it by that header alone,
+    never by a cookie it may also carry."""
+    return "Authorization" in request.headers
+
+
 async def _check_api_request(request: web.Request, settings: Settings) -> web.Response | None:
     """Run for every `/api/*` request, before its handler. Returns an
     early-rejection Response, or None to let the handler run.
+
+    The fetch-metadata + Origin check is skipped for a bearer request
+    and for the Mini App's sign-in (see `_bearer` and
+    MINIAPP_SESSION_PATH): neither relies on anything the browser sends
+    on its own. The Content-Type check still applies to both.
     """
-    if not check_request_origin(request, settings):
+    exempt = _bearer(request) or request.path == MINIAPP_SESSION_PATH
+    if not exempt and not check_request_origin(request, settings):
         return _json_error(403, "forbidden")
     if request.method in _MUTATING_METHODS and not _content_type_ok(request):
         return _json_error(415, "unsupported_media_type")

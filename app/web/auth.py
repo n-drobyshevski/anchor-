@@ -287,24 +287,47 @@ def _hash_token(token: str) -> bytes:
     return hashlib.sha256(token.encode("utf-8", errors="backslashreplace")).digest()
 
 
+VIA_BROWSER = "browser"
+VIA_MINIAPP = "miniapp"
+
+
 async def create_session(
-    db: AsyncSession, clock: Clock, settings: Settings
+    db: AsyncSession,
+    clock: Clock,
+    settings: Settings,
+    *,
+    via: str = VIA_BROWSER,
+    lifetime: datetime.timedelta | None = None,
 ) -> tuple[str, datetime.datetime]:
     """Issue a new session. Returns (raw token, expires_at).
 
     The raw token is returned exactly once, for the caller to set as
-    the session cookie -- it is never stored or logged; only its sha256
-    lives in `web_session.token_hash`.
+    the session cookie (or, for the Mini App, to hand back in the JSON
+    body) -- it is never stored or logged; only its sha256 lives in
+    `web_session.token_hash`.
+
+    `lifetime` shortens the absolute ceiling (default
+    WEB_SESSION_MAX_DAYS). A Mini App session asks for a short one and
+    first prunes the expired Mini App sessions it left behind: the
+    Mini App signs in afresh every time it is opened, so without that
+    the table would grow by one row per open.
     """
     token = secrets.token_urlsafe(32)
     now = clock.now_utc()
-    expires_at = now + datetime.timedelta(days=settings.WEB_SESSION_MAX_DAYS)
+    if lifetime is None:
+        lifetime = datetime.timedelta(days=settings.WEB_SESSION_MAX_DAYS)
+    expires_at = now + lifetime
+    if via == VIA_MINIAPP:
+        await db.execute(
+            delete(WebSession).where(WebSession.via == VIA_MINIAPP, WebSession.expires_at <= now)
+        )
     db.add(
         WebSession(
             token_hash=_hash_token(token),
             created_at=now,
             last_seen_at=now,
             expires_at=expires_at,
+            via=via,
         )
     )
     await db.commit()
@@ -318,7 +341,16 @@ _LAST_SEEN_THROTTLE = datetime.timedelta(seconds=60)
 async def validate_session(
     db: AsyncSession, clock: Clock, settings: Settings, token: str | None
 ) -> bool:
-    """True iff `token` names a live session: not expired, not idle-timed-out.
+    """True iff `token` names a live session (see `session_via`)."""
+    return await session_via(db, clock, settings, token) is not None
+
+
+async def session_via(
+    db: AsyncSession, clock: Clock, settings: Settings, token: str | None
+) -> str | None:
+    """How the live session `token` names was signed in (`VIA_BROWSER` or
+    `VIA_MINIAPP`), or None when there is none: unknown, expired, or
+    idle-timed-out.
 
     Idle timeout and absolute ceiling are both computed here, at read
     time, against the current clock -- not by a stored "still valid"
@@ -328,20 +360,21 @@ async def validate_session(
     every request into a write.
     """
     if not token:
-        return False
+        return None
     row = await db.get(WebSession, _hash_token(token))
     if row is None:
-        return False
+        return None
     now = clock.now_utc()
     if row.expires_at <= now:
-        return False
+        return None
     idle_cutoff = now - datetime.timedelta(hours=settings.WEB_SESSION_IDLE_HOURS)
     if row.last_seen_at <= idle_cutoff:
-        return False
+        return None
+    via = row.via
     if now - row.last_seen_at >= _LAST_SEEN_THROTTLE:
         row.last_seen_at = now
         await db.commit()
-    return True
+    return via
 
 
 async def revoke_session(db: AsyncSession, token: str | None) -> None:

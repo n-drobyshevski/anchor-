@@ -5100,3 +5100,35 @@ match a turn (their `use_count` stays at the fallback's rotation). Then
 the drafter is reading too little or proposing too much, and the eval
 (`python -m eval.skills`) should get the failing weeks as cases first.
 
+## The Mini App signs in with initData and uses a bearer token
+
+The Telegram Mini App (docs/miniapp/README.md) is the web UI's server and
+API with a second way in, not a second app.
+
+- **initData, not the passphrase.** Telegram signs it with the bot
+  token, so it proves the page was opened by the user's own Telegram.
+  On top of the signature: fresh (`MINIAPP_AUTH_MAX_AGE_S`) and
+  `user.id == ALLOWED_CHAT_ID`. The session it buys is short (12 hours)
+  and marked `via = 'miniapp'`; the page signs in afresh each time it
+  opens.
+- **Bearer, not a cookie.** Telegram Web runs the page in a third-party
+  iframe, where cookies are unreliable, and a bearer header is never
+  attached by the browser on its own, so such a request needs no CSRF
+  check. A request with an Authorization header is judged by it alone,
+  so the exemption can never cover a cookie.
+- **Telegram-only, but not browser-only.** The things the browser is
+  refused because a stolen cookie must not reach them (`/find`, the
+  memory card, `/skills`, «Продлить», starting a check-in) are open to a
+  `miniapp` session: whoever holds one is inside the user's Telegram
+  already. What stays chat-only is what the chat alone should do: export,
+  delete, `/weblogout`, linking accounts, opening a closed access window.
+- **Check-in starts in the chat.** A web check-in's replies go to the web
+  sink, so «Начать» sends the first question to Telegram and closes the
+  app rather than running the form inside it.
+
+**Wrong if:** Telegram's clients cannot reach `/app` (a frame or CSP
+refusal on Desktop or Web), or initData from a real client fails the
+signature check. Both show as `miniapp_login_fail` reasons or a blank
+page; then the bridge or `frame-ancestors` is what to fix, not the rule
+that the browser stays out.
+

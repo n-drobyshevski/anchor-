@@ -991,6 +991,15 @@ class Settings(BaseSettings):
     WEB_SESSION_MAX_DAYS: int = 14
     # TTL for the Telegram-delivered login code (design section 4).
     WEB_LOGIN_CODE_TTL_S: int = 300
+    # The Telegram Mini App (docs/miniapp/README.md): GET /app, signed in
+    # by Telegram's initData instead of passphrase + code, plus the chat's
+    # menu button that opens it. Needs WEB_UI_ENABLED (it is the same
+    # server and the same /api). Off by default.
+    MINIAPP_ENABLED: bool = False
+    # How old an initData may be when it is exchanged for a session. It
+    # is minted when the Mini App opens, and the exchange happens at once,
+    # so an hour is generous; Telegram's docs leave the number to us.
+    MINIAPP_AUTH_MAX_AGE_S: int = 3600
     # --- planner P2: read path + OAuth link -----------------------------
     #
     # The master switch. False (the default) keeps every planner code
@@ -1683,6 +1692,14 @@ def check_runtime_settings(settings: Settings) -> None:
                 "deployment environment; the expected shape is "
                 "scrypt$17$8$1$<salt>$<hash>."
             )
+
+    if settings.MINIAPP_ENABLED and not settings.WEB_UI_ENABLED:
+        raise SystemExit(
+            "MINIAPP_ENABLED requires WEB_UI_ENABLED: the Mini App is served by "
+            "the web UI's server and talks to its /api."
+        )
+    if not 60 <= settings.MINIAPP_AUTH_MAX_AGE_S <= 86400:
+        raise SystemExit("MINIAPP_AUTH_MAX_AGE_S must be between 60 and 86400.")
 
     if settings.CLAUDE_ACCESS_ENABLED and (
         settings.MODE != "webhook" or not settings.PUBLIC_URL.strip().startswith("https://")

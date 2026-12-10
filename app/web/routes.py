@@ -52,6 +52,7 @@ from app.web.http import (
     _parse_positive_int,
     _rate_limited,
     _read_body,
+    _request_token,
     _session_token_valid,
     _set_pre_cookie,
     _set_session_cookie,
@@ -225,7 +226,7 @@ async def index(request: web.Request) -> web.StreamResponse:
 
 async def me(request: web.Request) -> web.Response:
     settings, sessionmaker, clock, _bot = _cookie_settings(request)
-    token = request.cookies.get(auth.SESSION_COOKIE)
+    token = _request_token(request)
     async with sessionmaker() as session:
         authenticated = await auth.validate_session(session, clock, settings, token)
     if authenticated:
@@ -380,7 +381,7 @@ async def auth_code(request: web.Request) -> web.Response:
 
 async def logout(request: web.Request) -> web.Response:
     _settings, sessionmaker, _clock, _bot = _cookie_settings(request)
-    token = request.cookies.get(auth.SESSION_COOKIE)
+    token = _request_token(request)
     async with sessionmaker() as session:
         await auth.revoke_session(session, token)
     _log("web_logout", "logout")
@@ -689,5 +690,10 @@ def setup_web(
 
     # W2: state + proposals panels (app/web/panels/).
     panels.register(app)
+
+    if settings.MINIAPP_ENABLED:
+        from app.web import miniapp
+
+        miniapp.setup_miniapp(app)
 
     app.middlewares.append(security.build_middleware(settings))

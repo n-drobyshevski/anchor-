@@ -54,7 +54,16 @@ from zoneinfo import ZoneInfo
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
-from aiogram.types import BotCommand, CallbackQuery, Message, ReplyKeyboardRemove, Update
+from aiogram.types import (
+    BotCommand,
+    CallbackQuery,
+    MenuButtonCommands,
+    MenuButtonWebApp,
+    Message,
+    ReplyKeyboardRemove,
+    Update,
+    WebAppInfo,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
@@ -153,7 +162,7 @@ START_TEXT = (
 PRIVACY_TEXT = (
     "Что хранится и где: сообщения, память, заметки, чек-ины, журнал, "
     "договорённости и настройки — в базе Postgres на Railway. Там же полнотекстовый "
-    "индекс сообщений и итогов разговоров для /find (только в Telegram); сами "
+    "индекс сообщений и итогов разговоров для /find (в Telegram и его мини-аппе); сами "
     "запросы /find не сохраняются. Если включено «Спрашивать перед записью», "
     "факты для памяти ждут твоего ответа в базе: до решения и 30 дней после. "
     "Приёмы, которые я предлагаю (/skills), пишутся по итогам разговоров и "
@@ -380,18 +389,37 @@ class _NoCatalog:
         return NO_PRICES
 
 
-async def register_commands(bot, *, web_ui_enabled: bool = False) -> None:
-    """set_my_commands on startup (plan section 12).
+MINIAPP_BUTTON_TEXT = "Echo"
+
+
+async def register_commands(
+    bot, *, web_ui_enabled: bool = False, miniapp_url: str | None = None
+) -> None:
+    """set_my_commands on startup (plan section 12), and the menu button.
 
     `web_ui_enabled` defaults to False so every call site and test that
     predates the web UI keeps behaving exactly as before; app/main.py
     passes settings.WEB_UI_ENABLED explicitly. Only then is /weblogout
     added to the menu -- see BOT_COMMANDS' comment on WEBLOGOUT_COMMAND.
+
+    `miniapp_url` (MINIAPP_ENABLED, docs/miniapp/README.md): the button
+    beside the input field opens the Mini App. Without it the button is
+    set back to the command list, so turning the flag off undoes it on
+    the next start. A failure here is logged and startup goes on: the
+    bot works without the button.
     """
     commands = list(BOT_COMMANDS)
     if web_ui_enabled:
         commands.append(WEBLOGOUT_COMMAND)
     await bot.set_my_commands(commands)
+    if miniapp_url:
+        button = MenuButtonWebApp(text=MINIAPP_BUTTON_TEXT, web_app=WebAppInfo(url=miniapp_url))
+    else:
+        button = MenuButtonCommands()
+    try:
+        await bot.set_chat_menu_button(menu_button=button)
+    except Exception as exc:  # noqa: BLE001 - the button is optional
+        logger.warning("menu button not set", extra={"event": type(exc).__name__})
 
 
 def _format_outbound(summary, tz: ZoneInfo, now_utc) -> list[str]:

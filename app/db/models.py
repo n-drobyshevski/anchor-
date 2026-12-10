@@ -193,6 +193,14 @@ class WebSession(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # How it was signed in: `browser` (passphrase + code) or `miniapp`
+    # (Telegram's initData, app/web/miniapp.py). Only a `miniapp`
+    # session may call /api/miniapp/*.
+    via: Mapped[str] = mapped_column(sa.Text, nullable=False, server_default="browser")
+
+    __table_args__ = (
+        sa.CheckConstraint("via IN ('browser', 'miniapp')", name="ck_web_session_via"),
+    )
 
 
 class Job(Base):
