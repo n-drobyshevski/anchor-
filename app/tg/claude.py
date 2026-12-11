@@ -69,7 +69,8 @@ USAGE = (
     "/claude undo — откатить последнее изменение Claude\n"
     "/claude undo all — откатить все изменения Claude за последние 24 часа\n"
     "/claude limits — лимиты записи Claude (изменить: /claude limits КЛЮЧ ЧИСЛО)\n"
-    "/claude limits counters — обнулить счётчики записи за час и день"
+    "/claude limits counters — обнулить счётчики записи за час и день\n"
+    "/claude limits off [ЧАСЫ] — снять лимиты записи на время (по умолчанию 3 ч, до 24), on — вернуть"
 )
 NO_CONNECTION = (
     "Нет подключения.\n\n"
@@ -114,7 +115,20 @@ LIMITS_FOOTER = (
     "Вернуть по умолчанию: /claude limits КЛЮЧ reset · все: /claude limits reset\n"
     "Обнулить счётчики за час и день: /claude limits counters"
 )
-LIMITS_USAGE = "/claude limits [КЛЮЧ ЧИСЛО | КЛЮЧ reset | reset | counters]"
+LIMITS_USAGE = "/claude limits [КЛЮЧ ЧИСЛО | КЛЮЧ reset | reset | counters | off [ЧАСЫ] | on]"
+# `/claude limits off [часы]` (app/core/claude_write_limits.py's `lift`):
+# every cap at its maximum for a while, then back by itself.
+LIMITS_LIFTED_LINE = "🔓 Лимиты сняты (всё на максимуме) — ещё {left}. Вернуть сейчас: /claude limits on"
+LIMITS_LIFTED = (
+    "🔓 Лимиты записи Claude сняты на {hours} ч: всё на максимуме, счётчики обнулены. "
+    "Потом вернутся сами. Вернуть раньше: /claude limits on"
+)
+LIMITS_RESTORED = "🔒 Лимиты записи Claude снова твои."
+LIMITS_LIFT_RANGE = "Снять можно на 1–{max} ч: /claude limits off 3"
+LIMITS_LIFT_BUTTON = "🔓 Снять лимиты на {hours} ч"
+LIMITS_RESTORE_BUTTON = "🔒 Вернуть лимиты"
+LIMITS_LIFT_DONE = "Лимиты сняты на {hours} ч."
+LIMITS_RESTORE_DONE = "Лимиты возвращены."
 LIMITS_UNKNOWN_KEY = "Нет такого лимита. Список: /claude limits"
 LIMITS_OUT_OF_RANGE = "{label}: допустимо от {min} до {max}."
 LIMITS_SET = "{label}: теперь {value}."
@@ -370,10 +384,13 @@ async def undo(
     return _undo_reply(restored_total, refused_total)
 
 
-async def limits_text(sessionmaker) -> str:
+async def limits_text(sessionmaker, clock) -> str:
     async with sessionmaker() as session:
-        current = (await write_limits.effective(session)).as_dict()
+        current = (await write_limits.effective(session, clock)).as_dict()
+        left = await write_limits.lift_left(session, clock)
     lines = [LIMITS_HEADER]
+    if left is not None:
+        lines.append(LIMITS_LIFTED_LINE.format(left=write_limits.format_left(left)))
     for key, spec in write_limits.SPECS.items():
         value = current[key]
         mark = (
@@ -436,7 +453,13 @@ def _short_value(key: str, value: int) -> str:
     return str(value // 1024) if key == "bytes_per_day" else str(value)
 
 
-def limits_keyboard(current: write_limits.Limits) -> InlineKeyboardMarkup:
+def limits_keyboard(current: write_limits.Limits, *, lifted: bool = False) -> InlineKeyboardMarkup:
+    if lifted:
+        # While lifted the caps are not the user's: no steppers, just the
+        # way back.
+        return InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text=LIMITS_RESTORE_BUTTON, callback_data="cw:l")]]
+        )
     values = current.as_dict()
     rows = []
     for key, spec in write_limits.SPECS.items():
@@ -455,6 +478,14 @@ def limits_keyboard(current: write_limits.Limits) -> InlineKeyboardMarkup:
             row.append(InlineKeyboardButton(text=f"➕ {_short_value(key, high)}", callback_data=f"cw:s:{key}:{high}"))
         rows.append(row)
     rows.append([InlineKeyboardButton(text=LIMITS_COUNTERS_BUTTON, callback_data="cw:c")])
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=LIMITS_LIFT_BUTTON.format(hours=write_limits.LIFT_DEFAULT_HOURS),
+                callback_data=f"cw:u:{write_limits.LIFT_DEFAULT_HOURS}",
+            )
+        ]
+    )
     if current != write_limits.DEFAULTS:
         rows.append([InlineKeyboardButton(text=LIMITS_RESET_BUTTON, callback_data="cw:r")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -497,6 +528,25 @@ async def handle_limits_callback(
             bot, callback_id, LIMITS_COUNTERS_DONE_PENDING if pushed is False else LIMITS_COUNTERS_DONE
         )
         return
+    if parts[:2] == ["cw", "u"] or parts == ["cw", "l"]:
+        hours = None
+        if parts[:2] == ["cw", "u"]:
+            if len(parts) != 3 or not (parts[2].isascii() and parts[2].isdigit()) or not (
+                1 <= int(parts[2]) <= write_limits.LIFT_MAX_HOURS
+            ):
+                await answer_callback(bot, callback_id, LIMITS_STALE)
+                return
+            hours = int(parts[2])
+        async with sessionmaker() as session:
+            _, pushed = await write_limits.lift_and_push(session, settings, clock, hours, client_factory)
+            new = await write_limits.effective(session, clock)
+        done = LIMITS_RESTORE_DONE if hours is None else LIMITS_LIFT_DONE.format(hours=hours)
+        await answer_callback(bot, callback_id, done + (LIMITS_PUSH_FAILED if pushed is False else ""))
+        await edit_keyboard(
+            bot, chat_id, message_id, await limits_text(sessionmaker, clock),
+            limits_keyboard(new, lifted=hours is not None),
+        )
+        return
     if parts == ["cw", "r"]:
         key, value = "*", None
     elif parts[:2] == ["cw", "s"] and len(parts) == 4 and parts[3].isascii() and parts[3].isdigit():
@@ -512,7 +562,11 @@ async def handle_limits_callback(
     async with sessionmaker() as session:
         new, pushed = await write_limits.set_and_push(session, settings, clock, key, value, client_factory)
     await answer_callback(bot, callback_id, LIMITS_SAVED_PENDING if pushed is False else LIMITS_SAVED)
-    await edit_keyboard(bot, chat_id, message_id, await limits_text(sessionmaker), limits_keyboard(new))
+    async with sessionmaker() as session:
+        lifted = await write_limits.lifted_until(session, clock) is not None
+    await edit_keyboard(
+        bot, chat_id, message_id, await limits_text(sessionmaker, clock), limits_keyboard(new, lifted=lifted)
+    )
 
 
 async def limits(
@@ -523,11 +577,23 @@ async def limits(
     counters. Needs no
     connection -- the caps are a standing setting, not a window."""
     if not words:
-        return await limits_text(sessionmaker)
+        return await limits_text(sessionmaker, clock)
     if [word.lower() for word in words] == ["counters"]:
         async with sessionmaker() as session:
             pushed = await write_limits.reset_counters_and_push(session, settings, clock, client_factory)
         return LIMITS_COUNTERS_RESET + (LIMITS_PUSH_FAILED if pushed is False else "")
+    lowered = [word.lower() for word in words]
+    if lowered == ["on"]:
+        async with sessionmaker() as session:
+            _, pushed = await write_limits.lift_and_push(session, settings, clock, None, client_factory)
+        return LIMITS_RESTORED + (LIMITS_PUSH_FAILED if pushed is False else "")
+    if lowered[:1] == ["off"] and len(lowered) <= 2:
+        raw = lowered[1] if len(lowered) == 2 else str(write_limits.LIFT_DEFAULT_HOURS)
+        if not (raw.isascii() and raw.isdigit()) or not 1 <= int(raw) <= write_limits.LIFT_MAX_HOURS:
+            return LIMITS_LIFT_RANGE.format(max=write_limits.LIFT_MAX_HOURS)
+        async with sessionmaker() as session:
+            _, pushed = await write_limits.lift_and_push(session, settings, clock, int(raw), client_factory)
+        return LIMITS_LIFTED.format(hours=int(raw)) + (LIMITS_PUSH_FAILED if pushed is False else "")
     if [word.lower() for word in words] == ["reset"]:
         async with sessionmaker() as session:
             _, pushed = await write_limits.set_and_push(
@@ -583,8 +649,9 @@ async def command(
         if len(words) > 1:
             return text, None
         async with sessionmaker() as session:
-            current = await write_limits.effective(session)
-        return text, limits_keyboard(current)
+            current = await write_limits.effective(session, clock)
+            lifted = await write_limits.lifted_until(session, clock) is not None
+        return text, limits_keyboard(current, lifted=lifted)
     return USAGE, None
 
 

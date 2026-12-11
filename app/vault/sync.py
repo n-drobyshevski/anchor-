@@ -232,7 +232,7 @@ async def run_vault_sync(
     await record_status(session, last_ok_at=now, ob_running_since=service.running_since)
     # Claude's write caps: vaultd's copy brought back in line with the
     # bot's whenever they differ (app/core/claude_write_limits.py).
-    await claude_write_limits.reconcile(session, client)
+    await claude_write_limits.reconcile(session, client, clock)
 
     result.ran = True
     sync_mode = settings.VAULT_MODE == "sync"

@@ -89,7 +89,7 @@ async def probe(
     # A cap change vaultd has not taken yet: retried here too, since the
     # sync pass that normally reconciles does not run in `status` mode.
     if await claude_write_limits.push_pending(session):
-        await claude_write_limits.reconcile(session, client_factory(settings))
+        await claude_write_limits.reconcile(session, client_factory(settings), clock)
     return Health(
         OK if service.sync_running else STOPPED,
         running_since=service.running_since,

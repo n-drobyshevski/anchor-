@@ -158,10 +158,91 @@ async def overrides(session: AsyncSession) -> dict[str, int]:
     return {row.name: row.value for row in rows if row.name in SPECS}
 
 
-async def effective(session: AsyncSession) -> Limits:
-    """The caps in force right now: the defaults with the overrides on
+# Every cap at its spec's maximum: what `effective` answers while the
+# caps are lifted (`lift`).
+MAXIMUMS = Limits(**{key: spec.max for key, spec in SPECS.items()})
+
+# `/claude limits off [часы]`: how long by default, and at most.
+LIFT_DEFAULT_HOURS = 3
+LIFT_MAX_HOURS = 24
+
+
+async def lifted_until(session: AsyncSession, clock: Clock) -> datetime.datetime | None:
+    """While the caps are lifted, until when; else None."""
+    until = (
+        await session.execute(select(VaultStatus.claude_unlimited_until).where(VaultStatus.id == 1))
+    ).scalar_one_or_none()
+    if until is None or until <= clock.now_utc():
+        return None
+    return until
+
+
+async def lift_left(session: AsyncSession, clock: Clock) -> datetime.timedelta | None:
+    """While the caps are lifted, how long is left; else None."""
+    until = await lifted_until(session, clock)
+    return None if until is None else until - clock.now_utc()
+
+
+def format_left(left: datetime.timedelta) -> str:
+    """«2 ч 15 мин», «40 мин»: what is left of a lift, rounded up to a minute."""
+    minutes = max(1, -(-int(left.total_seconds()) // 60))
+    hours, minutes = divmod(minutes, 60)
+    if hours and minutes:
+        return f"{hours} ч {minutes} мин"
+    return f"{hours} ч" if hours else f"{minutes} мин"
+
+
+async def lift(session: AsyncSession, clock: Clock, hours: int) -> datetime.datetime:
+    """Lift every cap to its maximum for `hours` (1..LIFT_MAX_HOURS), and
+    start the counters over, so the open changeset closes and the next
+    write starts a fresh one. Commits and marks vaultd's copy as needing
+    a push. Returns the end. The caps come back by themselves: once the
+    moment passes `effective` answers the user's own caps again, and the
+    vault sync pass's `reconcile` pushes them to vaultd."""
+    if isinstance(hours, bool) or not isinstance(hours, int) or not 1 <= hours <= LIFT_MAX_HOURS:
+        raise LimitError("out_of_range")
+    now = clock.now_utc().replace(microsecond=0)
+    until = now + datetime.timedelta(hours=hours)
+    stmt = (
+        pg_insert(VaultStatus)
+        .values(id=1, claude_unlimited_until=until, claude_counters_reset_at=now, limits_push_pending=True)
+        .on_conflict_do_update(
+            index_elements=[VaultStatus.id],
+            set_={
+                "claude_unlimited_until": until,
+                "claude_counters_reset_at": now,
+                "limits_push_pending": True,
+            },
+        )
+    )
+    await session.execute(stmt)
+    await session.commit()
+    logger.info("claude write limits lifted", extra={"event": "claude_limits_lifted", "count": hours})
+    return until
+
+
+async def restore(session: AsyncSession) -> None:
+    """End a lift now: the user's own caps are in force again."""
+    stmt = (
+        pg_insert(VaultStatus)
+        .values(id=1, claude_unlimited_until=None, limits_push_pending=True)
+        .on_conflict_do_update(
+            index_elements=[VaultStatus.id],
+            set_={"claude_unlimited_until": None, "limits_push_pending": True},
+        )
+    )
+    await session.execute(stmt)
+    await session.commit()
+    logger.info("claude write limits restored", extra={"event": "claude_limits_restored"})
+
+
+async def effective(session: AsyncSession, clock: Clock) -> Limits:
+    """The caps in force right now: every cap at its maximum while they
+    are lifted (`lift`); otherwise the defaults with the overrides on
     top. An override outside its current bounds (bounds narrowed in a
     later release) is clamped, never trusted as-is."""
+    if await lifted_until(session, clock) is not None:
+        return MAXIMUMS
     values = DEFAULTS.as_dict()
     for name, value in (await overrides(session)).items():
         spec = SPECS[name]
@@ -210,7 +291,7 @@ async def set_limit(session: AsyncSession, clock: Clock, key: str, value: int | 
         await _mark_push_pending(session, True)
     await session.commit()
     logger.info("claude write limit set", extra={"event": "claude_limit_set", "fields": key})
-    return await effective(session)
+    return await effective(session, clock)
 
 
 async def reset_all(session: AsyncSession) -> Limits:
@@ -269,8 +350,8 @@ def _vault_subset(limits: Limits, reset_at: datetime.datetime | None) -> dict[st
     return subset
 
 
-async def _wanted(session: AsyncSession) -> dict[str, int]:
-    return _vault_subset(await effective(session), await counters_reset_at(session))
+async def _wanted(session: AsyncSession, clock: Clock) -> dict[str, int]:
+    return _vault_subset(await effective(session, clock), await counters_reset_at(session))
 
 
 def _held(values: dict[str, int]) -> dict[str, int]:
@@ -279,32 +360,32 @@ def _held(values: dict[str, int]) -> dict[str, int]:
     return {k: v for k, v in values.items() if not (k == RESET_KEY and v == 0)}
 
 
-async def _settle(session: AsyncSession, landed: dict) -> None:
+async def _settle(session: AsyncSession, landed: dict, clock: Clock) -> None:
     """Clear the pending mark only if what vaultd now holds is what the
     bot wants *now*, read after the request: a cap changed while the
     PUT was in flight (another tab, Telegram) leaves it pending, and the
     next reconcile sends the newer values."""
     await session.commit()  # a fresh transaction, so `effective` sees the latest
-    if _held(landed) == await _wanted(session):
+    if _held(landed) == await _wanted(session, clock):
         await _mark_push_pending(session, False)
         await session.commit()
 
 
-async def push(session: AsyncSession, client) -> bool:
+async def push(session: AsyncSession, client, clock: Clock) -> bool:
     """Send vaultd the full effective set of its seven caps. True if the
     PUT landed; False leaves the change pending, and the next
     `reconcile` retries it."""
-    want = await _wanted(session)
+    want = await _wanted(session, clock)
     try:
         landed = await client.put_limits(want)
     except VaultError as exc:
         logger.warning("claude write limits push deferred", extra={"error_code": exc.code})
         return False
-    await _settle(session, landed)
+    await _settle(session, landed, clock)
     return True
 
 
-async def reconcile(session: AsyncSession, client) -> bool:
+async def reconcile(session: AsyncSession, client, clock: Clock) -> bool:
     """Make vaultd's copy match the bot's: read `GET /v1/limits` and
     push only when it differs. Self-healing, so it covers every way the
     two can drift -- a failed push, two pushes landing out of order, a
@@ -317,11 +398,11 @@ async def reconcile(session: AsyncSession, client) -> bool:
     except VaultError as exc:
         logger.warning("claude write limits check deferred", extra={"error_code": exc.code})
         return False
-    if _held(held) == await _wanted(session):
+    if _held(held) == await _wanted(session, clock):
         if await push_pending(session):
-            await _settle(session, held)
+            await _settle(session, held, clock)
         return True
-    return await push(session, client)
+    return await push(session, client, clock)
 
 
 async def set_and_push(
@@ -343,7 +424,7 @@ async def set_and_push(
         new = await set_limit(session, clock, key, value)
     if (key != "*" and key not in VAULT_KEYS) or settings.VAULT_MODE == "off":
         return new, None
-    return new, await push(session, client_factory(settings))
+    return new, await push(session, client_factory(settings), clock)
 
 
 async def reset_counters_and_push(
@@ -355,7 +436,28 @@ async def reset_counters_and_push(
     await reset_counters(session, clock)
     if settings.VAULT_MODE == "off":
         return None
-    return await push(session, client_factory(settings))
+    return await push(session, client_factory(settings), clock)
+
+
+async def lift_and_push(
+    session: AsyncSession,
+    settings: Settings,
+    clock: Clock,
+    hours: int | None,
+    client_factory=VaultClient.from_settings,
+) -> tuple[datetime.datetime | None, bool | None]:
+    """`lift` for `hours`, or `restore` for None, then push vaultd's copy
+    straight away, like `set_and_push`. Returns the lift's end (None
+    after a restore) and whether the push landed: True, False (saved;
+    the sync pass retries) or None (the vault is off)."""
+    until = None
+    if hours is None:
+        await restore(session)
+    else:
+        until = await lift(session, clock, hours)
+    if settings.VAULT_MODE == "off":
+        return until, None
+    return until, await push(session, client_factory(settings), clock)
 
 
 def format_value(key: str, value: int) -> str:

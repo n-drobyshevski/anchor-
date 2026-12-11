@@ -30,6 +30,7 @@ from tests.test_web_panel_state import _settings as _web_settings
 pytestmark = pytest.mark.asyncio
 
 START = datetime.datetime(2026, 9, 29, 10, 0, tzinfo=datetime.timezone.utc)
+_CLOCK = FrozenClock(START)
 
 
 class _LimitsVault:
@@ -72,7 +73,7 @@ async def _pending(sessionmaker) -> bool:
 
 async def test_effective_is_the_defaults_with_no_rows(sessionmaker):
     async with sessionmaker() as session:
-        assert await limits.effective(session) == limits.DEFAULTS
+        assert await limits.effective(session, _CLOCK) == limits.DEFAULTS
     assert limits.DEFAULTS.creates_per_day == limits.CREATES_PER_DAY
 
 
@@ -81,7 +82,7 @@ async def test_set_and_reset_one(sessionmaker):
     async with sessionmaker() as session:
         new = await limits.set_limit(session, clock, "creates_per_day", 100)
         assert new.creates_per_day == 100
-        assert (await limits.effective(session)).creates_per_day == 100
+        assert (await limits.effective(session, _CLOCK)).creates_per_day == 100
         new = await limits.set_limit(session, clock, "creates_per_day", None)
         assert new.creates_per_day == limits.CREATES_PER_DAY
         assert (await session.execute(select(ClaudeWriteLimit))).first() is None
@@ -110,7 +111,7 @@ async def test_an_out_of_bounds_row_is_clamped(sessionmaker):
         session.add(ClaudeWriteLimit(name="files_per_changeset", value=10_000, updated_at=START))
         session.add(ClaudeWriteLimit(name="retired_cap", value=3, updated_at=START))
         await session.commit()
-        got = await limits.effective(session)
+        got = await limits.effective(session, _CLOCK)
     assert got.files_per_changeset == limits.SPECS["files_per_changeset"].max
 
 
@@ -120,7 +121,7 @@ async def test_reset_all(sessionmaker):
         await limits.set_limit(session, clock, "creates_per_day", 1)
         await limits.set_limit(session, clock, "moves_per_day", 1)
         assert await limits.reset_all(session) == limits.DEFAULTS
-        assert await limits.effective(session) == limits.DEFAULTS
+        assert await limits.effective(session, _CLOCK) == limits.DEFAULTS
 
 
 def test_parse_value():
@@ -178,7 +179,7 @@ async def test_a_failed_push_stays_pending_until_the_sync_pass(sessionmaker):
     assert await _pending(sessionmaker)
     vault.down = False
     async with sessionmaker() as session:
-        assert await limits.push(session, vault) is True
+        assert await limits.push(session, vault, _CLOCK) is True
     assert vault.sent[-1]["undos_per_hour"] == 1
     assert not await _pending(sessionmaker)
 
@@ -238,7 +239,7 @@ async def test_the_sync_pass_heals_a_vault_that_lost_its_copy(sessionmaker):
 async def test_reconcile_sends_nothing_when_the_copies_match(sessionmaker):
     vault = _LimitsVault()
     async with sessionmaker() as session:
-        assert await limits.reconcile(session, vault) is True
+        assert await limits.reconcile(session, vault, _CLOCK) is True
     assert vault.sent == [] and vault.gets == 1
 
 
@@ -257,11 +258,11 @@ async def test_a_change_during_a_push_stays_pending(sessionmaker):
 
     vault.during_put = change_meanwhile
     async with sessionmaker() as session:
-        assert await limits.push(session, vault) is True
+        assert await limits.push(session, vault, _CLOCK) is True
     assert vault.held["moves_per_day"] == 5
     assert await _pending(sessionmaker)
     async with sessionmaker() as session:
-        assert await limits.reconcile(session, vault) is True
+        assert await limits.reconcile(session, vault, _CLOCK) is True
     assert vault.held["moves_per_day"] == 6
     assert not await _pending(sessionmaker)
 
@@ -392,7 +393,7 @@ async def test_a_counter_reset_is_pushed_to_vaultd(sessionmaker):
     assert not await _pending(sessionmaker)
     # vaultd now holds it, so the next sync pass sends nothing.
     async with sessionmaker() as session:
-        assert await limits.reconcile(session, vault) is True
+        assert await limits.reconcile(session, vault, _CLOCK) is True
     assert len(vault.sent) == 1
 
 
@@ -402,7 +403,7 @@ async def test_no_reset_sends_no_reset_key(sessionmaker):
     vault = _LimitsVault()
     vault.held["counters_reset_at"] = 0
     async with sessionmaker() as session:
-        assert await limits.reconcile(session, vault) is True
+        assert await limits.reconcile(session, vault, _CLOCK) is True
     assert vault.sent == []
 
 
@@ -416,7 +417,7 @@ async def test_a_failed_counter_reset_push_stays_pending(sessionmaker):
     assert await _pending(sessionmaker)
     vault.down = False
     async with sessionmaker() as session:
-        assert await limits.reconcile(session, vault) is True
+        assert await limits.reconcile(session, vault, _CLOCK) is True
     assert vault.held["counters_reset_at"] == int(START.timestamp())
     assert not await _pending(sessionmaker)
 
@@ -427,7 +428,7 @@ async def test_claude_limits_counters_command(sessionmaker):
     assert "Счётчики обнулены" in await world.command("/claude limits counters")
     async with sessionmaker() as session:
         assert await limits.counters_reset_at(session) is not None
-        assert await limits.effective(session) == limits.DEFAULTS
+        assert await limits.effective(session, _CLOCK) == limits.DEFAULTS
 
 
 async def test_the_counters_button_resets_and_keeps_the_caps(sessionmaker):
@@ -439,7 +440,7 @@ async def test_the_counters_button_resets_and_keeps_the_caps(sessionmaker):
     assert world.tg_fake.answered[-1].text == "Счётчики обнулены."
     async with sessionmaker() as session:
         assert await limits.counters_reset_at(session) is not None
-        assert await limits.effective(session) == limits.DEFAULTS
+        assert await limits.effective(session, _CLOCK) == limits.DEFAULTS
 
 
 # --- Telegram: /claude limits ----------------------------------------------------
@@ -467,7 +468,7 @@ async def test_claude_limits_set_reset_and_refuse(sessionmaker):
     assert "по умолчанию" in await world.command("/claude limits Reset")
     assert "допустимо" in await world.command("/claude limits creates_per_day ²")
     async with sessionmaker() as session:
-        assert await limits.effective(session) == limits.DEFAULTS
+        assert await limits.effective(session, _CLOCK) == limits.DEFAULTS
 
 
 # --- Telegram: the +/- keyboard -------------------------------------------------
@@ -496,7 +497,7 @@ async def test_a_press_sets_the_cap_and_redraws(sessionmaker):
     await world.seed()
     await world.press("cw:s:creates_per_day:50")
     async with sessionmaker() as session:
-        assert (await limits.effective(session)).creates_per_day == 50
+        assert (await limits.effective(session, _CLOCK)).creates_per_day == 50
     edit = world.tg_fake.edits[-1]
     assert "по умолчанию 40" in edit.text
     buttons = _buttons(edit.reply_markup)
@@ -504,7 +505,7 @@ async def test_a_press_sets_the_cap_and_redraws(sessionmaker):
     assert "cw:r" in buttons
     await world.press("cw:r")
     async with sessionmaker() as session:
-        assert await limits.effective(session) == limits.DEFAULTS
+        assert await limits.effective(session, _CLOCK) == limits.DEFAULTS
 
 
 @pytest.mark.parametrize(

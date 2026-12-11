@@ -151,7 +151,7 @@ async def _claude_limits_dto(session, settings, clock) -> list[dict] | None:
     0 with no connection."""
     if not settings.CLAUDE_ACCESS_ENABLED:
         return None
-    current = (await write_limits.effective(session)).as_dict()
+    current = (await write_limits.effective(session, clock)).as_dict()
     used = await claude_usage(session, clock)
     return [
         {

@@ -2846,6 +2846,12 @@ class VaultStatus(Base):
     claude_counters_reset_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    # `/claude limits off [часы]`: until this moment every Claude write
+    # cap is at its spec's maximum (app/core/claude_write_limits.py's
+    # `lift`). NULL or past = the user's own caps.
+    claude_unlimited_until: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
 
     __table_args__ = (
         CheckConstraint("id = 1", name="ck_vault_status_singleton"),
