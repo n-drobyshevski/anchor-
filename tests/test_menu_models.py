@@ -556,9 +556,9 @@ async def test_state_shows_one_line_per_role_marked_when_overridden(sessionmaker
     assert f"{GOOD} · изменена" in text
     for label in menu.MODEL_ROLE_LABELS.values():
         assert f"Модель «{label}»" in text
-    # Garden, suggest and research follow the safety switch, so they
-    # differ from env too.
-    assert text.count("· изменена") == 4
+    # Garden, suggest, research and deep follow the safety switch, so
+    # they differ from env too.
+    assert text.count("· изменена") == 5
 
 
 async def test_plain_state_lines_match_the_rich_ones(sessionmaker):
@@ -618,9 +618,9 @@ async def test_state_marks_follow_the_difference_from_env_not_the_row(sessionmak
     await resolver.set("safety", GOOD)
     await _say_line(dp, bot, 2, "/state")
     text = flatten_rich_message(fake.rich[-1].rich_message)
-    # safety, suggest and research follow it; garden is pinned and
-    # stays on env.
-    assert text.count("· изменена") == 3
+    # safety, suggest, research and deep follow it; garden is pinned
+    # and stays on env.
+    assert text.count("· изменена") == 4
 
     await resolver.reset("safety")
     await _say_line(dp, bot, 3, "/state")

@@ -152,11 +152,15 @@ KIND_DAILY_MAX: dict[str, int] = {
 # The model role each kind that may run on the Claude subscription calls
 # (app/llm/claude_sub.py's ALLOWED_ROLES). A kind whose role resolves to
 # a `claude-sub/` model is held by SUB_BUSY while the subscription is.
+# The other kinds run on roles the subscription never serves (safety,
+# cheap, persona, judge), so a busy subscription never holds them.
 KIND_ROLES: dict[str, str] = {
+    REFLECT: "deep",
     RESEARCH: "research",
-    LENS_RESEARCH: "research",
     LENS_GARDEN: "garden",
+    LENS_RESEARCH: "research",
     INTEREST_SUGGEST: "suggest",
+    SKILL_DRAFT: "deep",
 }
 
 # The welfare cooldown is a fixed 24h in the plan's table (row 3),
@@ -594,7 +598,8 @@ def idle_gate(
     *,
     self_run_id: int | None = None,
 ) -> GateResult:
-    """Rows 1-10 of plan section 4, in order, first failure wins."""
+    """Rows 1-10 of plan section 4, in order, first failure wins; then
+    SUB_BUSY, for a run that would go ahead on a busy subscription."""
     if not config.enabled:
         return GateResult(False, DISABLED)
 
@@ -628,13 +633,23 @@ def idle_gate(
     if facts.spend_today + config.job_usd_cap > facts.daily_usd_cap - config.reserve_usd:
         return GateResult(False, RESERVE)
 
-    if kind in config.sub_kinds and facts.sub_busy:
-        return GateResult(False, SUB_BUSY)
-
     if facts.kind_runs_today.get(kind, 0) >= KIND_DAILY_MAX[kind]:
         return GateResult(False, DAILY_LIMIT)
 
-    return KIND_RULES[kind](facts, config)
+    return _held_by_subscription(kind, facts, config, KIND_RULES[kind](facts, config))
+
+
+def _held_by_subscription(
+    kind: str, facts: IdleFacts, config: IdleConfig, verdict: GateResult
+) -> GateResult:
+    """SUB_BUSY in place of an `ok`, for a kind whose role runs on the
+    Claude subscription while its guard says "not now". Last, after the
+    kind's own rule, so it is said only of a run that would otherwise go
+    ahead: a "sub_busy" skip (app/core/idle/planner.py) then means work
+    was really held, and the next tick tries it again."""
+    if verdict.allowed and kind in config.sub_kinds and facts.sub_busy:
+        return GateResult(False, SUB_BUSY)
+    return verdict
 
 
 def _manual_rows(
@@ -686,8 +701,6 @@ def manual_garden_gate(
     shared = _manual_rows(facts, now, config, self_run_id)
     if shared is not None:
         return shared
-    if LENS_GARDEN in config.sub_kinds and facts.sub_busy:
-        return GateResult(False, SUB_BUSY)
     if not config.garden_enabled:
         return GateResult(False, GARDEN_OFF)
     if not GARDEN_MIN_NOTES <= facts.garden_notes <= config.lens_max_notes:
@@ -696,7 +709,7 @@ def manual_garden_gate(
         facts.local_now.date()
     ):
         return GateResult(False, NOT_DUE)
-    return GateResult(True, OK)
+    return _held_by_subscription(LENS_GARDEN, facts, config, GateResult(True, OK))
 
 
 def manual_lens_research_gate(
@@ -714,9 +727,9 @@ def manual_lens_research_gate(
     shared = _manual_rows(facts, now, config, self_run_id)
     if shared is not None:
         return shared
-    if LENS_RESEARCH in config.sub_kinds and facts.sub_busy:
-        return GateResult(False, SUB_BUSY)
-    return _lens_research_rule(facts, config)
+    return _held_by_subscription(
+        LENS_RESEARCH, facts, config, _lens_research_rule(facts, config)
+    )
 
 
 __all__ = [

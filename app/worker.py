@@ -770,9 +770,10 @@ async def process_one_job(
             )
         if kind == IDLE_RUN and bot is not None:
             await _send_interest_suggestions(sessionmaker, bot, settings, clock)
-    if kind in LEASED_KINDS and bot is not None:
+    if (kind in LEASED_KINDS or kind == SEND_OUTBOUND) and bot is not None:
         # The subscription refused for a reason waiting will not mend:
-        # one message per outage, whichever job ran into it.
+        # one message per outage, whichever job ran into it (a weekly
+        # review's analysis included, app/core/outbound_send.py).
         await _send_subscription_notice(sessionmaker, bot, settings, clock)
 
     return True

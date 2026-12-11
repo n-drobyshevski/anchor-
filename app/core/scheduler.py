@@ -230,6 +230,13 @@ def _ceiling(
     return ceiling
 
 
+def review_ceiling(settings: Settings, clock: Clock, timezone: str) -> datetime.datetime:
+    """The latest instant today's weekly review may still go out:
+    `_ceiling` for WEEKLY_REVIEW. app/core/outbound_send.py waits for a
+    busy Claude subscription only until then."""
+    return _ceiling(WEEKLY_REVIEW, settings, clock, timezone)
+
+
 def pick_send_time(
     kind: Kind, settings: Settings, clock: Clock, timezone: str
 ) -> datetime.datetime:

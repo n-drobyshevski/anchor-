@@ -338,7 +338,7 @@ async def run_idle(
             from app.core.idle.reflect import run_reflect
 
             result = await run_reflect(
-                session_factory, settings, safety_provider, clock,
+                session_factory, settings, _deep(settings, safety_provider), clock,
                 run_id=run_id, started_at=started_at, timezone=timezone,
             )
             preempted_and_empty = result.preempted
@@ -462,7 +462,7 @@ async def run_idle(
             from app.core.idle.skill_draft import run_skill_draft
 
             result = await run_skill_draft(
-                session_factory, settings, safety_provider, clock,
+                session_factory, settings, _deep(settings, safety_provider), clock,
                 run_id=run_id, started_at=started_at, timezone=timezone,
             )
             # Preemption is checked after the call and before any draft
@@ -556,6 +556,14 @@ def _research(settings: Settings, safety_provider: LLMProvider) -> LLMProvider:
     from app.research.jobs import build_research_provider
 
     return build_research_provider(settings, safety_provider)
+
+
+def _deep(settings: Settings, safety_provider: LLMProvider) -> LLMProvider:
+    """The deep role's provider (reflect and its lens round, skill
+    drafting), on the safety provider's settings."""
+    from app.llm.models import build_deep_provider
+
+    return build_deep_provider(settings, safety_provider)
 
 
 __all__ = ["JobCapHit", "RunContext", "is_preempted", "run_idle", "spend_since"]

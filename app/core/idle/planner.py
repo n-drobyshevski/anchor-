@@ -14,6 +14,14 @@ cover both). **Skip records are throttled**: a `skipped` idle_run row is
 written only when the global skip reason changes from the last one
 recorded, so "user_active x6" in /digest means six silent-then-active
 episodes, not 360 one-minute rows.
+
+**A kind held by the Claude subscription** (`sub_busy`, app/core/idle/
+gate.py: its role runs on the subscription, which is at its limit, and
+the run would otherwise have gone ahead) is recorded on its own, under
+its own kind, and the tick goes on to the kinds below it: a held reflect
+must not hold a backfill that runs on another model. Throttled the same
+way, per kind: one row per busy spell, until that kind runs again. No
+job is queued for it, so the next tick simply asks again.
 """
 
 from __future__ import annotations
@@ -44,6 +52,7 @@ from app.core.idle import (
 from app.core.idle.facts import load_idle_facts
 from app.core.idle.gate import (
     BUSY,
+    SUB_BUSY,
     GateResult,
     config_from_settings,
     idle_gate,
@@ -143,6 +152,33 @@ async def _record_skip_if_changed(
     logger.info("idle planning skipped", extra={"event": reason})
 
 
+async def _record_sub_busy(session: AsyncSession, clock: Clock, local_date, kind: str) -> None:
+    """A `skipped:sub_busy` row for `kind`, unless its latest row already
+    is one (the module docstring's per-kind throttle)."""
+    result = await session.execute(
+        select(IdleRun.status, IdleRun.skip_reason)
+        .where(IdleRun.kind == kind)
+        .order_by(IdleRun.id.desc())
+        .limit(1)
+    )
+    last = result.first()
+    if last is not None and tuple(last) == ("skipped", SUB_BUSY):
+        return
+    now = clock.now_utc()
+    session.add(
+        IdleRun(
+            kind=kind,
+            local_date=local_date,
+            status="skipped",
+            skip_reason=SUB_BUSY,
+            started_at=now,
+            finished_at=now,
+        )
+    )
+    await session.commit()
+    logger.info("idle planning skipped", extra={"event": kind, "reason": SUB_BUSY})
+
+
 async def _insert_run(
     session: AsyncSession, clock: Clock, local_date, kind: str, *, manual: bool = False
 ) -> int | None:
@@ -215,6 +251,8 @@ async def plan_idle(session: AsyncSession, settings: Settings, clock: Clock) -> 
             first_verdict = verdict
         if verdict.allowed:
             return await _insert_run(session, clock, local_date, kind)
+        if verdict.reason == SUB_BUSY:
+            await _record_sub_busy(session, clock, local_date, kind)
 
     # Nothing allowed. The "global" skip reason is the highest-priority
     # kind's own verdict: every shared check (rows 1-9) gives the same

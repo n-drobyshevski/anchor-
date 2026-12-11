@@ -433,6 +433,7 @@ MODEL_ROLE_LABELS: dict[str, str] = {
     "garden": "Сад",
     "suggest": "Темы",
     "research": "Исследования",
+    "deep": "Глубокие",
     "welfare_shadow": "Welfare-тень",
 }
 _MODEL_ROLE_ICONS = {
@@ -443,6 +444,7 @@ _MODEL_ROLE_ICONS = {
     "garden": "🌱",
     "suggest": "💡",
     "research": "🔎",
+    "deep": "🌀",
     "welfare_shadow": "🫀",
 }
 assert tuple(MODEL_ROLE_LABELS) == llm_models.ROLES == tuple(_MODEL_ROLE_ICONS)
@@ -1300,6 +1302,7 @@ MODEL_TITLES = {
     "garden": "🌱 Модель сада",
     "suggest": "💡 Модель тем",
     "research": "🔎 Модель исследований",
+    "deep": "🌀 Модель глубоких задач",
     "welfare_shadow": "🫀 Модель Welfare-тени",
 }
 # The models card's legend for its "✎" mark, shown only while a role has one.

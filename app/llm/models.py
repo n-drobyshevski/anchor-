@@ -13,7 +13,7 @@ restart.
 
 **Roles.** `ROLES` is the closed list, in menu order, and it must equal
 the `ck_llm_model_override_role` CHECK in
-migrations/versions/e4b8c1f6a3d9_llm_model_override_research_role.py (and
+migrations/versions/f2c6a8e1d4b7_llm_model_override_deep_role.py (and
 app/db/models.py's `LlmModelOverride`), which a test ties together:
 
 - `persona` (`LLM_MODEL`): the chat itself, outbound, check-ins, the
@@ -29,20 +29,25 @@ app/db/models.py's `LlmModelOverride`), which a test ties together:
 - `research` (`RESEARCH_MODEL`, "" = the safety model): research --
   /study, /read, /interests run, idle and lens research, the lens query
   and the web-search call;
+- `deep` (`DEEP_MODEL`, "" = the safety model): the heavy work that
+  reads a week at a time -- the idle reflect and its lens round, the
+  weekly review (scheduled and /review) and its lens round, skill
+  drafting;
 - `welfare_shadow` (`WELFARE_SHADOW_MODEL`, "" = off): the shadow
   decider. Its override may be "" too, which means switched off from
   the menu whatever env says.
 
 **Fallback chains** (`effective`). A role's own override row wins; with
-none, the role falls back to env -- except `garden`, `suggest` and
-`research`, which follow the *safety override* before their own env
-setting, so that switching «Проверки» moves the calls that run on the
+none, the role falls back to env -- except `garden`, `suggest`,
+`research` and `deep`, which follow the *safety override* before their
+own env setting, so that switching «Проверки» moves the calls that run on the
 safety model by default along with it (the menu shows them as
 «= проверки»):
 
     garden:   override(garden)   → override(safety) → GARDEN_MODEL           → LLM_MODEL_SAFETY
     suggest:  override(suggest)  → override(safety) → INTEREST_SUGGEST_MODEL → LLM_MODEL_SAFETY
     research: override(research) → override(safety) → RESEARCH_MODEL         → LLM_MODEL_SAFETY
+    deep:     override(deep)     → override(safety) → DEEP_MODEL             → LLM_MODEL_SAFETY
 
 That is the order the plan approved. It means a deliberately set
 `GARDEN_MODEL` yields to a safety switch made in the menu; the garden's
@@ -81,7 +86,7 @@ import asyncio
 import datetime
 import decimal
 import logging
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -90,6 +95,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.core import state as state_module
 from app.db.models import LlmModelOverride
+
+if TYPE_CHECKING:
+    from app.llm.provider import LLMProvider
 
 logger = logging.getLogger(__name__)
 
@@ -102,12 +110,13 @@ ROLES: tuple[str, ...] = (
     "garden",
     "suggest",
     "research",
+    "deep",
     "welfare_shadow",
 )
 
 # The env setting each role falls back to (app/config.py). `garden`,
-# `suggest`, `research` and `welfare_shadow` may be "" there: the first
-# three then mean the safety model, the last one "off".
+# `suggest`, `research`, `deep` and `welfare_shadow` may be "" there: the
+# first four then mean the safety model, the last one "off".
 ROLE_SETTINGS: dict[str, str] = {
     "persona": "LLM_MODEL",
     "cheap": "LLM_MODEL_CHEAP",
@@ -116,11 +125,12 @@ ROLE_SETTINGS: dict[str, str] = {
     "garden": "GARDEN_MODEL",
     "suggest": "INTEREST_SUGGEST_MODEL",
     "research": "RESEARCH_MODEL",
+    "deep": "DEEP_MODEL",
     "welfare_shadow": "WELFARE_SHADOW_MODEL",
 }
 
 # Roles that run on the safety model when nothing names their own.
-SAFETY_FOLLOWERS = frozenset({"garden", "suggest", "research"})
+SAFETY_FOLLOWERS = frozenset({"garden", "suggest", "research", "deep"})
 
 # The only role whose model may be "" ("off"): ck_llm_model_override_model.
 OFF_ROLE = "welfare_shadow"
@@ -470,6 +480,19 @@ def effective_model(settings: Settings, role: str) -> str:
     if _installed is None:
         return env_model(settings, role)
     return _installed.effective(role)
+
+
+def build_deep_provider(settings: Settings, base: LLMProvider) -> LLMProvider:
+    """The deep role's provider: `base`'s cap, temperature and client
+    (the safety provider's, which these calls always ran on), its own
+    model -- DEEP_MODEL, else whatever the safety role runs on. The idle
+    reflect and skill drafting (app/core/idle/runner.py) and the weekly
+    review (app/core/outbound_send.py, app/tg/review.py) run on it, and
+    so do their lens rounds, which take the provider they are handed. A
+    test fake is used as it is (app/llm/provider.py's `for_role`)."""
+    from app.llm.provider import for_role
+
+    return for_role(base, "deep", settings.DEEP_MODEL or None)
 
 
 def independent_judge(settings: Settings) -> bool:

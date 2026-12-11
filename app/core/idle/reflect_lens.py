@@ -5,7 +5,8 @@ milestone L5, the L5 spec section 3).
 **What this is.** app/core/idle/reflect.py's first pass (its one model
 call, unchanged) produces a validated draft: a `notebook.Plan` of adds,
 closes and updates. While the lens is active for the run, two more
-single-shot calls go to the same safety provider:
+single-shot calls go to the same provider (the deep role's, app/llm/
+models.py's `build_deep_provider`):
 
 1. **The selector** sees the draft (adds as `{ref, kind, text}`, updates
    as `{id, text}`; closes left out) and the catalog, with

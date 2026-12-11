@@ -1,8 +1,9 @@
-"""The Claude subscription route's three revisions:
+"""The Claude subscription route's four revisions:
 
 - c7e2a9d4f1b6: spend_ledger.cost_source gains 'subscription';
 - e4b8c1f6a3d9: llm_model_override.role gains 'research';
-- a9d3f7c2e5b1: subscription_rate_limit and its debug view.
+- a9d3f7c2e5b1: subscription_rate_limit and its debug view;
+- f2c6a8e1d4b7: llm_model_override.role gains 'deep'.
 
 Same scratch database fixture and "upgrade, poke it, downgrade, poke it
 again" shape as tests/test_llm_model_override_migration.py.
@@ -18,6 +19,7 @@ from tests.test_vault_notes_migration import _alembic, _run, scratch_database  #
 COST_BEFORE, COST_AFTER = "b3d9f1a7c5e2", "c7e2a9d4f1b6"
 ROLE_AFTER = "e4b8c1f6a3d9"
 LIMIT_AFTER = "a9d3f7c2e5b1"
+DEEP_AFTER = "f2c6a8e1d4b7"
 
 LEDGER = (
     "INSERT INTO spend_ledger (local_date, category, usd_cost, cost_source) "
@@ -83,3 +85,24 @@ def test_the_rate_limit_table_and_view_round_trip(scratch_database):  # noqa: F8
     assert _columns(scratch_database, "debug", "subscription_rate_limit") == []
     _alembic(scratch_database, "upgrade", "head")
     assert _columns(scratch_database, "public", "subscription_rate_limit") == columns
+
+
+def test_the_deep_role_comes_and_goes(scratch_database):  # noqa: F811
+    _alembic(scratch_database, "upgrade", LIMIT_AFTER)
+    insert = "INSERT INTO llm_model_override (role, model) VALUES ('deep', 'claude-sub/sonnet')"
+    with pytest.raises(Exception, match="ck_llm_model_override_role"):
+        _run(scratch_database, insert)
+
+    _alembic(scratch_database, "upgrade", DEEP_AFTER)
+    _run(scratch_database, insert)
+    _run(
+        scratch_database,
+        "INSERT INTO llm_model_override (role, model) VALUES ('research', 'claude-sub/sonnet')",
+    )
+
+    # Down: the deep row goes, or the narrower CHECK would refuse it; the
+    # research row stays.
+    _alembic(scratch_database, "downgrade", LIMIT_AFTER)
+    rows = _run(scratch_database, "SELECT role FROM llm_model_override")
+    assert [r["role"] for r in rows] == ["research"]
+    _alembic(scratch_database, "upgrade", "head")

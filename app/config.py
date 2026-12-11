@@ -54,6 +54,7 @@ _STRIPPED_FIELDS = (
     "GARDEN_MODEL",
     "INTEREST_SUGGEST_MODEL",
     "RESEARCH_MODEL",
+    "DEEP_MODEL",
     "WELFARE_SHADOW_MODEL",
     "LLM_DATA_COLLECTION",
     "TZ_DEFAULT",
@@ -84,7 +85,8 @@ _STRIPPED_FIELDS = (
 # Runtime model choice: what a MODEL_CHOICES entry may say a model can do.
 # The order is the canonical spelling's order. `prose` is free-form text
 # (chat, summaries); `json` is strict structured output with a
-# temperature (the safety, judge, garden and suggest roles); `decisions`
+# temperature (the safety, judge, garden, suggest, research and deep
+# roles); `decisions`
 # is OpenRouter's Decisions API (the welfare shadow).
 MODEL_CAPS = ("prose", "json", "decisions")
 # The most entries MODEL_CHOICES may hold. A role's screen shows one
@@ -165,7 +167,7 @@ class Settings(BaseSettings):
     # --- Claude subscription route (app/llm/claude_sub.py) ---
     #
     # Off by default. On, with the token, a role allowed on it (research,
-    # the lens garden, interest suggestions) may be pointed at
+    # the deep role, the lens garden, interest suggestions) may be pointed at
     # `claude-sub/claude-...`, and its calls run through the Claude Code
     # CLI on the owner's Claude subscription instead of a metered API.
     # Nothing ever falls back to OpenRouter when the subscription is
@@ -841,6 +843,13 @@ class Settings(BaseSettings):
     # without moving the welfare classifier, which shares the safety
     # model and must answer within seconds.
     RESEARCH_MODEL: str = ""
+    # The deep role's model: the heavy idle and weekly work that reads a
+    # whole week and writes back at length -- the idle reflect and its
+    # lens round, the weekly review (scheduled and /review) and its lens
+    # round, and skill drafting. "" means LLM_MODEL_SAFETY. Its own role
+    # for the reason RESEARCH_MODEL has one: it may move (to the Claude
+    # subscription, say) while the welfare classifier stays put.
+    DEEP_MODEL: str = ""
     # Output cap for that call: five suggestions with their one-line
     # reasons are a few hundred tokens of Russian JSON; the cap leaves
     # room for eight.
@@ -1554,11 +1563,12 @@ _ROLE_MODEL_FIELDS = (
     "GARDEN_MODEL",
     "INTEREST_SUGGEST_MODEL",
     "RESEARCH_MODEL",
+    "DEEP_MODEL",
 )
 
 # The env fields whose roles may sit on the subscription route
 # (app/llm/claude_sub.py, ALLOWED_ROLES).
-_SUB_ROLE_FIELDS = ("RESEARCH_MODEL", "GARDEN_MODEL", "INTEREST_SUGGEST_MODEL")
+_SUB_ROLE_FIELDS = ("RESEARCH_MODEL", "DEEP_MODEL", "GARDEN_MODEL", "INTEREST_SUGGEST_MODEL")
 
 VALID_MODES = ("webhook", "polling")
 # Credentials and connection details with no usable default. Every one
@@ -1774,7 +1784,7 @@ def check_runtime_settings(settings: Settings) -> None:
             raise SystemExit(f"{name} names an Anthropic route model; set ANTHROPIC_API_KEY.")
 
     # The same for the subscription route, plus its narrower rule: only
-    # unattended roles may sit on it (app/llm/claude_sub.py, ALLOWED_ROLES).
+    # roles whose work can wait may sit on it (app/llm/claude_sub.py, ALLOWED_ROLES).
     from app.llm import claude_sub
 
     if not 10 <= settings.CLAUDE_SUB_TIMEOUT_S <= 600:
@@ -1801,7 +1811,7 @@ def check_runtime_settings(settings: Settings) -> None:
         if name not in _SUB_ROLE_FIELDS:
             raise SystemExit(
                 f"{name} cannot name a subscription model: only "
-                f"{', '.join(_SUB_ROLE_FIELDS)} may (unattended work only)."
+                f"{', '.join(_SUB_ROLE_FIELDS)} may (work that can wait only)."
             )
         if not settings.CLAUDE_SUB_ENABLED:
             raise SystemExit(

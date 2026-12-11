@@ -249,8 +249,8 @@ def _offered(section: str, settings: Settings = FULL, **kwargs) -> list[str]:
 
 def test_the_section_set():
     assert set(menu.SECTIONS) == set(ALL_SECTIONS)
-    # 17 before runtime model choice, plus 🧠 Модели and its 8 role cards.
-    assert len(menu.SECTIONS) == 26
+    # 17 before runtime model choice, plus 🧠 Модели and its 9 role cards.
+    assert len(menu.SECTIONS) == 27
     assert "mode" not in menu.SECTIONS and "vault" not in menu.SECTIONS
 
 

@@ -336,7 +336,7 @@ async def last_done_reflect_finished_at(session: AsyncSession) -> datetime.datet
 async def run_reflect(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
-    safety_provider: LLMProvider,
+    provider: LLMProvider,
     clock: Clock,
     *,
     run_id: int,
@@ -344,7 +344,8 @@ async def run_reflect(
     timezone: str,
 ) -> ReflectResult:
     """The `reflect` idle kind body (plan section 6.3), called by
-    `app/core/idle/runner.py`."""
+    `app/core/idle/runner.py` with the deep role's provider (app/llm/
+    models.py's `build_deep_provider`), which the lens round uses too."""
     # Lazy, same reason as app/core/idle/consolidate.py's own
     # run_consolidate: app/core/idle/facts.py imports this module at
     # module level (for has_new_summary_since), and facts.py is itself
@@ -375,7 +376,7 @@ async def run_reflect(
             checkins=checkins, view=view, due_action=due_action, order_lines=order_lines,
         )
 
-    response = await safety_provider.complete(
+    response = await provider.complete(
         [
             LLMMessage(role="system", content=REFLECT_PROMPT),
             LLMMessage(role="user", content=user_text),
@@ -415,7 +416,7 @@ async def run_reflect(
         # inactive (a switch off, no lens, no thread in the draft) it
         # returns the draft untouched, with no call and no row.
         lens_result = await reflect_lens.run(
-            session, settings, safety_provider, ctx, plan,
+            session, settings, provider, ctx, plan,
             entries=view, run_id=run_id, prohibitions=REFLECT_PROHIBITIONS,
         )
         if lens_result.preempted:

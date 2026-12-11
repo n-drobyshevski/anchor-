@@ -147,13 +147,13 @@ def test_the_migration_names_the_roles_the_app_does():
     (tests/test_model_resolver.py ties that one to `ROLES`): a role
     added to one and not the other could be chosen in the menu and then
     refused by the database at the first «Да». The list is the latest
-    revision's that writes it out: e4b8c1f6a3d9 added `research`."""
+    revision's that writes it out: f2c6a8e1d4b7 added `deep`."""
     import importlib.util
     import pathlib
 
     from app.llm.models import ROLES
 
-    path = next(pathlib.Path("migrations/versions").glob("e4b8c1f6a3d9_*.py"))
+    path = next(pathlib.Path("migrations/versions").glob("f2c6a8e1d4b7_*.py"))
     spec = importlib.util.spec_from_file_location("llm_model_override_migration", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

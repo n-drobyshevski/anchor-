@@ -56,7 +56,10 @@ from app.core.state import get_state
 from app.core.turn import CAP_REPLY_TEXT, NICKNAME_RNG, _complete_with_retries
 from app.core.voice import remember_nickname
 from app.db.models import Message, SpendLedger
-from app.llm.provider import LLMProvider
+from app.llm import claude_sub
+from app.llm.models import build_deep_provider
+from app.llm.provider import LLMError, LLMProvider, SubscriptionBusy
+from app.tg.research import subscription_notice
 from app.tg.send import answer_callback, edit_keyboard, send_keyboard, send_reply
 
 logger = logging.getLogger(__name__)
@@ -68,6 +71,10 @@ PERSONA_NOTE_TEXT = "Поправка к стилю: «{text}»"
 STALE = "Устарело."
 DECLINED_TEXT = "✖️ Отклонено"
 UNAVAILABLE_TEXT = "Не получилось подготовить обзор недели. Попробуй позже."
+# The deep role runs on the Claude subscription (app/llm/claude_sub.py),
+# which is at its limit until {time}, the owner's local time. Nothing is
+# tried on another model, and nothing is queued: /review is asked again.
+SUB_BUSY_TEXT = "Подписка Claude на лимите до {time} — обзор недели можно будет собрать тогда."
 
 # L2: the grounded card's line and button, and the button's answer when
 # the round kept no `why` (or is gone: /delete, ON DELETE SET NULL).
@@ -213,7 +220,9 @@ async def run_review_command(
     chat_id: int,
 ) -> None:
     """`/review`: on demand, gate-free, cap-only (implementation plan's
-    "/review")."""
+    "/review"). The analysis runs as the deep role (app/llm/models.py's
+    `build_deep_provider`); on a busy Claude subscription the owner is
+    told until when, and nothing else is tried."""
     async with sessionmaker() as session:
         state = await get_state(session)
         over_cap = await check_cap(session, settings, clock, state.timezone)
@@ -226,9 +235,32 @@ async def run_review_command(
 
     async with sessionmaker() as session:
         state = await get_state(session)
-        outcome = await review_module.run_review(
-            session, settings, safety_provider, clock=clock, timezone=state.timezone, on_demand=True
-        )
+        timezone = state.timezone
+        try:
+            outcome = await review_module.run_review(
+                session,
+                settings,
+                build_deep_provider(settings, safety_provider),
+                clock=clock,
+                timezone=timezone,
+                on_demand=True,
+            )
+        except SubscriptionBusy as busy:
+            local = clock_module.to_local(busy.resets_at, timezone)
+            today = clock_module.local_date(clock, timezone)
+            stamp = local.strftime("%H:%M" if local.date() == today else "%d.%m %H:%M")
+            await send_reply(bot, chat_id, SUB_BUSY_TEXT.format(time=stamp))
+            return
+        except LLMError as exc:
+            # The subscription refused for a reason waiting will not mend
+            # (its code, from a closed set): said here, once, as research
+            # says it. Any other model error stays the caller's, as before.
+            code = exc.args[0] if exc.args else None
+            if code not in claude_sub.UNAVAILABLE:
+                raise
+            claude_sub.take_notice()
+            await send_reply(bot, chat_id, subscription_notice(code))
+            return
         if not outcome.available:
             await send_reply(bot, chat_id, UNAVAILABLE_TEXT)
             return

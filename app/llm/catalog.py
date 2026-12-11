@@ -39,8 +39,8 @@ here cannot remove; the worst a wrong "yes" costs is failed calls.
 
 - `missing`: OpenRouter does not know the id (or it is not an id);
 - `no_structured`: a JSON role (`safety`, `judge`, `garden`,
-  `suggest`, `research`) needs `structured_outputs` and `temperature` on one and
-  the same compliant endpoint, because those calls send
+  `suggest`, `research`, `deep`) needs `structured_outputs` and
+  `temperature` on one and the same compliant endpoint, because those calls send
   `require_parameters` and a schema (app/llm/openrouter.py);
 - `no_deny`: no compliant endpoint, as above;
 - `judge_equals_persona`: the judge would grade the persona's own
@@ -54,7 +54,7 @@ here cannot remove; the worst a wrong "yes" costs is failed calls.
 - `claude_sub_unknown` / `claude_sub_role` / `claude_sub_off`: a
   `claude-sub/` id (app/llm/claude_sub.py) that is not in its table,
   for a role that may not wait on the subscription (only research,
-  garden and suggest may), or while the route is not connected;
+  deep, garden and suggest may), or while the route is not connected;
 - `unreachable`: OpenRouter could not be asked. A *curated* pick still
   goes through, with its prices left empty (spend then bills it at the
   env triples, app/core/spend.py); a custom id is refused, because
@@ -105,6 +105,7 @@ ROLE_NEEDS: dict[str, str] = {
     "garden": "json",
     "suggest": "json",
     "research": "json",
+    "deep": "json",
     "welfare_shadow": "decisions",
 }
 
@@ -140,8 +141,8 @@ REFUSALS: dict[str, str] = {
         "Подписка Claude не подключена: нужны CLAUDE_SUB_ENABLED и CLAUDE_CODE_OAUTH_TOKEN."
     ),
     "claude_sub_role": (
-        "По подписке работают только исследования, сад и подсказки интересов: "
-        "эта роль не может ждать, пока подписка освободится."
+        "По подписке работают только исследования, глубокие задачи, сад и подсказки "
+        "интересов: эта роль не может ждать, пока подписка освободится."
     ),
 }
 
@@ -516,8 +517,8 @@ SUBSCRIPTION_PRICES = ModelPrices(decimal.Decimal(0), decimal.Decimal(0), decima
 
 def claude_sub_choices() -> tuple[ModelChoice, ...]:
     """The Claude models on the subscription, offered while its backend
-    is installed. JSON only: the roles allowed there (research, garden,
-    suggest) all need strict JSON, and none needs prose or decisions."""
+    is installed. JSON only: the roles allowed there (research, deep,
+    garden, suggest) all need strict JSON, and none needs prose or decisions."""
     if not claude_sub.available():
         return ()
     return tuple(

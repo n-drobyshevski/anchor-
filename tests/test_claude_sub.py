@@ -85,7 +85,7 @@ def test_the_table_serves_three_claude_models_under_its_own_prefix():
     assert not claude_sub.is_claude_sub("anthropic-api/claude-sonnet-5-5")
     assert not claude_sub.is_claude_sub("anthropic/claude-sonnet-5.5")
     assert claude_sub.known("claude-sub/claude-sonnet-4") is None
-    assert claude_sub.ALLOWED_ROLES == {"research", "garden", "suggest"}
+    assert claude_sub.ALLOWED_ROLES == {"research", "deep", "garden", "suggest"}
 
 
 def test_the_registry_starts_empty_and_takes_a_backend():

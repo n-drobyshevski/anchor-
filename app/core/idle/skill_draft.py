@@ -15,8 +15,9 @@ with their ids, so a lesson learned again patches its skill instead of
 repeating it, and adopted research methods without ids, so they are not
 proposed again. **No raw messages.**
 
-**The call.** One call to the checks model (`safety_provider`) with a
-strict schema: at most MAX_CANDIDATES `{situation, method, why,
+**The call.** One call to the deep role's model (`provider`, app/llm/
+models.py's `build_deep_provider`: the checks model unless DEEP_MODEL or
+the menu says otherwise) with a strict schema: at most MAX_CANDIDATES `{situation, method, why,
 evidence_scene_ids, patches_id}`. `validate` re-checks every field.
 Each survivor is screened (app/core/screen.py and the secret check, in
 app/core/skills.check_text) and dropped when it repeats what is known: a
@@ -332,7 +333,7 @@ class SkillDraftResult:
 async def run_skill_draft(
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,
-    safety_provider: LLMProvider,
+    provider: LLMProvider,
     clock: Clock,
     *,
     run_id: int,
@@ -349,7 +350,7 @@ async def run_skill_draft(
     if len(data.scenes) < MIN_SCENES:
         return SkillDraftResult()
 
-    response = await safety_provider.complete(
+    response = await provider.complete(
         [
             LLMMessage(role="system", content=SKILL_DRAFT_PROMPT),
             LLMMessage(role="user", content=build_input(data)),

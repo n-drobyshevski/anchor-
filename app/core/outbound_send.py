@@ -337,7 +337,9 @@ async def run_send_outbound(
 
     5d: `safety_provider`, threaded from app/worker.py's `_run_job`
     (the same H2 provider every other safety-model job already takes),
-    is what a `WEEKLY_REVIEW` row's analysis step runs on. It is
+    is what a `WEEKLY_REVIEW` row's analysis step runs on -- as the deep
+    role (app/llm/models.py's `build_deep_provider`): its settings, and
+    DEEP_MODEL's model when that is set. It is
     optional and defaults to None so every pre-5d call site -- and every
     test of a non-review kind -- keeps its exact previous signature; a
     `WEEKLY_REVIEW` row with no safety provider is skipped with reason
@@ -368,7 +370,11 @@ async def run_send_outbound(
     from app.core import review as review_module
     from app.core.spend import priced
     from app.core.state import get_state
-    from app.core.scene import ensure_open_scene
+    from app.core.scene import Deferred, ensure_open_scene
+    from app.core.scheduler import review_ceiling
+    from app.llm.models import build_deep_provider
+    from app.llm import claude_sub
+    from app.llm.provider import LLMError, SubscriptionBusy
     from app.core.turn import NICKNAME_RNG, _complete_with_retries
     from app.core.voice import remember_nickname
     from app.tg.outbound import send_outbound_message
@@ -442,9 +448,56 @@ async def run_send_outbound(
                 "weekly review skipped, no safety provider", extra={"outbound_id": outbound_id}
             )
             return
-        review_analysis = await review_module.analyze_week(
-            session, settings, safety_provider, clock=clock, timezone=state.timezone
-        )
+        timezone = state.timezone
+        try:
+            review_analysis = await review_module.analyze_week(
+                session,
+                settings,
+                build_deep_provider(settings, safety_provider),
+                clock=clock,
+                timezone=timezone,
+            )
+        except SubscriptionBusy as busy:
+            # The deep role runs on the Claude subscription, which is at
+            # its limit (app/llm/claude_sub.py; raised before any call).
+            # The row waits for it while today's window is still open --
+            # the job is deferred, and this whole run, gate included,
+            # happens again then -- and is skipped `sub_busy` otherwise:
+            # a review held past its evening would land in quiet hours
+            # or in the next week. Never another model in its place.
+            await session.rollback()
+            if busy.resets_at < review_ceiling(settings, clock, timezone):
+                logger.info(
+                    "weekly review deferred",
+                    extra={"outbound_id": outbound_id, "reason": SubscriptionBusy.CODE},
+                )
+                raise Deferred(busy.resets_at) from None
+            row = await session.get(Outbound, outbound_id)
+            row.status = SKIPPED
+            row.skip_reason = SubscriptionBusy.CODE
+            await session.commit()
+            logger.info(
+                "weekly review skipped",
+                extra={"outbound_id": outbound_id, "reason": SubscriptionBusy.CODE},
+            )
+            return
+        except LLMError as exc:
+            # The subscription refused for a reason waiting will not mend
+            # (app/llm/claude_sub.py's UNAVAILABLE): retrying the job would
+            # only ask again. Skipped with that code; app/worker.py tells
+            # the owner once. Any other model error fails the job as before.
+            code = exc.args[0] if exc.args else None
+            if code not in claude_sub.UNAVAILABLE:
+                raise
+            await session.rollback()
+            row = await session.get(Outbound, outbound_id)
+            row.status = SKIPPED
+            row.skip_reason = code
+            await session.commit()
+            logger.info(
+                "weekly review skipped", extra={"outbound_id": outbound_id, "reason": code}
+            )
+            return
         if review_analysis is None:
             row.status = SKIPPED
             row.skip_reason = review_module.REVIEW_UNAVAILABLE

@@ -8,8 +8,9 @@ call -- one short-lived CLI process, signed in with the owner's
 `CLAUDE_CODE_OAUTH_TOKEN` -- so the call is paid for by the subscription
 that Relay already runs on, not per token.
 
-**Only unattended work.** `ALLOWED_ROLES` (research, the lens garden,
-interest suggestions) may be pointed here; app/llm/catalog.py refuses the
+**Only work that can wait.** `ALLOWED_ROLES` (research, the deep idle
+and weekly work, the lens garden, interest suggestions) may be pointed
+here; app/llm/catalog.py refuses the
 pick for any other role and app/config.py refuses such an env default.
 The chat, the safety classifier, the judge and the welfare shadow stay
 where they are: a subscription that is busy for hours must never leave
@@ -106,7 +107,7 @@ PREFIX = "claude-sub/"
 WRAPPER = Path(__file__).with_name("claude_sub_cli.sh")
 
 # The roles that may run here: unattended work, which can wait.
-ALLOWED_ROLES = frozenset({"research", "garden", "suggest"})
+ALLOWED_ROLES = frozenset({"research", "deep", "garden", "suggest"})
 
 # Failures that do not pass by waiting: the token, the plan or the
 # billing source is wrong. The job fails with the code and the owner

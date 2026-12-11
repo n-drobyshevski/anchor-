@@ -4,7 +4,7 @@ call reaches it, and what a job does when it is busy or refuses.
 - `OpenRouterProvider` hands a `claude-sub/` model to the installed
   backend (web search included), refuses it with nothing installed, and
   never sends it to OpenRouter; the Decisions provider refuses it.
-- The catalog: only research, garden and suggest may pick it, priced
+- The catalog: only research, deep, garden and suggest may pick it, priced
   at zero; the config check refuses env defaults that break the same
   rules.
 - The `research` role: its own env setting and menu entry, following
@@ -174,7 +174,7 @@ async def test_validate_choice_on_the_subscription_route():
     assert off.code == "claude_sub_off"
 
     claude_sub.install(_FakeBackend())
-    for role in ("research", "garden", "suggest"):
+    for role in ("research", "deep", "garden", "suggest"):
         ok = await catalog.validate_choice(role, SONNET, resolver, settings, _Unreachable())
         assert ok.ok, role
         assert ok.prices == catalog.SUBSCRIPTION_PRICES
@@ -193,8 +193,9 @@ async def test_the_subscription_is_offered_only_to_its_roles_and_priced_at_zero(
     settings = _settings()
     assert not any(claude_sub.is_claude_sub(c.id) for c in catalog.choices_for("research", settings))
     claude_sub.install(_FakeBackend())
-    offered = {c.id for c in catalog.choices_for("research", settings)}
-    assert set(claude_sub.MODELS) <= offered
+    for role in ("research", "deep", "garden", "suggest"):
+        offered = {c.id for c in catalog.choices_for(role, settings)}
+        assert set(claude_sub.MODELS) <= offered, role
     for role in ("persona", "cheap", "safety", "judge", "welfare_shadow"):
         assert not any(claude_sub.is_claude_sub(c.id) for c in catalog.choices_for(role, settings))
     prices = await catalog.ModelCatalog(_NoOpenRouter(), settings).prices(SONNET)
@@ -209,8 +210,9 @@ async def test_the_subscription_is_offered_only_to_its_roles_and_priced_at_zero(
     [
         (dict(CLAUDE_SUB_ENABLED=True), "CLAUDE_CODE_OAUTH_TOKEN"),
         (dict(RESEARCH_MODEL=SONNET), "CLAUDE_SUB_ENABLED"),
+        (dict(DEEP_MODEL=SONNET), "CLAUDE_SUB_ENABLED"),
         (dict(LLM_MODEL_SAFETY=SONNET, CLAUDE_SUB_ENABLED=True, CLAUDE_CODE_OAUTH_TOKEN="t"),
-         "unattended"),
+         "can wait"),
         (dict(RESEARCH_MODEL="claude-sub/claude-x", CLAUDE_SUB_ENABLED=True,
               CLAUDE_CODE_OAUTH_TOKEN="t"), "served by the subscription route"),
         (dict(CLAUDE_SUB_SKIP_PERCENT=0), "CLAUDE_SUB_SKIP_PERCENT"),
@@ -226,6 +228,7 @@ def test_the_boot_check_accepts_a_whole_subscription_setup():
     check_runtime_settings(_settings(
         CLAUDE_SUB_ENABLED=True, CLAUDE_CODE_OAUTH_TOKEN="t",
         RESEARCH_MODEL=SONNET, GARDEN_MODEL=SONNET, INTEREST_SUGGEST_MODEL=SONNET,
+        DEEP_MODEL=SONNET,
     ))
 
 

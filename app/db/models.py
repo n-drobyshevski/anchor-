@@ -1650,7 +1650,7 @@ class LlmModelOverride(Base):
     __table_args__ = (
         CheckConstraint(
             "role in ('persona', 'cheap', 'safety', 'judge', 'garden', 'suggest', "
-            "'research', 'welfare_shadow')",
+            "'research', 'deep', 'welfare_shadow')",
             name="ck_llm_model_override_role",
         ),
         CheckConstraint(
