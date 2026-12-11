@@ -234,6 +234,19 @@ async def _seed_everything(sessionmaker, *extra_update_ids: int) -> None:
                 topic_id=topic.id,
             )
         )
+        session.add(models.PacketSite(packet="forums", domain="forum.example", action="add"))
+        site_run = models.SiteSuggest(packet="forums", status="done", local_date=today)
+        session.add(site_run)
+        await session.flush()
+        session.add(
+            models.PacketCandidate(
+                packet="forums",
+                domain="board.example",
+                origin="suggested",
+                why="форум по теме",
+                suggest_id=site_run.id,
+            )
+        )
         await session.commit()
 
     # P2. planner_credential is deliberately not seeded here -- it is

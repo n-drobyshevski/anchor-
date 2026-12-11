@@ -51,7 +51,10 @@ app/research/search.py's `find_urls`): the CLI's WebSearch tool, once,
 restricted to `include_domains` when there are any, in at most
 CLAUDE_SUB_SEARCH_TURNS turns. As on the OpenRouter route only the
 result URLs are kept (`citations`, from the tool's own result blocks);
-the model's prose is dropped, so `text` is "".
+the model's prose is dropped, so `text` is "". A searched call with a
+JSON schema (search.py's `find_sites`, «Подобрать сайты») keeps the
+structured answer as `text` beside the citations, one turn more; its
+every field is re-checked by app/research/site_suggest.py.
 
 **Limits.** Every `rate_limit_event` the CLI reports is stored in
 `subscription_rate_limit` (`LimitStore.record`), and `LimitStore.check`
@@ -680,7 +683,9 @@ def build_options(
     })
     if web_search is not None:
         tools = [SEARCH_TOOL]
-        max_turns = search_turns
+        # A searched call with a schema (app/research/search.py's
+        # `find_sites`) also needs the structured-output tool's turn.
+        max_turns = search_turns + (1 if json_schema is not None else 0)
     else:
         tools = []
         max_turns = SCHEMA_TURNS if json_schema is not None else PLAIN_TURNS
@@ -1045,9 +1050,16 @@ class ClaudeSubBackend:
             if isinstance(mapped, LLMError) and mapped.args[0] in UNAVAILABLE:
                 raise self._unavailable(mapped.args[0])
             raise mapped
-        if web_search is not None:
+        if web_search is not None and json_schema is None:
             # The OpenRouter route's contract: URLs only, no prose.
             return self._response(model, "", usage, citations, "stop")
+        if web_search is not None:
+            # `find_sites`: the structured answer is the result, kept with
+            # the citations; prose without one is no answer at all.
+            if result.structured_output is None:
+                raise LLMError("empty_completion")
+            text = json.dumps(result.structured_output, ensure_ascii=False)
+            return self._response(model, text, usage, citations, "stop")
         if json_schema is not None and result.structured_output is not None:
             text = json.dumps(result.structured_output, ensure_ascii=False)
         else:

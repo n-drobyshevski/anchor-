@@ -1008,6 +1008,16 @@ class Settings(BaseSettings):
         "en.wikipedia.org",
     )
     PACKET_GUIDES: Annotated[tuple[str, ...], NoDecode] = ()
+    # Packet sites that grow, the owner approving every one
+    # (app/core/packets.py; docs/decisions.md, "Packet sites the owner
+    # approves"). With it on, each of the three packets above is its env
+    # list plus the sites added in /menu or the Mini App, minus the ones
+    # removed there; the domains a search returned off the list are kept
+    # as candidates, and «Подобрать сайты» asks the research model for
+    # more. Nothing is ever added without a tap. Off, every packet is
+    # exactly its env list again, whatever is stored: a clean rollback.
+    # Needs RESEARCH_ENABLED.
+    RESEARCH_SOURCES_ENABLED: bool = False
     # Lens L4 (anchor-lens-plan.md section 9; the L4 spec section 3):
     # the only domains a gap-seeded lens research may read. Its own
     # packet, so philosophy sources never widen /study's, and not one of
@@ -1323,14 +1333,7 @@ class Settings(BaseSettings):
             return value
         domains: list[str] = []
         for part in parts:
-            domain = part.lower().rstrip(".")
-            if "/" in domain or ":" in domain:
-                raise ValueError(
-                    f"packet entries must be bare domains, got {part!r} -- "
-                    "no scheme, port or path"
-                )
-            if "." not in domain:
-                raise ValueError(f"packet entries must be domains, got {part!r}")
+            domain = normalize_packet_domain(part)
             if domain not in domains:
                 domains.append(domain)
         return tuple(domains)
@@ -1642,6 +1645,24 @@ VAULT_TOKEN_MIN_CHARS = 32
 # 8e: the most note chunks of one class a prompt may ever carry. A
 # constant, so a deploy cannot paste a variable that floods the prompt.
 NOTES_IN_PROMPT_MAX = 5
+def normalize_packet_domain(part: str) -> str:
+    """One packet entry, lowercased and without its FQDN dot, or a
+    ValueError saying why it is not a bare domain: a scheme, a port or a
+    path, or no dot at all. The env validator above (`_parse_packet`)
+    and the stored packet sites (app/core/packets.py, which adds its own
+    stricter checks on top) share it, so "what a packet domain looks
+    like" has one definition."""
+    domain = part.strip().lower().rstrip(".")
+    if "/" in domain or ":" in domain:
+        raise ValueError(
+            f"packet entries must be bare domains, got {part!r} -- "
+            "no scheme, port or path"
+        )
+    if "." not in domain:
+        raise ValueError(f"packet entries must be domains, got {part!r}")
+    return domain
+
+
 # L4: the most domains PACKET_LENS may hold (lens plan section 9).
 PACKET_LENS_MAX = 12
 

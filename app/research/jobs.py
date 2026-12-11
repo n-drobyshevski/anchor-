@@ -118,6 +118,7 @@ from sqlalchemy.orm import aliased
 
 from app.config import Settings
 from app.core import clock as clock_module
+from app.core import packets as packet_sites
 from app.core import safety_events
 from app.core.clock import Clock
 from app.core.spend import check_cap, priced
@@ -289,6 +290,10 @@ class ResearchOutcome:
     visible_cards: int
     hidden_cards: int
     packet: str | None = None
+    # Domains this job's search returned off its packet's allowlist and
+    # kept as candidates (app/core/packets.py's `record_candidates`): a
+    # count, so a `no_results_filtered` message can offer them.
+    candidates: int = 0
 
 
 def packet_domains(settings: Settings, packet: str | None) -> tuple[str, ...] | None:
@@ -298,24 +303,43 @@ def packet_domains(settings: Settings, packet: str | None) -> tuple[str, ...] | 
     a different refusal: plan section 9 answers «Пакеты: forums, guides,
     ref.» to a name it does not recognise and «Пакет guides пока не
     настроен.» to one it recognises and cannot use.
+
+    The packet's *effective* list (app/core/packets.py): its env list,
+    and -- with RESEARCH_SOURCES_ENABLED -- the owner's added and removed
+    sites, as this process last loaded them. For the synchronous gates
+    and the messages; a job, and the enqueue that admits it, read the
+    database instead (`effective_packet_domains`).
     """
-    if packet not in PACKETS:
-        return None
-    return {
-        "forums": settings.PACKET_FORUMS,
-        "guides": settings.PACKET_GUIDES,
-        "ref": settings.PACKET_REF,
-    }[packet]
+    return packet_sites.domains(settings, packet)
 
 
-def _job_domains(settings: Settings, packet: str | None) -> tuple[str, ...] | None:
+async def effective_packet_domains(
+    session: AsyncSession, settings: Settings, packet: str | None
+) -> tuple[str, ...] | None:
+    """`packet_domains`, read from the database now."""
+    return await packet_sites.effective_domains(session, settings, packet)
+
+
+async def _job_domains(
+    session: AsyncSession, settings: Settings, packet: str | None
+) -> tuple[str, ...] | None:
     """The allowlist a queued study job searches and fetches within: its
-    packet's, or -- L4 -- `PACKET_LENS` for a lens job (the L4 spec
-    section 3). Not folded into `packet_domains`, which is /study's
-    vocabulary: `/study lens` stays refused (`PACKETS` is unchanged)."""
+    packet's effective list, read from the database when the job starts
+    and kept for the whole run, or -- L4 -- `PACKET_LENS` for a lens job
+    (the L4 spec section 3). Not folded into `packet_domains`, which is
+    /study's vocabulary: `/study lens` stays refused (`PACKETS` is
+    unchanged)."""
     if packet == LENS:
         return settings.PACKET_LENS
-    return packet_domains(settings, packet)
+    return await effective_packet_domains(session, settings, packet)
+
+
+def _config_domains(settings: Settings, packet: str | None) -> tuple[str, ...]:
+    """A packet's env list (PACKET_LENS for a lens job): what a log line
+    may name. The owner's own additions never reach a log."""
+    if packet == LENS:
+        return tuple(settings.PACKET_LENS)
+    return packet_sites.env_lists(settings).get(packet or "", ())
 
 
 async def _quota_used(
@@ -402,7 +426,7 @@ async def enqueue_study(
     if not settings.RESEARCH_ENABLED:
         return None, DISABLED
 
-    domains = packet_domains(settings, packet)
+    domains = await effective_packet_domains(session, settings, packet)
     if domains is None:
         return None, UNKNOWN_PACKET
     if not domains:
@@ -466,11 +490,12 @@ async def _interest_topic(
     topics whose packets are all empty is `EMPTY_PACKET`, naming the
     first one's packet, the one the rotation would have run.
     """
+    lists = await packet_sites.effective(session, settings)
     if topic_id is not None:
         topic = await session.get(InterestTopic, topic_id)
         if topic is None or not topic.active:
             return InterestRun(refusal=TOPIC_GONE)
-        if not packet_domains(settings, topic.packet):
+        if not lists.get(topic.packet):
             return InterestRun(refusal=EMPTY_PACKET, packet=topic.packet)
         return topic
 
@@ -484,7 +509,7 @@ async def _interest_topic(
     if not topics:
         return InterestRun(refusal=NO_TOPIC)
     for topic in topics:
-        if packet_domains(settings, topic.packet):
+        if lists.get(topic.packet):
             return topic
     return InterestRun(refusal=EMPTY_PACKET, packet=topics[0].packet)
 
@@ -1171,6 +1196,7 @@ async def _finish(
     error_code: str | None,
     visible: int,
     hidden: int,
+    candidates: int = 0,
 ) -> ResearchOutcome:
     job.status = status
     job.error_code = error_code
@@ -1193,6 +1219,7 @@ async def _finish(
         visible_cards=visible,
         hidden_cards=hidden,
         packet=job.packet,
+        candidates=candidates,
     )
 
 
@@ -1345,8 +1372,9 @@ def _log_empty_search(
 ) -> None:
     """Why a search left nothing to read, in counts and codes: the calls
     made (`attempts`), the citations they returned (`count`), the
-    packet's domains from config (`domain`; empty for /web's open web)
-    and search.py's code."""
+    packet's env domains (`domain`; empty for /web's open web -- never
+    the owner's own additions, app/core/packets.py) and search.py's
+    code."""
     logger.info(
         "research search found nothing",
         extra={
@@ -1494,7 +1522,9 @@ async def _run_study(
     "reports clearly that Reddit blocked the fetch", and an empty
     result would not be that report.
     """
-    allowed = _job_domains(settings, job.packet)
+    # Read once, here, and kept for the whole run: a site the owner adds
+    # or removes meanwhile changes the next job, never this one.
+    allowed = await _job_domains(session, settings, job.packet)
     if not allowed:
         # Only reachable if the packet was emptied in config between
         # enqueue and run; enqueue_study refuses this case outright.
@@ -1534,6 +1564,16 @@ async def _run_study(
     for response in outcome.responses:
         await _ledger(session, settings, clock, timezone, job, response)
     job.searches_used = outcome.calls
+    # The sites the search found off the packet's list, kept as
+    # candidates for the owner (never added): the host only.
+    candidates = await packet_sites.record_candidates(
+        session,
+        settings,
+        packet=job.packet,
+        hosts=search.off_list_hosts(outcome.responses, allowed),
+        allowed=allowed,
+        now=clock.now_utc(),
+    )
     if outcome.responses:
         # `error`, not `parse_fail`: a search parses nothing. Coming back
         # with no usable URL after both attempts means the plugin did not
@@ -1551,11 +1591,11 @@ async def _run_study(
     await session.commit()
 
     if outcome.error_code is not None or not outcome.urls:
-        _log_empty_search(job, outcome, allowed)
+        _log_empty_search(job, outcome, _config_domains(settings, job.packet))
         return await _finish(
             session, clock, job,
             status="failed", error_code=outcome.error_code or search.NO_RESULTS,
-            visible=0, hidden=0,
+            visible=0, hidden=0, candidates=candidates,
         )
 
     job.status = "fetching"
@@ -2373,6 +2413,7 @@ __all__ = [
     "record_lens_query",
     "reject_lens_cards",
     "unsent_lens_results",
+    "effective_packet_domains",
     "packet_domains",
     "run_research_job",
     "study_quota_used",

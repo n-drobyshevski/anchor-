@@ -449,6 +449,29 @@ tests' synthetic batches. A lens summary a proposal was drawn from is a
 lens note's text: read through `lens.notes()` like any, a logged read,
 and it stays in the session.
 
+### Packet sites: three views, no domains
+
+`RESEARCH_SOURCES_ENABLED` (migration `b7e3d9a2c5f1`) keeps the owner's
+added and removed packet sites in `packet_site`, candidate domains in
+`packet_candidate` and each «Подобрать сайты» run in `site_suggest`. A
+domain hints at what the owner reads, so **no view carries one**, nor a
+packet name or a candidate's `why`:
+
+- `debug.packet_site`: `id, action, created_at` (`add` or `remove`).
+- `debug.site_suggest`: `id, status, error_code, local_date, usd_cost,
+  created_at, finished_at, sent_at`.
+- `debug.packet_candidate`: `id, origin, status, seen_count, suggest_id,
+  first_seen_at, last_seen_at, decided_at` (`filtered` or `suggested`;
+  `open`, `added` or `dismissed`).
+
+```sh
+psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select id, status, error_code, local_date, usd_cost, sent_at from debug.site_suggest order by id desc limit 10"
+psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select origin, status, count(*) from debug.packet_candidate group by 1, 2"
+```
+
+The call is in `debug.spend_ledger` under `site_suggest`. Logs carry
+`site_suggest_id`, codes and counts only.
+
 ### Lens text stays in the session
 
 The CLAUDE.md rule: lens text never leaves the session. Not in commits,

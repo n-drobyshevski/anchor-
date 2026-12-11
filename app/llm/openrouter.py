@@ -479,7 +479,11 @@ class OpenRouterProvider:
         # attached by OpenRouter regardless. _extract_text raises on an
         # empty completion, which is right for every other caller and
         # wrong for this one.
-        text = "" if web_search is not None else _extract_text(response)
+        # A searched call with a schema (app/research/search.py's
+        # `find_sites`) keeps its structured answer: that is the result.
+        text = (
+            "" if web_search is not None and json_schema is None else _extract_text(response)
+        )
         usage = _extract_usage(response)
         return LLMResponse(
             text=text,

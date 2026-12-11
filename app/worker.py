@@ -88,6 +88,7 @@ from app.core.idle import IDLE_RUN
 from app.core.idle.planner import plan_idle
 from app.core.idle.runner import run_idle
 from app.core import lens_assist
+from app.core import packets as packet_sites
 from app.core.notebook import (
     NOTEBOOK_EXPIRY,
     NOTEBOOK_REFLECT,
@@ -125,7 +126,7 @@ from app.core.tick import run_tick_decide
 from app.core.retention import RETENTION_SWEEP, run_retention_sweep
 from app.core.scene import SUMMARIZE_SCENE, Deferred, run_summarize_scene
 from app.core.state import get_state
-from app.db.models import HeartbeatState, StudyJob
+from app.db.models import HeartbeatState, SiteSuggest, StudyJob
 from app.db.jobs import (
     claim_job,
     complete_job,
@@ -153,6 +154,8 @@ from app.research import jobs as research_jobs
 from app.research.jobs import RESEARCH, build_research_provider, run_research_job
 from app.research.sweeps import RESEARCH_SWEEP, run_daily_sweep
 from app.research.suggest import INTEREST_SUGGEST, run_batch as run_suggest_batch
+from app.research import site_suggest
+from app.tg import packet_sites as packet_sites_ui
 from app.tg import interests as interests_ui
 from app.tg import research as research_ui
 from app.tg import web_search as web_search_ui
@@ -378,10 +381,50 @@ async def _run_job(
             # Reloaded: a rollback on the way (busy, or an unavailable
             # subscription) expired the row read above.
             user_state = await get_state(session)
-            await _send_research_done(bot, settings, clock, user_state, outcome)
+            # Packet sites (app/core/packets.py): a search whose pages
+            # were all off the list kept their sites as candidates; the
+            # three most seen ride on the failure line as «➕» buttons.
+            offer = None
+            if (
+                outcome.candidates > 0
+                and outcome.packet in packet_sites.PACKETS
+                and packet_sites.writable(settings)
+            ):
+                offer = packet_sites_ui.failure_keyboard(
+                    outcome.packet,
+                    await packet_sites.open_candidates(
+                        session, outcome.packet, limit=packet_sites_ui.FAILURE_MAX
+                    ),
+                )
+            await _send_research_done(bot, settings, clock, user_state, outcome, offer)
         # A /web job's answer is a message of its own, sent once the job
         # is marked done (process_one_job's _send_web_answers), not this
         # completion line.
+        return ExtractOutcome()
+
+    if kind == site_suggest.SITE_SUGGEST:
+        # «Подобрать сайты» (app/research/site_suggest.py): one searched
+        # strict-schema call on the research role, its sites stored as
+        # candidates for the owner to approve -- never added by itself.
+        # The result's message goes out once the job is marked done
+        # (process_one_job's packet_sites_ui.send_suggest_results).
+        try:
+            await site_suggest.run_site_suggest(
+                session,
+                settings,
+                build_research_provider(settings, safety_provider or cheap_provider),
+                clock,
+                suggest_id=payload["suggest_id"],
+                timezone=user_state.timezone,
+            )
+        except SubscriptionBusy as busy:
+            # Waits for the subscription like a research job does, up to
+            # MAX_DEFER from when it was asked for.
+            await session.rollback()
+            run = await session.get(SiteSuggest, payload["suggest_id"])
+            if run is not None and busy.resets_at <= run.created_at + research_jobs.MAX_DEFER:
+                raise Deferred(busy.resets_at) from None
+            await site_suggest.drop_busy(session, clock, payload["suggest_id"])
         return ExtractOutcome()
 
     if kind == INTEREST_SUGGEST:
@@ -800,6 +843,10 @@ async def process_one_job(
         # held by quiet hours and a pause like any report.
         if kind == RESEARCH and payload.get("web") and bot is not None:
             await _send_web_answers(sessionmaker, bot, settings, clock)
+        # «Подобрать сайты»: the run's one message, right after its job,
+        # held like any report (the heartbeat sends it later).
+        if kind == site_suggest.SITE_SUGGEST and bot is not None:
+            await _send_site_suggestions(sessionmaker, bot, settings, clock)
     if (kind in LEASED_KINDS or kind == SEND_OUTBOUND) and bot is not None:
         # The subscription refused for a reason waiting will not mend:
         # one message per outage, whichever job ran into it (a weekly
@@ -843,7 +890,9 @@ async def _send_subscription_notice(
 # the subscription's CLI): their queue lease is
 # kept fresh while they run, so `recover_stuck_jobs` does not hand them
 # to a second run at STUCK_AFTER (app/db/jobs.py's `touch_job_lock`).
-LEASED_KINDS = frozenset({RESEARCH, IDLE_RUN, lens_assist.LENS_ASSIST})
+LEASED_KINDS = frozenset(
+    {RESEARCH, IDLE_RUN, lens_assist.LENS_ASSIST, site_suggest.SITE_SUGGEST}
+)
 LEASE_TOUCH_S = 60.0
 
 
@@ -875,13 +924,30 @@ async def _keep_lease(sessionmaker: async_sessionmaker[AsyncSession], job_id: in
             await task
 
 
+async def _send_site_suggestions(
+    sessionmaker: async_sessionmaker[AsyncSession], bot: Bot, settings: Settings, clock: Clock
+) -> None:
+    """«Подобрать сайты» results not yet sent (app/tg/packet_sites.py).
+    A failed send must not fail the job loop or the heartbeat tick: the
+    run stays unsent and the next tick tries again."""
+    try:
+        await packet_sites_ui.send_suggest_results(sessionmaker, bot, settings, clock)
+    except Exception as exc:  # noqa: BLE001 - see the docstring
+        logger.warning(
+            "site suggest send failed",
+            extra={"event": "site_suggest_send", "error_code": type(exc).__name__},
+        )
+
+
 async def _send_research_done(
-    bot: Bot, settings: Settings, clock: Clock, user_state, outcome
+    bot: Bot, settings: Settings, clock: Clock, user_state, outcome, offer=None
 ) -> None:
     """One short line when a /read job finishes, if it may be sent.
 
     Out of character on purpose, like every other system reply: the
-    bot reporting on a task, not Anchor talking.
+    bot reporting on a task, not Anchor talking. `offer` is the packet
+    sites' «➕» keyboard for a search whose pages were all off the list
+    (None otherwise); the line then points at it.
     """
     if not may_report_now(settings, clock, user_state):
         logger.info(
@@ -895,12 +961,17 @@ async def _send_research_done(
         # Which sites a search that found nothing looked at (config).
         packet=outcome.packet,
         domains=research_jobs.packet_domains(settings, outcome.packet) or (),
+        sources=packet_sites.writable(settings),
+        offer=offer is not None,
     )
     if outcome.error_code in claude_sub.UNAVAILABLE:
         # This line already says the subscription is unavailable: the
         # separate notice (_send_subscription_notice) would repeat it.
         claude_sub.take_notice()
-    await bot.send_message(chat_id=user_state.chat_id, text=text)
+    if offer is not None:
+        await bot.send_message(chat_id=user_state.chat_id, text=text, reply_markup=offer)
+    else:
+        await bot.send_message(chat_id=user_state.chat_id, text=text)
     logger.info(
         "research completion sent",
         extra={"job_id": outcome.job_id, "cards": outcome.visible_cards},
@@ -1237,6 +1308,12 @@ async def _heartbeat_loop(
             # sibling step for the same reason as the research sweep.
             async with sessionmaker() as session:
                 await maybe_enqueue_vault_sync(session, settings, clock)
+            # Packet sites: this process's snapshot of the owner's
+            # stored sites (app/core/packets.py), re-read every minute so
+            # a change made by another process reaches the synchronous
+            # gates (the menu, the idle planner) within a tick.
+            async with sessionmaker() as session:
+                await packet_sites.refresh(session, settings)
         except Exception as exc:  # noqa: BLE001 - see the docstring
             logger.warning("heartbeat failed", extra={"event": type(exc).__name__})
         if bot is not None:
@@ -1244,6 +1321,8 @@ async def _heartbeat_loop(
             # /web: an answer held by quiet hours or a pause goes out on
             # the first tick after the hold ends, like a suggestion batch.
             await _send_web_answers(sessionmaker, bot, settings, clock)
+            # «Подобрать сайты»: a result held the same way.
+            await _send_site_suggestions(sessionmaker, bot, settings, clock)
 
 
 WATCHDOG_INTERVAL_SECONDS = 60

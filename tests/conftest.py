@@ -153,6 +153,18 @@ def _lens_role_lock(request):
         yield
 
 
+@pytest.fixture(autouse=True)
+def _packet_snapshot():
+    """Each test starts with no stored packet sites in this process's
+    snapshot (app/core/packets.py): the snapshot is module state, and a
+    test that wrote sites must not hand them to the next one."""
+    from app.core import packets
+
+    packets.reset_cache()
+    yield
+    packets.reset_cache()
+
+
 def _run_alembic_upgrade(database_url: str) -> None:
     """Run `alembic upgrade head` programmatically against `database_url`.
 

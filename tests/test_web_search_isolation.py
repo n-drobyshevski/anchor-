@@ -47,6 +47,7 @@ APP = pathlib.Path("app")
 # 4a emptied this tuple when /search was deleted; 4c adds the entry the
 # phase-4 plan section 12 names.
 ALLOWED_SITES: tuple[tuple[str, str], ...] = (
+    ("app/research/search.py", "find_sites"),
     ("app/research/search.py", "find_urls"),
 )
 

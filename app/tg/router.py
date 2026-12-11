@@ -79,6 +79,7 @@ from app.core import memory as memory_core
 from app.core import menu_prompt
 from app.core import mood as mood_core
 from app.core import obligations as obligations_core
+from app.core import packets as packet_sites
 from app.core import pause
 from app.core import safety_events
 from app.core.prompt import load_persona, persona_path_for
@@ -126,6 +127,7 @@ from app.tg import menu
 from app.tg import notebook as notebook_ui
 from app.tg import obligations as obligations_ui
 from app.tg import orders as orders_ui
+from app.tg import packet_sites as packet_sites_ui
 from app.tg import planner as planner_ui
 from app.tg import proposals as proposals_ui
 from app.tg import research as research_ui
@@ -799,6 +801,11 @@ def build_router(
         web_sessions = None
         async with sessionmaker() as session:
             user_state = await get_state(session)
+            # The packet buttons' gates read this process's snapshot of
+            # the owner's packet sites (app/core/packets.py): reloaded
+            # here, so a menu never draws a packet another process just
+            # changed as it was.
+            await packet_sites.refresh(session, settings)
             wants_connection = section == "claude" or (section == "links" and not web)
             if wants_connection and settings.CLAUDE_ACCESS_ENABLED:
                 connection = await oauth_store.current_connection(session, clock)
@@ -2543,6 +2550,39 @@ def build_router(
 
         return run
 
+    def _menu_sites(packet: str):
+        """🌐 Сайты пакетов → a packet: its sites and open candidates, one
+        message with «➕» / «✖» (app/tg/packet_sites.py). Telegram only."""
+
+        async def run(message: Message, event_update: Update) -> None:
+            update_id = event_update.update_id
+            if not await _once(update_id):
+                return
+            await packet_sites_ui.send_list(
+                sessionmaker, message.bot, settings, chat_id=message.chat.id, packet=packet
+            )
+            await turn.mark_update_handled(
+                sessionmaker, clock=clock, update_id=update_id, text=f"[menu:sites_{packet}]"
+            )
+
+        return run
+
+    def _menu_sites_suggest(packet: str):
+        """«💡 Подобрать сайты» for a packet: queues a run
+        (app/research/site_suggest.py) and says so."""
+
+        async def run(message: Message, event_update: Update) -> None:
+            if not await _once(event_update.update_id):
+                return
+            async with sessionmaker() as session:
+                timezone = (await get_state(session)).timezone
+            reply = await packet_sites_ui.run_suggest(
+                sessionmaker, settings, clock, timezone=timezone, packet=packet
+            )
+            await _reply_once(message, event_update.update_id, reply)
+
+        return run
+
     async def _menu_hide_kb(message: Message, event_update: Update) -> None:
         del event_update  # a fixed reply, nothing to gate or store.
         await message.answer(HIDE_KB_REPLY, reply_markup=ReplyKeyboardRemove())
@@ -2808,6 +2848,8 @@ def build_router(
         "out": out,
         "in": resume,
         "hide_kb": _menu_hide_kb,
+        **{f"sites_{p}": _menu_sites(p) for p in menu.PACKETS},
+        **{f"sites_suggest_{p}": _menu_sites_suggest(p) for p in menu.PACKETS},
         "mem_confirm_on": _menu_memory_confirm(True),
         "mem_confirm_off": _menu_memory_confirm(False),
         "quiet_30m": _fixed(quiet, "quiet", "30m"),
@@ -3785,6 +3827,28 @@ def build_router(
             chat_id=callback.message.chat.id,
             message_id=callback.message.message_id,
             data=callback.data,
+        )
+
+    @router.callback_query(F.data.startswith(packet_sites_ui.PREFIX))
+    async def packet_site(callback: CallbackQuery) -> None:
+        """`ps:a|x:<candidate id>:<epoch>`, `ps:l:<packet>`, `ps:s:<packet>`
+        -- a packet site candidate's «➕» / «✖», «Все кандидаты» and
+        «Подобрать сайты» (app/tg/packet_sites.py). Refused from the web
+        chat, like `is:`: what research may read is decided in Telegram
+        (app/web/ingress.py's BLOCKED_CALLBACK_PREFIX is the first layer)."""
+        if getattr(callback.bot, "is_web_sink", False):
+            await callback.bot.answer_callback_query(callback.id, text=WEB_ONLY_REPLY)
+            return
+        await packet_sites_ui.handle_callback(
+            sessionmaker,
+            callback.bot,
+            settings,
+            clock,
+            callback_id=callback.id,
+            chat_id=callback.message.chat.id,
+            message_id=callback.message.message_id,
+            data=callback.data,
+            markup=getattr(callback.message, "reply_markup", None),
         )
 
     @router.callback_query(F.data.startswith("idle:u:"))

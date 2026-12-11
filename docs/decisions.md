@@ -5471,3 +5471,71 @@ gap's drafted note into the inbox).
 leaves one note changed without saying so, a line is written for a
 version of a note other than the one the model read, a draft cites web
 text, or «проверить» sends anything anywhere.
+
+## Packet sites the owner approves
+
+/study searches only inside a packet's allowlist, and until now that
+list was only Railway's `PACKET_FORUMS` / `PACKET_GUIDES` / `PACKET_REF`.
+A forums packet of reddit.com alone came back empty on the subscription's
+search, and the owner had to set seven sites by hand. The packets may now
+grow from the bot, behind `RESEARCH_SOURCES_ENABLED` (off by default; it
+needs `RESEARCH_ENABLED`).
+
+- **Owner-approved sources only.** A packet is its env list plus the sites
+  the owner added, minus the ones the owner removed (`packet_site`). A
+  site reaches the list only through a tap: «➕» in Telegram, «Добавить»
+  in the Mini App. Candidates come from two places, and neither adds
+  anything: a forums/guides/ref job whose search returned pages only off
+  its packet keeps those pages' hosts (a domain, never a URL; no model
+  call), and «Подобрать сайты» asks the research model for up to ten
+  sites. ✖ dismisses a candidate for good.
+- **Why no auto-add.** The allowlist is research's main defence: what a
+  job may fetch, and so which strangers' text reaches the distill. A
+  list that grew by itself would let the search engine (or a page that
+  games it, or a model's suggestion) decide where research reads, and a
+  site once added stays until removed. A tap costs the owner a second
+  and keeps that decision theirs.
+- **Proxy and archive sites are refused.** web.archive.org, archive.org,
+  archive.ph/today/is, webcache.googleusercontent.com, translate.goog,
+  translate.google.*, Yandex's translate and Turbo pages, r.jina.ai,
+  12ft.io and the like serve a copy of any site, so one of them in a
+  packet is every site in it. `domain_matches` admits subdomains, so a
+  parent of such a host (archive.org, googleusercontent.com, google.com)
+  is refused too. Every domain goes through the env lists' own
+  normaliser (`normalize_packet_domain`: lowercase, no scheme, path or
+  port, a dot) plus: not an IP, valid labels, no wildcard. Checked on the
+  way in and again at the tap.
+- **Caps.** Every packet at most 30 sites, `guides` at most 5 (its env
+  cap); at most 50 open candidates a packet (the least seen go); 3
+  «Подобрать сайты» runs a day, one at a time.
+- **What leaves for Anthropic.** «Подобрать сайты» is a searched call on
+  the research role (the subscription when RESEARCH_MODEL says so): the
+  packet's name and meaning, and the names of the owner's active research
+  topics -- the same names /interests already searches with. No chat,
+  memory, notes, journal or lens text. The search is not restricted to
+  any domain (finding new ones is the point). The answer is a list of
+  `{domain, why}`; each `why` is web-derived text, screened like a card
+  (injection and risk checks, no URL, no secret), cut to 120 characters,
+  shown to the owner and never given to the persona. It goes through the
+  subscription guard and waits for it like a research job
+  (SubscriptionBusy → `run_after`, dropped past MAX_DEFER); a second
+  sanctioned web-search call site, `find_sites`, sits next to
+  `find_urls`.
+- **Two processes, one list.** A job reads its packet from the database
+  when it starts and keeps that list for the whole run. The synchronous
+  gates (the menu, the idle planner, the messages) read a per-process
+  snapshot of the owner's stored changes, merged with Settings on every
+  read; it is re-read after every write, on every menu render and on
+  every heartbeat tick (each minute), so a change made in one process
+  reaches the other within a minute. Off, the packets are the env lists
+  exactly: turning the switch off is a clean rollback; the stored rows
+  stay unused.
+- **Data.** `packet_site`, `packet_candidate` and `site_suggest` are in
+  /export and emptied by /delete. Their debug views carry ids, statuses,
+  counts and times, never a domain or a packet (domains hint at what the
+  owner reads). Logs carry codes and counts, never a domain.
+
+**Wrong if:** a site joins a packet without a tap, a proxy or archive
+host (or its parent) passes the check, «Подобрать сайты» sends anything
+beyond the packet and topic names, or a running job's allowlist changes
+under it.

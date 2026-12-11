@@ -2498,6 +2498,168 @@ class InterestSuggestion(Base):
     )
 
 
+class PacketSite(Base):
+    """The owner's word on one domain of one /study packet
+    (app/core/packets.py; docs/decisions.md, "Packet sites the owner
+    approves").
+
+    `action` is `add` (the domain is in the packet though its env list,
+    PACKET_FORUMS / PACKET_GUIDES / PACKET_REF, does not name it) or
+    `remove` (the domain is out of the packet: an env domain the owner
+    took out, or an added one taken out again). A packet's effective
+    list is its env list minus the removed plus the added, env order
+    first -- only while RESEARCH_SOURCES_ENABLED is on; off, the env list
+    is the packet exactly, so turning it off is a clean rollback. One row
+    per (packet, domain): a new word replaces the old. PACKET_LENS is
+    env-only and never here.
+
+    Only a tap writes a row: the owner's add or remove in /menu or the
+    Mini App, or «➕» on a candidate. Never in a debug view: which sites
+    the owner reads says what they care about.
+    """
+
+    __tablename__ = "packet_site"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    packet: Mapped[str] = mapped_column(String, nullable=False)
+    domain: Mapped[str] = mapped_column(String, nullable=False)
+    action: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("packet", "domain", name="uq_packet_site_packet_domain"),
+        CheckConstraint("packet in ('forums', 'guides', 'ref')", name="ck_packet_site_packet"),
+        CheckConstraint("action in ('add', 'remove')", name="ck_packet_site_action"),
+        CheckConstraint(
+            "char_length(domain) between 3 and 253", name="ck_packet_site_domain_length"
+        ),
+    )
+
+
+class SiteSuggest(Base):
+    """One «Подобрать сайты» run for one packet (app/research/site_suggest.py).
+
+    The research role's model, with its web search, is asked for sites
+    that suit the packet's kind and the owner's saved topic names --
+    nothing else leaves -- and what survives validation is stored as
+    `packet_candidate` rows (origin `suggested`) pointing here. Counted
+    by `local_date` against `site_suggest.SUGGEST_PER_DAY`. `status` is
+    `queued` -> `done` | `failed`; `error_code` is a code, never a
+    message. `usd_cost` is the call's cost (also in `spend_ledger` under
+    `site_suggest`). A queued run waits for a busy Claude subscription
+    through its queue row's `run_after`.
+
+    `message_id` and `sent_at` are the run's one Telegram message (its
+    candidates with «➕» / «✖»); a `done` run with `sent_at` null was
+    held by quiet hours or a pause and goes out on a later tick. Its
+    debug view leaves out the packet and the message id.
+    """
+
+    __tablename__ = "site_suggest"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    packet: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String, nullable=False, default="queued", server_default=text("'queued'")
+    )
+    error_code: Mapped[str | None] = mapped_column(String)
+    local_date: Mapped[datetime.date] = mapped_column(Date, nullable=False)
+    usd_cost: Mapped[decimal.Decimal] = mapped_column(
+        Numeric(10, 6), nullable=False, default=decimal.Decimal("0"), server_default=text("0")
+    )
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    sent_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    finished_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("packet in ('forums', 'guides', 'ref')", name="ck_site_suggest_packet"),
+        CheckConstraint("status in ('queued', 'done', 'failed')", name="ck_site_suggest_status"),
+        CheckConstraint(
+            "message_id is null or sent_at is not null", name="ck_site_suggest_sent"
+        ),
+        Index("ix_site_suggest_local_date", "local_date"),
+    )
+
+
+class PacketCandidate(Base):
+    """A domain that might belong in a packet, waiting for the owner
+    (app/core/packets.py).
+
+    `origin` is `filtered` -- a search for one of this packet's jobs
+    returned a page on this domain, and the allowlist dropped it (no
+    model call; the host only, never a URL) -- or `suggested`, from a
+    «Подобрать сайты» run (`suggest_id`, SET NULL), with the model's
+    one-line `why` (web-derived text, screened and cut to 120 before it
+    is stored, and never put in front of the persona). `seen_count` and
+    `last_seen_at` order the candidates; at most
+    `packets.CANDIDATES_MAX` stay open per packet, the least seen and
+    oldest dropped.
+
+    `status` is `open` until a tap: `added` (the domain went into the
+    packet as a `packet_site` row) or `dismissed` (never offered again
+    for this packet). One row per (packet, domain). `epoch` is six
+    random base32 characters in every button's callback data
+    (`ps:<a|x>:<id>:<epoch>`), so a button from before /delete -- which
+    restarts the ids -- is stale rather than a tap on another domain.
+    Never in a debug view beyond states, counts and times.
+    """
+
+    __tablename__ = "packet_candidate"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    packet: Mapped[str] = mapped_column(String, nullable=False)
+    domain: Mapped[str] = mapped_column(String, nullable=False)
+    origin: Mapped[str] = mapped_column(String, nullable=False)
+    why: Mapped[str | None] = mapped_column(String)
+    seen_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
+    )
+    status: Mapped[str] = mapped_column(
+        String, nullable=False, default="open", server_default=text("'open'")
+    )
+    epoch: Mapped[str] = mapped_column(String, nullable=False, default=new_epoch)
+    suggest_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("site_suggest.id", ondelete="SET NULL")
+    )
+    first_seen_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_seen_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    decided_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("packet", "domain", name="uq_packet_candidate_packet_domain"),
+        CheckConstraint(
+            "packet in ('forums', 'guides', 'ref')", name="ck_packet_candidate_packet"
+        ),
+        CheckConstraint(
+            "origin in ('filtered', 'suggested')", name="ck_packet_candidate_origin"
+        ),
+        CheckConstraint(
+            "status in ('open', 'added', 'dismissed')", name="ck_packet_candidate_status"
+        ),
+        CheckConstraint(
+            "char_length(domain) between 3 and 253", name="ck_packet_candidate_domain_length"
+        ),
+        CheckConstraint(
+            "why is null or char_length(why) <= 120", name="ck_packet_candidate_why_length"
+        ),
+        CheckConstraint("seen_count >= 1", name="ck_packet_candidate_seen_count"),
+        CheckConstraint("epoch ~ '^[a-z2-7]{6}$'", name="ck_packet_candidate_epoch"),
+        CheckConstraint(
+            "(status = 'open') = (decided_at is null)", name="ck_packet_candidate_decided"
+        ),
+        Index("ix_packet_candidate_packet_status", "packet", "status"),
+    )
+
+
 class BackupLog(Base):
     """One encrypted-backup attempt (Phase 6 plan section 9.1; milestone
     6a's table only -- 6e writes and reads it).

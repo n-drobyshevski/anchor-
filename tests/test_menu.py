@@ -62,6 +62,7 @@ PARENT = {
     "order_weekday": "order_cadence",
     "packet_interest": "research",
     "packet_study": "research",
+    "sites": "research",
     "lens": "knowledge",
     "planner": "links",
     "claude": "links",
@@ -90,6 +91,7 @@ TITLE = {
     "research": menu.RESEARCH_TITLE,
     "packet_interest": menu.PACKET_TITLE,
     "packet_study": menu.PACKET_TITLE,
+    "sites": menu.SITES_TITLE,
     "knowledge": menu.KNOWLEDGE_TITLE,
     "lens": menu.LENS_TITLE,
     "links": menu.LINKS_TITLE,
@@ -103,7 +105,7 @@ TITLE = {
 }
 ALL_SECTIONS = tuple(PARENT) + (menu.MAIN_SECTION,)
 # The sections the web sink never shows: every button in them is Telegram only.
-TELEGRAM_ONLY_SECTIONS = ("lens", "claude", "models", *(f"model_{role}" for role in llm_models.ROLES))
+TELEGRAM_ONLY_SECTIONS = ("lens", "claude", "sites", "models", *(f"model_{role}" for role in llm_models.ROLES))
 
 
 def _settings(
@@ -147,6 +149,8 @@ def _settings(
         RECALL_ENABLED=recall,
         MEMORY_CONFIRM_ENABLED=memory_confirm,
         SKILLS_ENABLED=skills,
+        # The owner's packet sites ride on research here, as /web does.
+        RESEARCH_SOURCES_ENABLED=research,
         PACKET_FORUMS="reddit.com" if packets else "",
         PACKET_GUIDES="example.com" if packets else "",
         PACKET_REF="ru.wikipedia.org" if packets else "",
@@ -251,8 +255,9 @@ def _offered(section: str, settings: Settings = FULL, **kwargs) -> list[str]:
 
 def test_the_section_set():
     assert set(menu.SECTIONS) == set(ALL_SECTIONS)
-    # 17 before runtime model choice, plus 🧠 Модели and its 9 role cards.
-    assert len(menu.SECTIONS) == 27
+    # 17 before runtime model choice, plus 🧠 Модели and its 9 role cards,
+    # plus 🌐 Сайты пакетов.
+    assert len(menu.SECTIONS) == 28
     assert "mode" not in menu.SECTIONS and "vault" not in menu.SECTIONS
 
 
@@ -723,8 +728,32 @@ def test_research_layout():
         ["mn:s:packet_study", "mn:i:read"],
         ["mn:i:web"],
         ["mn:a:notes", "mn:i:card"],
+        ["mn:s:sites"],
         ["mn:s:main", "mn:x"],
     ]
+
+
+def test_research_has_no_sites_row_with_packet_sites_off():
+    rows = _offered("research", _settings(RESEARCH_SOURCES_ENABLED=False))
+    assert "sites_forums" not in rows
+    markup = _markup("research", _settings(RESEARCH_SOURCES_ENABLED=False))
+    assert ["mn:s:sites"] not in [[b.callback_data for b in row] for row in markup.inline_keyboard]
+    assert menu.section_exists("sites", _settings(RESEARCH_SOURCES_ENABLED=False)) is False
+
+
+def test_sites_layout_counts_each_packets_sites_and_names_no_domain():
+    text, markup = _render("sites")
+    rows = [[b.callback_data for b in row] for row in markup.inline_keyboard]
+    assert rows == [
+        ["mn:a:sites_forums", "mn:a:sites_suggest_forums"],
+        ["mn:a:sites_guides", "mn:a:sites_suggest_guides"],
+        ["mn:a:sites_ref", "mn:a:sites_suggest_ref"],
+        ["mn:s:research", "mn:x"],
+    ]
+    assert "forums 1 · guides 1 · ref 1" in text
+    assert "reddit.com" not in text
+    # Telegram only: the web sink never draws the section.
+    assert menu.section_exists("sites", FULL, web=True) is False
 
 
 def test_research_quota_hint_absent_until_the_counts_are_read():
@@ -1279,8 +1308,9 @@ def test_action_count_and_kinds():
     # 91 before runtime model choice (92 with PLANNER_FLOWS' «Потоки»,
     # 95 with board sync's status, preview and undo, 96 with recall's
     # «Найти в прошлом», 98 with memory confirmation's on/off, 99 with
-    # /web's «Поискать в сети»), plus a pick, ✏️ and ↩️ per role.
-    assert len(menu.ACTIONS) == 100 + 3 * len(llm_models.ROLES)
+    # /web's «Поискать в сети», 105 with the three packets' sites and
+    # «Подобрать сайты»), plus a pick, ✏️ and ↩️ per role.
+    assert len(menu.ACTIONS) == 106 + 3 * len(llm_models.ROLES)
     assert menu.KINDS == (menu.RUN, menu.PROMPT, menu.CONFIRM)
     for key, action in menu.ACTIONS.items():
         assert action.kind in menu.KINDS, key

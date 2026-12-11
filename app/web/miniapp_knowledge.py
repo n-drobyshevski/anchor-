@@ -31,6 +31,14 @@ screen lists the latest runs and the cards they left. Deciding a batch
 of suggested topics stays in the chat: each batch is bound to its
 Telegram message.
 
+**Сайты пакетов** (`/api/miniapp/research/sites...`, RESEARCH_ENABLED and
+RESEARCH_SOURCES_ENABLED, app/core/packets.py): per packet its effective
+sites, each marked env or added, with «убрать» (an env site is recorded
+as removed); a field to add one; its open candidates with «добавить» and
+«не предлагать»; and «Подобрать сайты». Every write is app/core/packets.py's
+own, with its checks (a proxy or archive site is refused, every packet
+has its cap).
+
 Logs carry event names and ids only: never a gap's titles or detail, a
 card, a topic or a URL.
 """
@@ -48,12 +56,15 @@ from app.core import clock as clock_module
 from app.core import checkin as checkin_core
 from app.core import garden_panel
 from app.core import interests as interests_core
+from app.core import packets as packet_sites
 from app.core.state import get_state
 from app.db.models import StudyCard, StudyJob
 from app.research import jobs as research_jobs
+from app.research import site_suggest
 from app.tg import garden as garden_ui
 from app.tg import interests as interests_ui
 from app.tg import lens as lens_ui
+from app.tg import packet_sites as packet_sites_ui
 from app.tg import research as research_ui
 from app.tg.menu import _lens_garden
 from app.web.http import _cookie_settings, _json, _read_body
@@ -66,6 +77,7 @@ RECENT_JOBS = 8
 TOPIC_MAX = 100
 QUERY_MAX = 200
 URL_MAX = 2000
+DOMAIN_MAX = 300
 
 
 def _garden_off(request: web.Request) -> web.Response | None:
@@ -369,7 +381,9 @@ async def get_research(request: web.Request) -> web.Response:
         topics = await interests_core.active_topics(session)
         cards, total = await cards_core.pending_page(session, page=0)
         recent = await _jobs_dto(session)
-    packets = [p for p in research_jobs.PACKETS if research_jobs.packet_domains(settings, p)]
+        # The packets as a job would search them now (app/core/packets.py).
+        lists = await packet_sites.effective(session, settings)
+    packets = [p for p in research_jobs.PACKETS if lists[p]]
     return _json(
         200,
         {
@@ -397,6 +411,7 @@ async def get_research(request: web.Request) -> web.Response:
             ],
             "cards_total": total,
             "jobs": recent,
+            "sites": packet_sites.writable(settings),
         },
     )
 
@@ -542,6 +557,164 @@ async def post_card(request: web.Request) -> web.Response:
     return _json(200, {"message": _CARD_MESSAGES[outcome]})
 
 
+# --- packet sites ------------------------------------------------------------------
+
+
+def _sites_off(request: web.Request) -> web.Response | None:
+    """404 while the owner's packet sites are off (the switch), like
+    research's own routes while research is off."""
+    if not request.app["settings"].RESEARCH_SOURCES_ENABLED:
+        return _json(404, {"error": "off"})
+    return None
+
+
+def _sites_text(outcome: packet_sites.Outcome, ok: str) -> str:
+    if outcome.code == packet_sites.OK:
+        return ok
+    if outcome.code == packet_sites.ALREADY:
+        return "Уже в пакете"
+    if outcome.code == packet_sites.NOT_LISTED:
+        return "Такого сайта в пакете нет"
+    return packet_sites_ui.DECIDE_TEXTS.get(outcome.code, packet_sites_ui.STALE)
+
+
+async def get_sites(request: web.Request) -> web.Response:
+    error = await _guard(request, "RESEARCH_ENABLED") or _sites_off(request)
+    if error is not None:
+        return error
+    settings, sessionmaker, clock, _bot = _cookie_settings(request)
+    async with sessionmaker() as session:
+        state = await get_state(session)
+        views = await packet_sites.overview(session, settings)
+        used = await site_suggest.used_today(session, clock_module.local_date(clock, state.timezone))
+    return _json(
+        200,
+        {
+            "packets": [
+                {
+                    "name": view.name,
+                    "cap": view.cap,
+                    "domains": [{"domain": d, "origin": origin} for d, origin in view.domains],
+                    "removed": list(view.removed),
+                    "candidates": [
+                        {
+                            "id": c.id,
+                            "epoch": c.epoch,
+                            "domain": c.domain,
+                            "origin": c.origin,
+                            "why": c.why,
+                            "seen": c.seen_count,
+                        }
+                        for c in view.candidates
+                    ],
+                }
+                for view in views
+            ],
+            "suggest": {"used": used, "limit": site_suggest.SUGGEST_PER_DAY},
+        },
+    )
+
+
+async def _sites_write(request: web.Request):
+    """The packet from the path and the JSON body, after the guards."""
+    error = await _write_guard(request, "RESEARCH_ENABLED") or _sites_off(request)
+    if error is not None:
+        return None, None, error
+    packet = request.match_info["packet"]
+    if packet not in packet_sites.PACKETS:
+        return None, None, _json(404, {"error": "not_found"})
+    body, error = await _read_body(request)
+    if error is not None:
+        return None, None, error
+    return packet, body, None
+
+
+async def post_site_add(request: web.Request) -> web.Response:
+    packet, body, error = await _sites_write(request)
+    if error is not None:
+        return error
+    raw = _text(body, "domain", DOMAIN_MAX)
+    if raw is None:
+        return _json(400, {"error": "bad_request"})
+    settings, sessionmaker, clock, _bot = _cookie_settings(request)
+    async with sessionmaker() as session:
+        outcome = await packet_sites.add_domain(
+            session, settings, packet=packet, raw=raw, now=clock.now_utc()
+        )
+    logger.info("packet site add from the mini app", extra={"event": "miniapp_site_add", "error_code": outcome.code})
+    if outcome.code in (packet_sites.INVALID, packet_sites.PROXY):
+        return _json(400, {"error": outcome.code, "message": _sites_text(outcome, "")})
+    if outcome.code not in (packet_sites.OK, packet_sites.ALREADY):
+        return _json(409, {"error": outcome.code, "message": _sites_text(outcome, "")})
+    return _json(200, {"message": _sites_text(outcome, "Добавлено"), "domain": outcome.domain})
+
+
+async def post_site_remove(request: web.Request) -> web.Response:
+    packet, body, error = await _sites_write(request)
+    if error is not None:
+        return error
+    raw = _text(body, "domain", DOMAIN_MAX)
+    if raw is None:
+        return _json(400, {"error": "bad_request"})
+    settings, sessionmaker, clock, _bot = _cookie_settings(request)
+    async with sessionmaker() as session:
+        outcome = await packet_sites.remove_domain(
+            session, settings, packet=packet, raw=raw, now=clock.now_utc()
+        )
+    logger.info("packet site remove from the mini app", extra={"event": "miniapp_site_remove", "error_code": outcome.code})
+    if outcome.code == packet_sites.INVALID:
+        return _json(400, {"error": outcome.code})
+    if outcome.code != packet_sites.OK:
+        return _json(409, {"error": outcome.code, "message": _sites_text(outcome, "")})
+    return _json(200, {"message": "Убрано"})
+
+
+async def post_site_suggest(request: web.Request) -> web.Response:
+    packet, _body, error = await _sites_write(request)
+    if error is not None:
+        return error
+    settings, sessionmaker, clock, _bot = _cookie_settings(request)
+    async with sessionmaker() as session:
+        await checkin_core.clear_awaiting(session)
+        timezone = (await get_state(session)).timezone
+    message = await packet_sites_ui.run_suggest(
+        sessionmaker, settings, clock, timezone=timezone, packet=packet
+    )
+    logger.info("site suggest from the mini app", extra={"event": "miniapp_site_suggest"})
+    return _json(200, {"message": message})
+
+
+async def post_candidate(request: web.Request) -> web.Response:
+    action = request.match_info["action"]
+    candidate_id = path_id(request)
+    if action not in ("add", "dismiss") or candidate_id is None:
+        return _json(404, {"error": "not_found"})
+    error = await _write_guard(request, "RESEARCH_ENABLED") or _sites_off(request)
+    if error is not None:
+        return error
+    body, error = await _read_body(request)
+    if error is not None:
+        return error
+    epoch = body.get("epoch")
+    if not isinstance(epoch, str) or not 0 < len(epoch) <= 16:
+        return _json(400, {"error": "bad_request"})
+    settings, sessionmaker, clock, _bot = _cookie_settings(request)
+    async with sessionmaker() as session:
+        outcome = await packet_sites.decide(
+            session,
+            settings,
+            candidate_id=candidate_id,
+            epoch=epoch,
+            action=packet_sites.TAP_ADD if action == "add" else packet_sites.TAP_DISMISS,
+            now=clock.now_utc(),
+        )
+    if outcome.code == packet_sites.STALE:
+        return _json(409, {"error": "stale"})
+    if outcome.code != packet_sites.OK:
+        return _json(409, {"error": outcome.code, "message": _sites_text(outcome, "")})
+    return _json(200, {"message": "Добавлено" if action == "add" else "Больше не предложу"})
+
+
 def register(app: web.Application) -> None:
     r = app.router
     r.add_get("/api/miniapp/garden", get_garden)
@@ -555,3 +728,8 @@ def register(app: web.Application) -> None:
     r.add_post("/api/miniapp/research/study", post_study)
     r.add_post("/api/miniapp/research/read", post_read)
     r.add_post("/api/miniapp/research/cards/{id}/{action}", post_card)
+    r.add_get("/api/miniapp/research/sites", get_sites)
+    r.add_post("/api/miniapp/research/sites/{packet}/add", post_site_add)
+    r.add_post("/api/miniapp/research/sites/{packet}/remove", post_site_remove)
+    r.add_post("/api/miniapp/research/sites/{packet}/suggest", post_site_suggest)
+    r.add_post("/api/miniapp/research/candidates/{id}/{action}", post_candidate)

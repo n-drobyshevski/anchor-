@@ -67,6 +67,8 @@ from app.db.models import (
     NotebookEntry,
     Obligation,
     Outbound,
+    PacketCandidate,
+    PacketSite,
     PersonaAmendment,
     PlannerAction,
     PlannerSnapshot,
@@ -74,6 +76,7 @@ from app.db.models import (
     ReviewProposal,
     SafetyEvent,
     Scene,
+    SiteSuggest,
     SkillDraft,
     SpendLedger,
     StandingOrder,
@@ -170,6 +173,14 @@ EXPORTED_MODELS = (
     # not a secret (it only makes an old button stale).
     InterestSuggestBatch,
     InterestSuggestion,
+    # Packet sites (app/core/packets.py): the owner's own additions to and
+    # removals from what research may search, the domains found off the
+    # list or suggested for them with what the owner decided, and the
+    # «Подобрать сайты» runs. Config and decisions of the owner's, and
+    # domains drawn from their own searches: theirs.
+    PacketSite,
+    SiteSuggest,
+    PacketCandidate,
     # P2: the cached agenda and (from P3) pending planner writes are user
     # data by the same reasoning as `outbound` and `safety_event` just
     # above. `planner_credential` is deliberately **not** here -- it

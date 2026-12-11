@@ -152,6 +152,8 @@ SAFE_EXTRA_KEYS: tuple[str, ...] = (
     # suggestion's text, packet or reason, a topic, a lens title or the
     # model's reply.
     "suggest_batch_id",
+    # «Подобрать сайты» (app/research/site_suggest.py): a run's id.
+    "site_suggest_id",
     # CW1: the code window (app/web/code_access.py, app/tg/vault.py) --
     # the window's row id and a route's HTTP status code; counts go under
     # "count"/"bytes"/"dropped", refusals under "reason"/"error_code".

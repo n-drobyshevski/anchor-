@@ -13,6 +13,7 @@ vault_file -> memory, lens_round -> weekly_review / lens_version / idle_run,
 review_proposal -> lens_round, notebook_entry -> lens_round,
 lens_gap -> lens_garden_run -> idle_run / lens_version,
 interest_suggestion -> interest_suggest_batch / interest_topic,
+packet_candidate -> site_suggest,
 study_job -> lens_gap, study_card -> echo_changeset -> lens_gap / study_job /
 lens_gap_draft, lens_gap_draft -> lens_gap,
 vault_file -> vault_hold) or belongs
@@ -215,6 +216,15 @@ PURGED_TABLES = (
     # interest_topic in the same statement.
     "interest_suggestion",
     "interest_suggest_batch",
+    # Packet sites (app/core/packets.py): the owner's additions to and
+    # removals from research's packets, the candidate domains drawn from
+    # their searches, and the «Подобрать сайты» runs, child-first
+    # (packet_candidate -> site_suggest, SET NULL). Domains hint at the
+    # owner's interests, so they go too: after /delete the packets are
+    # the env lists again.
+    "packet_site",
+    "packet_candidate",
+    "site_suggest",
     "backup_log",
     # P2: the planner link. planner_credential holds live OAuth tokens --
     # "delete all my data" purging them is the same call plan section
