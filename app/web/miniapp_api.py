@@ -38,6 +38,7 @@ from aiohttp import web
 
 from app.config import Settings
 from app.core import access_windows, memory_confirm, recall, skills, turn
+from app.core import claude_write_limits as write_limits
 from app.core import checkin as checkin_core
 from app.core.state import get_state
 from app.llm import anthropic_api, claude_sub
@@ -676,6 +677,44 @@ async def post_checkin_start(request: web.Request) -> web.Response:
     return _json(200, {"ok": True})
 
 
+async def post_claude_lift(request: web.Request) -> web.Response:
+    """Lift Claude's write caps for `hours` (1..24), the same
+    `lift_and_push` as `/claude limits off`. 404 while Claude access is
+    off."""
+    error = await _guard(request, "CLAUDE_ACCESS_ENABLED")
+    if error is not None:
+        return error
+    body, error = await _read_body(request)
+    if error is not None:
+        return error
+    hours = body.get("hours", write_limits.LIFT_DEFAULT_HOURS)
+    if isinstance(hours, bool) or not isinstance(hours, int):
+        return _json(400, {"error": "bad_request"})
+    if not 1 <= hours <= write_limits.LIFT_MAX_HOURS:
+        return _json(422, {"error": "invalid", "detail": "out_of_range"})
+    retry = request.app["web_rate_limiter"].check_panel_write()
+    if retry is not None:
+        return _rate_limited(retry)
+    settings, sessionmaker, clock, _bot = _cookie_settings(request)
+    async with sessionmaker() as session:
+        until, pushed = await write_limits.lift_and_push(session, settings, clock, hours)
+    _hub(request).publish_invalidate("state")
+    return _json(200, {"until": _iso(until), "vault_pending": pushed is False})
+
+
+async def post_claude_restore(request: web.Request) -> web.Response:
+    """Put Claude's write caps back before the lift ends
+    (`/claude limits on`)."""
+    error = await _write_guard(request, "CLAUDE_ACCESS_ENABLED")
+    if error is not None:
+        return error
+    settings, sessionmaker, clock, _bot = _cookie_settings(request)
+    async with sessionmaker() as session:
+        _until, pushed = await write_limits.lift_and_push(session, settings, clock, None)
+    _hub(request).publish_invalidate("state")
+    return _json(200, {"until": None, "vault_pending": pushed is False})
+
+
 def register(app: web.Application) -> None:
     """Called from app/web/miniapp.py's setup_miniapp."""
     r = app.router
@@ -695,6 +734,8 @@ def register(app: web.Application) -> None:
     r.add_post("/api/miniapp/access/{kind}/extend", post_extend)
     r.add_post("/api/miniapp/access/{kind}/close", post_close)
     r.add_post("/api/miniapp/checkin/start", post_checkin_start)
+    r.add_post("/api/miniapp/claude-limits/lift", post_claude_lift)
+    r.add_post("/api/miniapp/claude-limits/restore", post_claude_restore)
     r.add_get("/api/miniapp/models", get_models)
     r.add_post("/api/miniapp/models/{role}/reset", post_model_reset)
     r.add_post("/api/miniapp/models/{role}", post_model)

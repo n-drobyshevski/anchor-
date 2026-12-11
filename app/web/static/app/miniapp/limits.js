@@ -1,13 +1,16 @@
 // Лимиты: balance, the Claude subscription's windows, today's spend
 // against the caps, web search, the daily quotas and Claude's write
-// caps. Read-only, from the browser UI's own
-// GET /api/usage and GET /api/usage/openrouter (app/web/panels/usage.py).
+// caps. Read from the browser UI's own GET /api/usage and
+// GET /api/usage/openrouter (app/web/panels/usage.py); the one write is
+// lifting Claude's write caps for a few hours (app/web/miniapp_api.py).
 // OpenRouter is asked separately, so a slow OpenRouter never holds the
 // rest of the screen back.
 import { html } from '../html.js';
-import { get } from './api.js';
+import { useState } from '../../vendor/hooks.module.js';
+import { get, post, failText } from './api.js';
 import { useLoad } from './load.js';
-import { Loading, ddmm, hhmm } from './ui.js';
+import { haptic } from './tg.js';
+import { Loading, ddmm, hhmm, say } from './ui.js';
 
 export function usd(value) {
   if (value === null || value === undefined) return '—';
@@ -111,13 +114,52 @@ function Subscription({ sub, tz }) {
   </section>`;
 }
 
+// Lift Claude's write caps for a few hours (a big rewrite of many
+// notes), or put them back early. The caps come back by themselves.
+function ClaudeLift({ lift, tz, reload }) {
+  const [busy, setBusy] = useState(false);
+  async function send(path, body, ok) {
+    setBusy(true);
+    const res = await post(path, body);
+    setBusy(false);
+    if (!res.ok) {
+      haptic('error');
+      say(failText(res));
+      return;
+    }
+    haptic('success');
+    say(res.data && res.data.vault_pending ? `${ok}; хранилище подхватит позже` : ok);
+    await reload();
+  }
+  if (lift.until) {
+    return html`<div class="row">
+      <span class="row-text">Лимиты сняты<span class="row-sub">до <span class="mono">${when(lift.until, tz)}</span>, потом вернутся сами</span></span>
+      <span class="row-end">
+        <button class="btn" disabled=${busy} onClick=${() => send('/api/miniapp/claude-limits/restore', {}, 'Лимиты вернулись')}>Вернуть</button>
+      </span>
+    </div>`;
+  }
+  const hours = [lift.default_hours, 6, lift.max_hours].filter((h, i, all) => h <= lift.max_hours && all.indexOf(h) === i);
+  return html`<div class="row">
+    <span class="row-text">Снять лимиты<span class="row-sub">на время, для большой правки</span></span>
+    <span class="row-end">
+      ${hours.map(
+        (h) => html`<button key=${h} class="btn ghost" disabled=${busy}
+          onClick=${() => send('/api/miniapp/claude-limits/lift', { hours: h }, `Лимиты сняты на ${h} ч`)}>${h} ч</button>`,
+      )}
+    </span>
+  </div>`;
+}
+
 export function Limits() {
   const main = useLoad(get, ['/api/usage']);
   const router = useLoad(get, ['/api/usage/openrouter']);
+  const reload = main.reload;
   if (!main.data) return main.failed ? html`<div class="note">Не загрузилось</div>` : html`<${Loading} />`;
   const [usage] = main.data;
   const routerData = router.data ? router.data[0] : router.failed ? { available: false } : null;
   const { spend, search, quotas, claude } = usage;
+  const lift = usage.claude_lift;
   const windowUsd = spend.history.reduce((sum, day) => sum + day.usd, 0);
 
   return html`
@@ -158,12 +200,13 @@ export function Limits() {
     html`<section class="stack">
       <div class="label">Записи Claude</div>
       <div class="list">
+        ${lift && html`<${ClaudeLift} lift=${lift} tz=${usage.timezone} reload=${reload} />`}
         ${claude.map(
           (c) => html`<${Gauge} key=${c.key} label=${c.label} sub=${c.window === 'hour' ? 'за час' : 'за день'}
             used=${c.used} limit=${c.limit} fmt=${c.unit === 'bytes' ? bytes : String} />`,
         )}
       </div>
-      <div class="note">Менять потолки — /claude limits в чате.</div>
+      <div class="note">${lift && lift.until ? 'Пока лимиты сняты, потолки на максимуме, счётчики обнулены.' : 'Менять потолки — /claude limits в чате.'}</div>
     </section>`}
   `;
 }

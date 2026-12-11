@@ -285,7 +285,7 @@ async def update_note(
     base_hash: str,
 ) -> dict:
     body_bytes = new_body.encode("utf-8")
-    caps = await limits.effective(session)
+    caps = await limits.effective(session, clock)
     row = await _open_changeset(session, clock, connection_id, caps)
     try:
         if len(body_bytes) > limits.BYTES_PER_FILE:
@@ -319,7 +319,7 @@ async def create_note(
     title: str,
     body: str,
 ) -> dict:
-    caps = await limits.effective(session)
+    caps = await limits.effective(session, clock)
     row = await _open_changeset(session, clock, connection_id, caps)
     try:
         filename = sanitize_title(title)
@@ -361,7 +361,7 @@ async def rename_note(
     new_path: str,
     base_hash: str,
 ) -> dict:
-    caps = await limits.effective(session)
+    caps = await limits.effective(session, clock)
     row = await _open_changeset(session, clock, connection_id, caps)
     try:
         # Rev. 3: a rename spends its own budget (moves), never the
@@ -507,7 +507,7 @@ async def undo_changeset(
     if row is None or row.connection_id != connection_id or row.kind != "write" or row.undone_at is not None:
         raise Refused("no_such_changeset")
     count = await _hour_count(session, clock, connection_id, "undo")
-    if count >= (await limits.effective(session)).undos_per_hour:
+    if count >= (await limits.effective(session, clock)).undos_per_hour:
         raise Refused("cap_undos")
     try:
         result = await client.undo_changeset(row.vault_ref)

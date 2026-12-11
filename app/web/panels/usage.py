@@ -133,7 +133,7 @@ async def _quotas(session, settings, clock, timezone: str, limiter: WebRateLimit
 async def _claude_dto(session, settings, clock) -> list[dict] | None:
     if not settings.CLAUDE_ACCESS_ENABLED:
         return None
-    current = (await write_limits.effective(session)).as_dict()
+    current = (await write_limits.effective(session, clock)).as_dict()
     used = await claude_usage(session, clock)
     return [
         {
@@ -147,6 +147,19 @@ async def _claude_dto(session, settings, clock) -> list[dict] | None:
         for key in write_limits.SPECS
         if key in used
     ]
+
+
+async def _claude_lift_dto(session, settings, clock) -> dict | None:
+    """Whether Claude's write caps are lifted for now (`/claude limits
+    off`), and until when. None while Claude access is off."""
+    if not settings.CLAUDE_ACCESS_ENABLED:
+        return None
+    until = await write_limits.lifted_until(session, clock)
+    return {
+        "until": until.isoformat() if until is not None else None,
+        "default_hours": write_limits.LIFT_DEFAULT_HOURS,
+        "max_hours": write_limits.LIFT_MAX_HOURS,
+    }
 
 
 async def _searches_since(session, since) -> int:
@@ -230,6 +243,7 @@ async def _usage_dto(session, settings, clock, limiter: WebRateLimiter) -> dict:
         },
         "quotas": await _quotas(session, settings, clock, timezone, limiter),
         "claude": await _claude_dto(session, settings, clock),
+        "claude_lift": await _claude_lift_dto(session, settings, clock),
         "search": await _search_dto(session, settings, clock, timezone, history),
         "anthropic": _anthropic_dto(history),
         "subscription": await _subscription_dto(session, settings, clock, timezone),
