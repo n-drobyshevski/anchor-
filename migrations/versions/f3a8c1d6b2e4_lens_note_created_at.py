@@ -18,7 +18,7 @@ own birth time, which `updated_at` (moved by every edit) is not.
 Reversible: the downgrade drops the column and the view's column.
 
 Revision ID: f3a8c1d6b2e4
-Revises: c8f2a6d4e1b9
+Revises: e1a7c3f9b2d4
 Create Date: 2026-12-11 21:00:00.000000
 
 """
@@ -29,7 +29,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = 'f3a8c1d6b2e4'
-down_revision: Union[str, Sequence[str], None] = 'c8f2a6d4e1b9'
+down_revision: Union[str, Sequence[str], None] = 'e1a7c3f9b2d4'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

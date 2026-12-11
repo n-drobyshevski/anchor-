@@ -15,7 +15,7 @@ from tests.test_vault_notes_migration import (  # noqa: F401
     scratch_database,
 )
 
-BEFORE = "c8f2a6d4e1b9"
+BEFORE = "e1a7c3f9b2d4"
 AFTER = "f3a8c1d6b2e4"
 NOTE = (
     "INSERT INTO vault_file (id, path, role, note_class) VALUES (1, 'Lens/A.md', 'note', 'knowledge')",
