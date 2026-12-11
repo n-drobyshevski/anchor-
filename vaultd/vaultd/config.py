@@ -1,8 +1,9 @@
 """vaultd's configuration: a handful of environment variables and constants.
 
 The environment carries only what differs per deploy -- credentials,
-the vault's name, paths, and the one switch that turns the code routes
-on (`VAULT_CODE_ACCESS`, off unless set). Every limit that protects the vault is a code
+the vault's name, paths, and the two switches that turn a route family
+on (`VAULT_CODE_ACCESS` for the code routes, `VAULT_LENS_LINKS` for
+Echo's footer line in lens notes; each off unless set). Every limit that protects the vault is a code
 constant or a default instead, so no deploy (and no pasted variable)
 can widen it: the body cap, the frontmatter cap, the note size cap and
 the restart backoff are all here, not in the environment. The only
@@ -110,6 +111,17 @@ STREAM_FILES_PER_CHANGESET = 12
 STREAM_CHANGESETS_PER_DAY = 6
 STREAM_KEY_MAX_CHARS = 120
 
+# Echo's footer line in two lens notes (lens_links.py, `POST
+# /v1/echo/links`, dark unless VAULT_LENS_LINKS is on): one garden
+# `link` gap applied is one changeset of two files, under this
+# purpose's own daily cap -- above the bot's LENS_APPLY_PER_DAY (at
+# most 10) plus replays -- never spending the inbox writer's budget,
+# nor it this one's. A garden draft («набросать») is an inbox note,
+# and shares ECHO_CHANGESETS_PER_DAY with research adoptions.
+LENS_LINK_CHANGESETS_PER_DAY = 10
+LENS_LINK_FILES_PER_CHANGESET = 2
+LINK_REASON_MAX_CHARS = 200
+
 # Footer link pruning (prune.py): one apply edits at most this many
 # notes, as one Echo changeset (writer `echo`, purpose `prune`).
 PRUNE_MAX_FILES = 500
@@ -151,6 +163,8 @@ class Config:
     undo_root: Path
     # VAULT_CODE_ACCESS: the code routes exist only when this is on.
     code_access: bool = False
+    # VAULT_LENS_LINKS: `POST /v1/echo/links` exists only when this is on.
+    lens_links: bool = False
 
     @property
     def tmp_path(self) -> Path:
@@ -182,6 +196,7 @@ def from_env(env: Mapping[str, str]) -> Config:
         port=int(port_raw),
         undo_root=Path(get("VAULT_UNDO_ROOT", DEFAULT_UNDO_ROOT) or DEFAULT_UNDO_ROOT),
         code_access=switch_on(get("VAULT_CODE_ACCESS")),
+        lens_links=switch_on(get("VAULT_LENS_LINKS")),
     )
 
 

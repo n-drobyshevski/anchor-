@@ -62,4 +62,5 @@ async def test_status_with_the_token(client) -> None:
         "last_exit_code",
         "running_since",
         "code_access",
+        "lens_links",
     }

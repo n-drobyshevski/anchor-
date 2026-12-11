@@ -17,7 +17,8 @@ gets a bare 401.
 - 409: a board that changed since the caller read it, a prune plan
   that no longer matches, or, on the code routes, `settings_unusable`
   (below).
-- 412: compare-and-swap failed (see store.py).
+- 412: compare-and-swap failed (see store.py) -- on `POST
+  /v1/echo/links`, for either of its two notes.
 - 422: a file in Anchor's own folders that is not UTF-8. It is Anchor's
   scope, so it exists as far as the bot is concerned, but it cannot be
   returned as text.
@@ -42,6 +43,13 @@ rides in a query string, and:
   only in the wrong case, so a `never_folders` rule may not be applied
   and nothing is served.
 
+**Echo's footer line** (`POST /v1/echo/links`, lens_links.py) exists
+only when `VAULT_LENS_LINKS` is on, registered like the code routes.
+On, a body that is not exactly `{notes: [{path, if_sha256} x2], reason,
+changeset}` is 400 `bad_body` (a path `paths.parse_rel` refuses is
+`malformed_path`); a missing note 404; a note that changed 412; every
+other refusal the bare 403, its reason in the log only.
+
 **Logs** carry the method, the route template (`/v1/file`, never the
 query), the status and the latency, and for the code tree the entry
 count. Never a path, a root or content.
@@ -60,7 +68,7 @@ from typing import Any, Callable, Protocol
 
 from aiohttp import web
 
-from vaultd import boards, classes, code, echo, frontmatter, graph, knowledge, paths, prune, streams
+from vaultd import boards, classes, code, echo, frontmatter, graph, knowledge, lens_links, paths, prune, streams
 from vaultd import limits as limits_mod
 from vaultd.config import BODY_MAX_BYTES, CODE_ROOTS_MAX, ECHO_UNDOS_PER_HOUR, NOTE_MAX_BYTES
 from vaultd.manifest import Manifest
@@ -87,6 +95,7 @@ TOKEN_KEY = web.AppKey("token", bytes)
 UNDO_KEY = web.AppKey("undo_store", UndoStore)
 CLOCK_KEY = web.AppKey("clock", object)
 CODE_ACCESS_KEY = web.AppKey("code_access", bool)
+LENS_LINKS_KEY = web.AppKey("lens_links", bool)
 
 
 def _refused() -> web.Response:
@@ -164,11 +173,16 @@ async def healthz(request: web.Request) -> web.Response:
 
 
 async def status(request: web.Request) -> web.Response:
-    """The supervisor's snapshot, plus `code_access`: whether the code
-    routes exist (VAULT_CODE_ACCESS), so the bot can say which switch
-    is off instead of guessing from a 404."""
+    """The supervisor's snapshot, plus `code_access` and `lens_links`:
+    whether the code routes (VAULT_CODE_ACCESS) and Echo's footer-line
+    route (VAULT_LENS_LINKS) exist, so the bot can say which switch is
+    off instead of guessing from a 404."""
     return web.json_response(
-        {**request.app[STATUS_KEY].snapshot(), "code_access": request.app[CODE_ACCESS_KEY]}
+        {
+            **request.app[STATUS_KEY].snapshot(),
+            "code_access": request.app[CODE_ACCESS_KEY],
+            "lens_links": request.app[LENS_LINKS_KEY],
+        }
     )
 
 
@@ -633,6 +647,79 @@ async def put_echo_stream(request: web.Request) -> web.Response:
     return web.json_response({"name": name, "sha256": sha, "changed": True})
 
 
+async def post_echo_links(request: web.Request) -> web.Response:
+    """`POST /v1/echo/links` (lens_links.py): one line in the «## Связи»
+    footer of each of two lens notes, so they link each other, as one
+    Echo changeset (`purpose: lens_link`). Body `{notes: [{path,
+    if_sha256}, {path, if_sha256}], reason, changeset}`; the answer
+    `{files, written: [{path, sha256}], replayed}`. `files: 0` when both
+    notes already link each other (nothing written, no changeset). A
+    replayed changeset id answers what it recorded and writes nothing.
+    The log line carries the count only: never a path, title or reason."""
+    try:
+        raw = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return _json_error("bad_body", 400)
+    body = _parse_json_body(raw, frozenset({"notes", "reason", "changeset"}))
+    if body is None:
+        return _json_error("bad_body", 400)
+    notes_raw, reason, changeset = body["notes"], body["reason"], body["changeset"]
+    if not isinstance(reason, str) or not isinstance(notes_raw, list) or len(notes_raw) != 2:
+        return _json_error("bad_body", 400)
+    if not (isinstance(changeset, str) and _CHANGESET_RE.match(changeset)):
+        return _json_error("bad_body", 400)
+    notes: list[tuple[str, str]] = []
+    for item in notes_raw:
+        item = _parse_json_body(item, frozenset({"path", "if_sha256"}))
+        if item is None or not isinstance(item["path"], str):
+            return _json_error("bad_body", 400)
+        if not (isinstance(item["if_sha256"], str) and _SHA_RE.match(item["if_sha256"])):
+            return _json_error("bad_body", 400)
+        try:
+            notes.append((paths.parse_rel(item["path"]), item["if_sha256"]))
+        except paths.Malformed:
+            return _json_error("malformed_path", 400)
+
+    store = request.app[STORE_KEY]
+    undo_store = request.app[UNDO_KEY]
+    now = lambda: _now_iso(request.app[CLOCK_KEY])  # noqa: E731
+    async with request.app[LOCK_KEY]:
+        try:
+            replay = await asyncio.to_thread(undo_store.lens_link_replay, changeset)
+        except CapExceeded as exc:
+            _log_refused(request, exc.reason)
+            return _refused()
+        if replay is not None:
+            logger.info("echo_write", extra={"event": "lens_link_replayed", "count": len(replay)})
+            return web.json_response({"files": len(replay), "written": replay, "replayed": True})
+        try:
+            edits = await asyncio.to_thread(lens_links.plan, store, notes, reason, now=now)
+            if edits:
+                await asyncio.to_thread(undo_store.precheck_lens_link, changeset, len(edits))
+            written = await asyncio.to_thread(lens_links.perform, store, edits)
+        except (knowledge.Refused, CapExceeded) as exc:
+            _log_refused(request, exc.reason)
+            return _refused()
+        except Missing:
+            _log_refused(request, "missing")
+            return web.json_response(_NOT_FOUND, status=404)
+        except Conflict:
+            return _json_error("precondition_failed", 412)
+        except OSError:
+            return _json_error("io_error", 500)
+        if written:
+            entries = [FileEntry(rel, pre, sha) for rel, pre, sha in written]
+            await asyncio.to_thread(undo_store.append_lens_link, changeset, entries)
+    logger.info("echo_write", extra={"event": "lens_link_put", "count": len(written)})
+    return web.json_response(
+        {
+            "files": len(written),
+            "written": [{"path": rel, "sha256": sha} for rel, _pre, sha in written],
+            "replayed": False,
+        }
+    )
+
+
 def _read_boards(store: Store, subs: bool = False, titles: bool = False, lanes: bool = False, modified: bool = False) -> list[dict]:
     rules = classes.load_rules(store.vault_path)
     out = []
@@ -1009,6 +1096,7 @@ def make_app(
     undo_store: UndoStore,
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     code_access: bool = False,
+    lens_links: bool = False,
 ) -> web.Application:
     app = web.Application(
         middlewares=[log_requests, require_token],
@@ -1023,6 +1111,7 @@ def make_app(
     app[UNDO_KEY] = undo_store
     app[CLOCK_KEY] = clock
     app[CODE_ACCESS_KEY] = code_access
+    app[LENS_LINKS_KEY] = lens_links
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/v1/status", status)
     app.router.add_get("/v1/manifest", manifest)
@@ -1048,4 +1137,6 @@ def make_app(
     if code_access:
         app.router.add_post("/v1/code/tree", post_code_tree)
         app.router.add_post("/v1/code/file", post_code_file)
+    if lens_links:
+        app.router.add_post("/v1/echo/links", post_echo_links)
     return app

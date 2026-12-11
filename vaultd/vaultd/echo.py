@@ -30,8 +30,10 @@ before a byte is written:
 4. **Create-only.** `os.link` onto the target (store.py), trying
    `name`, then `name 2` up to `name 9`, all under the lock; a name
    taken nine times over (`name`, then `name 2` to `name 9`) is
-   `name_taken`. There is no Echo update,
-   rename or delete: only undo removes what Echo wrote.
+   `name_taken`. This route has no update,
+   rename or delete: only undo removes what it wrote. Echo's one edit
+   of an existing note is lens_links.py's footer line in two lens
+   notes, a route of its own behind `VAULT_LENS_LINKS`.
 5. **Only the inbox's own missing folders** are created (say, `Echo`
    and `Echo/Inbox` on the first adoption), each a safe segment, with
    no symlink on the way, and recorded in the changeset so undo removes

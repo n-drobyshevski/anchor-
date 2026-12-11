@@ -63,6 +63,8 @@ from vaultd.config import (
     BOARD_CHANGESETS_PER_DAY,
     ECHO_CHANGESETS_PER_DAY,
     ECHO_FILES_PER_CHANGESET,
+    LENS_LINK_CHANGESETS_PER_DAY,
+    LENS_LINK_FILES_PER_CHANGESET,
     STREAM_CHANGESETS_PER_DAY,
     STREAM_FILES_PER_CHANGESET,
     TASK_BOARDS_MAX,
@@ -80,8 +82,9 @@ WRITERS = (CLAUDE, ECHO)
 # What an Echo changeset was for, when not the inbox (`meta.purpose`).
 PURPOSE_STREAMS = "streams"
 PURPOSE_BOARDS = "boards"
+PURPOSE_LENS_LINK = "lens_link"
 # Purposes with a budget of their own: the inbox writer's does not count them.
-_OWN_BUDGET = (PURPOSE_STREAMS, PURPOSE_BOARDS)
+_OWN_BUDGET = (PURPOSE_STREAMS, PURPOSE_BOARDS, PURPOSE_LENS_LINK)
 
 
 def utc_now() -> datetime:
@@ -159,6 +162,14 @@ REFUSAL_REASONS = frozenset(
         "plan_changed",
         "prune_config",
         "prune_too_large",
+        # lens_links.py: Echo's footer line in two lens notes
+        "not_lens",
+        "reason_bad",
+        "same_note",
+        "title_unlinkable",
+        "link_unresolvable",
+        "graph_config_invalid",
+        "cap_lens_link",
     }
 )
 
@@ -193,7 +204,8 @@ class ChangeSummary:
     undone: bool
     files: list[dict] = field(default_factory=list)
     writer: str = CLAUDE
-    # What an Echo changeset was for: None (the inbox), "prune", "streams" or "boards".
+    # What an Echo changeset was for: None (the inbox), "prune", "streams",
+    # "boards" or "lens_link".
     purpose: str | None = None
 
     def as_json(self) -> dict:
@@ -525,6 +537,49 @@ class UndoStore:
             raise CapExceeded("changeset_kind_mismatch")
         if meta.get("content_files", 0) + 1 > TASK_BOARDS_MAX:
             raise CapExceeded("cap_boards")
+
+    def precheck_lens_link(self, changeset_id: str, n_files: int) -> None:
+        """The footer line's caps (lens_links.py), before any byte is
+        written: a new changeset needs room under
+        LENS_LINK_CHANGESETS_PER_DAY (rolling 24h, this purpose's
+        changesets only) and holds at most LENS_LINK_FILES_PER_CHANGESET
+        files; an existing id must be Echo's own lens-link changeset (a
+        replay never reaches here: `lens_link_replay` answers it)."""
+        self.sweep()
+        meta = self._read_meta(changeset_id)
+        if meta is None:
+            if self._count_echo_day(PURPOSE_LENS_LINK) >= LENS_LINK_CHANGESETS_PER_DAY:
+                raise CapExceeded("cap_lens_link")
+            current = 0
+        else:
+            if _writer(meta) != ECHO or meta.get("purpose") != PURPOSE_LENS_LINK:
+                raise CapExceeded("changeset_writer_mismatch")
+            current = meta.get("content_files", 0)
+        if current + n_files > LENS_LINK_FILES_PER_CHANGESET:
+            raise CapExceeded("cap_lens_link")
+
+    def append_lens_link(self, changeset_id: str, entries: list[FileEntry]) -> None:
+        """Record one footer-line write (lens_links.py): both notes as
+        they were, in one Echo changeset, `purpose: lens_link`, so
+        `/v1/undo?writer=echo` puts both back, each under its own
+        compare-and-swap. Callers must have called `precheck_lens_link`
+        first, under the same lock."""
+        self._append_files(
+            changeset_id, "write", entries, "content_files", len(entries), ECHO, purpose=PURPOSE_LENS_LINK
+        )
+
+    def lens_link_replay(self, changeset_id: str) -> list[dict] | None:
+        """The files a footer-line changeset already wrote (`[{path,
+        sha256}]`) -- the bot retrying a request whose answer it lost --
+        or None if the id is new. Any other writer's or purpose's
+        changeset under the id is refused."""
+        self.sweep()
+        meta = self._read_meta(changeset_id)
+        if meta is None:
+            return None
+        if _writer(meta) != ECHO or meta.get("purpose") != PURPOSE_LENS_LINK:
+            raise CapExceeded("changeset_writer_mismatch")
+        return [{"path": f["path"], "sha256": f.get("written_sha256")} for f in meta["files"]]
 
     def append_board(self, changeset_id: str, entry: FileEntry) -> None:
         """Record one board write (boards.py) with the board as it was, so
