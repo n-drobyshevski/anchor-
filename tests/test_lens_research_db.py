@@ -464,11 +464,12 @@ async def test_the_garden_rechecks_and_resolves_researched_gaps(sessionmaker):
     g = await _garden(sessionmaker)
     await _request(sessionmaker, g["missing"])
     await _request(sessionmaker, g["tension"])
+    import app.core.lens_graph as lens_graph
+
     async with sessionmaker() as session:
         known = await lens.known_gaps(session)
+        analysis = lens_graph.recheck_analysis(await lens.garden_view(session))
     by_id = {gap.id: gap for gap in known}
-
-    import app.core.lens_graph as lens_graph
 
     # The missing note now exists (PASS); the tension still holds (FAIL).
     original = lens_graph.recheck
@@ -477,7 +478,7 @@ async def test_the_garden_rechecks_and_resolves_researched_gaps(sessionmaker):
             lens_graph.PASS if kind == "missing_note" else lens_graph.FAIL
         )
         resolved, reopened, live = lens_garden.recheck_known(
-            [by_id[g["missing"]], by_id[g["tension"]]], None
+            [by_id[g["missing"]], by_id[g["tension"]]], analysis
         )
     finally:
         lens_graph.recheck = original

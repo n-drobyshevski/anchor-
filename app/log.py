@@ -163,6 +163,15 @@ SAFE_EXTRA_KEYS: tuple[str, ...] = (
     # under "event", a provider failure's exception type under
     # "error_code"; never a title, the line, a body or a path.
     "lens_gap_draft_id",
+    # How a garden tap found its gap's notes (app/vault/lens.py's
+    # `DraftNotes`, logged by app/core/lens_assist.py): the ids the gap
+    # stored, how many are still lens notes, how many found ones the
+    # vault pass has not hashed, how many were found by title under a
+    # new id. Counts only; never a title, an alias or a path.
+    "ids_stored",
+    "ids_found",
+    "ids_without_sha",
+    "remapped",
 )
 
 

@@ -3111,7 +3111,11 @@ class LensGap(Base):
 
     `garden_run_id` is the run that last raised or reopened it (CASCADE).
     `note_ids` are `lens_note` ids, and `titles` their titles when the gap
-    was raised; `title` is the proposed note's title (missing_note) and
+    was raised. A `lens_note` id changes whenever its note's file does
+    (moved, renamed, out of the lens and back), so a gap's notes are
+    found by id, else by the stored title (app/core/lens_graph.py's
+    `match_gap_notes`), and `note_ids` follow them in place; `titles`
+    never change. `title` is the proposed note's title (missing_note) and
     `detail` the model's one sentence. All of it is lens-derived: the
     model saw lens titles, summaries and links only (L3 spec section 6),
     which is why `lens.gaps()` may show it to Claude Code.

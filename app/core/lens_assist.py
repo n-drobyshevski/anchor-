@@ -3,7 +3,10 @@ docs/decisions.md): the taps and the job.
 
 **`check_gap`**, «проверить» under an open or done gap: the gap's
 recheck on the lens graph now, in code (app/core/lens_graph.py's
-`recheck`, the same the weekly garden runs), and `lens.apply_recheck`
+`recheck_gap`, the same the weekly garden runs: the gap's notes by id,
+else by the title it stored -- a `lens_note` id changes when its file
+does -- and a note found under a new id is stored on the gap), and
+`lens.apply_recheck`
 acts on the verdict -- resolved, still open, reopened, or not visible
 yet (a done gap inside RECHECK_GRACE: the edit may not have reached
 Echo). No model, no spend, no vault write.
@@ -175,13 +178,35 @@ def per_day(settings: Settings, kind: str) -> int:
     return settings.LENS_APPLY_PER_DAY if kind == LINK else settings.LENS_DRAFT_PER_DAY
 
 
-def _log(event: str, draft_id: int | None = None, error_code: str | None = None) -> None:
-    extra = {"event": event, "lens_gap_draft_id": draft_id}
+def _log(
+    event: str,
+    draft_id: int | None = None,
+    error_code: str | None = None,
+    counts: dict[str, int] | None = None,
+) -> None:
+    extra: dict = {"event": event, "lens_gap_draft_id": draft_id}
     if error_code:
         # A provider failure's exception type, for the logs only (the
         # draft keeps the coarse code): never its message.
         extra["error_code"] = error_code
+    if counts:
+        # How a tap found the gap's notes (lens.DraftNotes): counts only.
+        extra.update(counts)
     logger.info("lens assist", extra=extra)
+
+
+async def _recheck(session: AsyncSession, gap: lens.KnownGap) -> str:
+    """The gap's recheck on the lens graph now, by its notes as they are
+    now (`lens_graph.recheck_gap`: by id, else by the title the gap
+    stored). A note found under a new id is stored on the gap while it
+    stays live. Flushes, never commits."""
+    analysis = lens_graph.recheck_analysis(await lens.garden_view(session))
+    verdict, match = lens_graph.recheck_gap(
+        gap.kind, gap.recheck, gap.note_ids, gap.titles, analysis
+    )
+    if match.remapped and verdict == lens_graph.FAIL:
+        await lens.remap_gap_notes(session, gap.id, match.note_ids(gap.note_ids))
+    return verdict
 
 
 # «Проверить»'s outcome for a tap that no longer applies; the others are
@@ -205,8 +230,7 @@ async def check_gap(
     if gap is None:
         _log("check_" + STALE)
         return STALE
-    analysis = lens_graph.recheck_analysis(await lens.garden_view(session))
-    verdict = lens_graph.recheck(gap.kind, gap.recheck, analysis)
+    verdict = await _recheck(session, gap)
     outcome = await lens.apply_recheck(session, gap_id, verdict, clock.now_utc())
     await session.commit()
     _log("check_" + outcome)
@@ -252,18 +276,18 @@ async def request(
     if await check_cap(session, settings, clock, timezone):
         _log(CAP)
         return CAP
-    draft_id, code = await lens.create_draft(
+    draft_id, code, notes = await lens.create_draft(
         session, gap_id, kind, epoch, clock.now_utc(), message_id=message_id
     )
     if draft_id is None:
         await session.rollback()
-        _log(code)
+        _log(code, counts=notes.log_extra() if code == GONE else None)
         return code
     await enqueue_job(
         session, LENS_ASSIST, {"draft_id": draft_id}, dedup_key=f"lens_assist:{draft_id}", commit=False
     )
     await session.commit()
-    _log("requested", draft_id)
+    _log("requested", draft_id, counts={"remapped": notes.remapped} if notes.remapped else None)
     return OK
 
 
@@ -475,8 +499,7 @@ async def _already_done(session: AsyncSession, gap_id: int, now: datetime.dateti
     gap = next((g for g in await lens.known_gaps(session) if g.id == gap_id), None)
     if gap is None or gap.status != "open":
         return True
-    analysis = lens_graph.recheck_analysis(await lens.garden_view(session))
-    verdict = lens_graph.recheck(gap.kind, gap.recheck, analysis)
+    verdict = await _recheck(session, gap)
     if verdict == lens_graph.FAIL:
         return False
     await lens.apply_recheck(session, gap_id, verdict, now)

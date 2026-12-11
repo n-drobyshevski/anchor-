@@ -113,7 +113,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import delete, func, insert, or_, select, text, update
@@ -123,6 +123,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.config import Settings
+from app.core import lens_graph
 from app.db.models import (
     LensGap,
     LensGapDraft,
@@ -161,6 +162,7 @@ __all__ = [
     "CatalogEntry",
     "CodeAccess",
     "DraftCard",
+    "DraftNotes",
     "DraftTarget",
     "GardenFacts",
     "GardenMessage",
@@ -220,6 +222,7 @@ __all__ = [
     "record_garden",
     "record_round",
     "record_version",
+    "remap_gap_notes",
     "reopen_researched",
     "replace_links",
     "report_data",
@@ -1181,6 +1184,7 @@ async def record_garden(
     reopened_ids: Iterable[int],
     new: Iterable[NewGap],
     now: datetime.datetime | None = None,
+    remapped: Mapping[int, Sequence[int]] | None = None,
 ) -> GardenRecord:
     """Write one garden run, all of it or nothing (the caller's one
     transaction; flushes, never commits):
@@ -1203,7 +1207,11 @@ async def record_garden(
     5. `new`: inserted with ON CONFLICT DO NOTHING on the partial unique
        index, so a signature that is open, done, dismissed or researched
        -- including one earlier in `new` -- is dropped and counted as
-       deduped. Only a resolved signature may recur.
+       deduped. Only a resolved signature may recur;
+    6. `remapped`: gap id -> its `note_ids` now, for live gaps whose
+       notes the recheck found by title under new `lens_note` ids
+       (`lens_graph.recheck_gap`): a note moved, renamed with its old
+       name as an alias, or out of the lens and back.
 
     Raises ValueError on an unknown kind, a malformed signature or week,
     or text over the columns' limits: step 2's validation should already
@@ -1272,6 +1280,13 @@ async def record_garden(
         .values(sent_at=stamp)
     )
 
+    for gap_id, note_ids in sorted((remapped or {}).items()):
+        await session.execute(
+            update(LensGap)
+            .where(LensGap.id == int(gap_id), LensGap.status != "resolved")
+            .values(note_ids=[int(i) for i in note_ids])
+        )
+
     new_ids: list[int] = []
     for gap in gaps:
         stmt = (
@@ -1313,6 +1328,7 @@ async def record_garden(
             "dropped": record.deduped,
             "closed": resolved,
             "updated": reopened,
+            "remapped": len(remapped or {}),
         },
     )
     return record
@@ -2069,6 +2085,55 @@ class DraftTarget:
     gap_title: str | None = None
 
 
+@dataclass(frozen=True)
+class DraftNotes:
+    """How `create_draft` found a gap's notes, as counts for the log
+    (never which notes): the ids the gap stored, how many of them are
+    still lens notes, how many found notes the vault pass has not hashed
+    yet, and how many were found by title under a new id
+    (`lens_graph.match_gap_notes`)."""
+
+    stored: int = 0
+    found: int = 0
+    without_sha: int = 0
+    remapped: int = 0
+
+    def log_extra(self) -> dict[str, int]:
+        return {
+            "ids_stored": self.stored,
+            "ids_found": self.found,
+            "ids_without_sha": self.without_sha,
+            "remapped": self.remapped,
+        }
+
+
+async def _lens_index(session: AsyncSession) -> dict[int, tuple[str, tuple[str, ...]]]:
+    """Every lens note now: id -> (title, aliases), for
+    `lens_graph.match_gap_notes`."""
+    return {
+        note_id: (title, tuple(aliases or ()))
+        for note_id, title, aliases in await session.execute(
+            select(LensNote.id, LensNote.title, LensNote.aliases)
+        )
+    }
+
+
+async def remap_gap_notes(session: AsyncSession, gap_id: int, note_ids: Sequence[int]) -> bool:
+    """Store a live gap's `note_ids` as `lens_graph.recheck_gap` found
+    them now (a note found by title under a new id). False when the gap
+    is gone or resolved. Flushes, never commits."""
+    updated = (
+        await session.execute(
+            update(LensGap)
+            .where(LensGap.id == gap_id, LensGap.status != "resolved")
+            .values(note_ids=[int(i) for i in note_ids])
+            .returning(LensGap.id)
+        )
+    ).scalar_one_or_none()
+    await session.flush()
+    return updated is not None
+
+
 async def check_target(
     session: AsyncSession, gap_id: int, epoch: str, *, message_id: int | None = None
 ) -> KnownGap | None:
@@ -2154,30 +2219,38 @@ async def create_draft(
     now: datetime.datetime,
     *,
     message_id: int | None = None,
-) -> tuple[int | None, str]:
+) -> tuple[int | None, str, DraftNotes]:
     """A tap on «применить» (`link`) or «набросать» (`note`): a queued
-    draft for an open gap, or why not. `(draft id, "ok")`, or `(None,
-    code)`: `stale` (the wrong epoch, a gap that is not open or was never
-    sent, a button on a message that no longer carries it, a kind this
-    gap has no draft for), `busy` (a draft is already queued, ready or
-    being written), `gone` (a link's note has left the lens, or the
-    vault pass has not seen it yet; for a note, every note that raised
-    it has), `unlinkable` (a link note's name cannot be written as a
-    link). A note draft is made from the raising notes still in the
-    lens. Captures the notes' `vault_file.disk_sha256`: the version Echo
-    read. The gap row is locked, so two taps cannot both pass the
-    `busy` check. Flushes, never commits."""
+    draft for an open gap, or why not. `(draft id, "ok", counts)`, or
+    `(None, code, counts)`: `stale` (the wrong epoch, a gap that is not
+    open or was never sent, a button on a message that no longer carries
+    it, a kind this gap has no draft for), `busy` (a draft is already
+    queued, ready or being written), `gone` (a link's note is not in the
+    lens, or the vault pass has not seen it yet; for a note, none of the
+    notes that raised it is), `unlinkable` (a link note's name cannot be
+    written as a link). `counts` (`DraftNotes`) say how the notes were
+    found, for the log.
+
+    The gap's notes are found by id, else by the title the gap stored
+    (`lens_graph.match_gap_notes`: one note, by title or alias), since a
+    `lens_note` id changes whenever its file does -- a note moved or
+    renamed, or out of the lens and back, after the garden raised the
+    gap. Found that way, the gap's `note_ids` are updated in place. A
+    note draft is made from the raising notes found. Captures the notes'
+    `vault_file.disk_sha256`: the version Echo read. The gap row is
+    locked, so two taps cannot both pass the `busy` check. Flushes,
+    never commits."""
     if epoch != await _epoch(session):
-        return None, "stale"
+        return None, "stale", DraftNotes()
     row = (
         await session.execute(select(LensGap).where(LensGap.id == gap_id).with_for_update())
     ).scalar_one_or_none()
     if row is None or row.status != "open" or row.tg_message_id is None:
-        return None, "stale"
+        return None, "stale", DraftNotes()
     if message_id is not None and row.tg_message_id != message_id:
-        return None, "stale"
+        return None, "stale", DraftNotes()
     if DRAFT_KINDS.get(row.kind) != kind:
-        return None, "stale"
+        return None, "stale", DraftNotes()
     live = (
         await session.execute(
             select(LensGapDraft.id).where(
@@ -2186,8 +2259,14 @@ async def create_draft(
         )
     ).first()
     if live is not None:
-        return None, "busy"
-    ids = list(dict.fromkeys(int(i) for i in (row.note_ids or ())))
+        return None, "busy", DraftNotes()
+    stored_ids = [int(i) for i in (row.note_ids or ())]
+    match = lens_graph.match_gap_notes(
+        stored_ids, tuple(row.titles or ()), await _lens_index(session)
+    )
+    if match.remapped:
+        row.note_ids = match.note_ids(stored_ids)
+    ids = list(match.current)
     found = {
         note_id: (title, sha)
         for note_id, title, sha in await session.execute(
@@ -2196,15 +2275,25 @@ async def create_draft(
             .where(LensNote.id.in_(ids))
         )
     } if ids else {}
+    counts = DraftNotes(
+        stored=match.stored,
+        found=match.found,
+        without_sha=sum(1 for i in ids if i in found and found[i][1] is None),
+        remapped=match.remapped,
+    )
     if kind == "link":
-        if len(ids) != 2 or any(i not in found or found[i][1] is None for i in ids):
-            return None, "gone"
+        if (
+            len(match.ids) != 2
+            or len(ids) != 2
+            or any(i not in found or found[i][1] is None for i in ids)
+        ):
+            return None, "gone", counts
         if any(_UNLINKABLE.search(found[i][0]) for i in ids):
-            return None, "unlinkable"
+            return None, "unlinkable", counts
     else:
         ids = [i for i in ids if i in found and found[i][1] is not None]
         if not ids:
-            return None, "gone"
+            return None, "gone", counts
     draft = LensGapDraft(
         gap_id=gap_id,
         kind=kind,
@@ -2215,7 +2304,7 @@ async def create_draft(
     )
     session.add(draft)
     await session.flush()
-    return draft.id, "ok"
+    return draft.id, "ok", counts
 
 
 async def drafts_made_today(

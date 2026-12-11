@@ -230,6 +230,15 @@ CHECK_ANSWERS = {
     "pending": "Пока не вижу: правка могла ещё не дойти до Echo — проверь через пару минут.",
     "researching": "Пока исследую — проверю после.",
 }
+# A tap whose gap's notes are not in the lens now, by id or by the title
+# the gap stored (app/vault/lens.py's `create_draft`): what to do next.
+# «Проверить» closes the gap if they truly are gone, or finds them
+# (app/core/lens_graph.py's `recheck_gap`). Telegram and the Mini App
+# both answer with it.
+GONE_REFUSAL = (
+    "Заметки из этого пункта переименованы или ушли из линзы после сада. "
+    "Нажми «Проверить» — пункт закроется или обновится."
+)
 # L6a: «применить» / «набросать», and why not.
 APPLY_ANSWER = "Пишу строку связи — пришлю отдельным сообщением."
 DRAFT_ANSWER = "Набрасываю заметку — пришлю отдельным сообщением."
@@ -240,13 +249,10 @@ APPLY_REFUSALS = {
     lens_assist.CAP: STUDY_REFUSALS.get("cap", RESEARCH_DISABLED),
     "busy": "Уже пишу — дождись сообщения.",
     "unlinkable": "Эту связь не дописать автоматически: название заметки нельзя сделать ссылкой.",
-    "gone": "Одной из заметок уже нет в линзе.",
+    "gone": GONE_REFUSAL,
 }
-# «Набросать»'s own words where they differ.
-DRAFT_REFUSALS = {
-    **APPLY_REFUSALS,
-    "gone": "Заметок, которые это упоминают, уже нет в линзе.",
-}
+# «Набросать»'s own words where they differ (none, for now).
+DRAFT_REFUSALS = {**APPLY_REFUSALS}
 
 # L4, the owner's amendment (b): a finished research's own message.
 RESULT_HEADER = "Сад линзы: исследование."

@@ -236,6 +236,9 @@ class Prepared:
     reopened_ids: tuple[int, ...]
     already_proposed: int
     version_id: int | None
+    # Live gaps whose notes the recheck found by title under new ids:
+    # gap id -> its note_ids now, for `lens.record_garden`.
+    remapped: dict[int, tuple[int, ...]] = dataclasses.field(default_factory=dict)
 
 
 def _involved(analysis: lens_graph.Analysis, known: Sequence[lens.KnownGap]) -> list[int]:
@@ -371,16 +374,26 @@ def recheck_known(
     resolves it; a done gap that FAILs is reopened, while a researched
     one that FAILs stays researched (its result is still on its way or
     waiting for a tap). Returns (resolved ids, reopened ids, the gaps
-    still live after this run)."""
+    still live after this run).
+
+    The recheck is `lens_graph.recheck_gap`: each gap's notes by id,
+    else by the title it stored, so a note moved, renamed with its old
+    name as an alias, or out of the lens and back is not GONE. A live
+    gap whose notes were found under new ids comes back with them in
+    `note_ids` (`prepare` hands them to `lens.record_garden`)."""
     resolved: list[int] = []
     reopened: list[int] = []
     live: list[lens.KnownGap] = []
     for gap in known:
         if gap.status in lens.RECHECKED_STATUSES:
-            verdict = lens_graph.recheck(gap.kind, gap.recheck, analysis)
+            verdict, match = lens_graph.recheck_gap(
+                gap.kind, gap.recheck, gap.note_ids, gap.titles, analysis
+            )
             if verdict in (lens_graph.PASS, lens_graph.GONE):
                 resolved.append(gap.id)
                 continue
+            if match.remapped:
+                gap = dataclasses.replace(gap, note_ids=tuple(match.note_ids(gap.note_ids)))
             if gap.status == "done":
                 reopened.append(gap.id)
         live.append(gap)
@@ -392,6 +405,8 @@ def prepare(view, known: Sequence[lens.KnownGap], *, now: datetime.datetime) -> 
     app/vault/lens.py's `GardenView` (or one built by hand)."""
     analysis = lens_graph.analyse(view, now)
     resolved, reopened, live = recheck_known(known, analysis)
+    before = {gap.id: gap.note_ids for gap in known}
+    remapped = {gap.id: gap.note_ids for gap in live if gap.note_ids != before.get(gap.id)}
     input_json, input_ids, proposed = build_input(analysis, live)
     return Prepared(
         analysis=analysis,
@@ -402,6 +417,7 @@ def prepare(view, known: Sequence[lens.KnownGap], *, now: datetime.datetime) -> 
         reopened_ids=reopened,
         already_proposed=proposed,
         version_id=getattr(view, "version_id", None),
+        remapped=remapped,
     )
 
 
@@ -795,6 +811,7 @@ async def run_lens_garden(
             reopened_ids=prepared.reopened_ids,
             new=plan.gaps,
             now=now,
+            remapped=prepared.remapped,
         )
         await session.commit()
 

@@ -816,6 +816,139 @@ def recheck(kind: str, payload: Mapping, analysis: Analysis) -> str:
     return GONE
 
 
+# --- a gap's notes now --------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class GapNotes:
+    """A gap's stored `lens_note` ids matched to the lens now, position by
+    position (`match_gap_notes`).
+
+    `ids[i]` is the lens note the gap's i-th note is now, or None. A
+    `lens_note` row is keyed by its `vault_file` and its title is the
+    file name, so the row -- and its id -- is made anew whenever the
+    note's file is: moved or renamed (a new path is a new `vault_file`),
+    out of the lens and back (a class or folder rule edited), or missing
+    from one vault pass's manifest. `stored`, `found` (stored ids still
+    there), `remapped` (positions matched by title instead) are counts
+    for the log, never which notes."""
+
+    ids: tuple[int | None, ...]
+    stored: int
+    found: int
+    remapped: int
+
+    @property
+    def current(self) -> tuple[int, ...]:
+        """The notes found, in the gap's order, each once."""
+        return tuple(dict.fromkeys(i for i in self.ids if i is not None))
+
+    def note_ids(self, stored: Sequence[int]) -> list[int]:
+        """What the gap's `note_ids` become: each stored id, or the note
+        it was matched to by title. A position matched to nothing keeps
+        its stored id, so a later look can still try."""
+        return [int(old) if new is None else new for old, new in zip(stored, self.ids, strict=True)]
+
+
+def match_gap_notes(
+    note_ids: Sequence[int],
+    titles: Sequence[str],
+    notes: Mapping[int, tuple[str, Sequence[str]]],
+) -> GapNotes:
+    """Match a gap's stored note ids to the lens now. `notes` is every
+    lens note now: id -> (title, aliases). A stored id still there is
+    kept. Otherwise the gap's stored title at that position (the gap's
+    `titles` are its notes' titles when it was raised, in `note_ids`'
+    order) finds the note whose title or alias is the same under
+    `norm` -- only when exactly one note matches, and only one the gap
+    does not already name. Positions are not matched by title when the
+    two lists differ in length. Nothing else is guessed."""
+    stored = [int(i) for i in note_ids]
+    out: list[int | None] = [i if i in notes else None for i in stored]
+    found = sum(1 for i in out if i is not None)
+    remapped = 0
+    if found < len(stored) and len(titles) == len(stored):
+        by_key: dict[str, set[int]] = collections.defaultdict(set)
+        for note_id, (title, aliases) in notes.items():
+            for term in (title, *aliases):
+                key = norm(term) if isinstance(term, str) else ""
+                if key:
+                    by_key[key].add(note_id)
+        used = {i for i in out if i is not None}
+        for position, title in enumerate(titles):
+            if out[position] is not None or not isinstance(title, str) or not norm(title):
+                continue
+            candidates = by_key.get(norm(title), set())
+            if len(candidates) != 1:
+                continue
+            (note_id,) = candidates
+            if note_id in used:
+                continue
+            out[position] = note_id
+            used.add(note_id)
+            remapped += 1
+    return GapNotes(ids=tuple(out), stored=len(stored), found=found, remapped=remapped)
+
+
+def recheck_gap(
+    kind: str,
+    payload: Mapping,
+    note_ids: Sequence[int],
+    titles: Sequence[str],
+    analysis: Analysis,
+) -> tuple[str, GapNotes]:
+    """`recheck` for a stored gap, by its notes as they are now: each of
+    the gap's notes is found by its id, else by its title
+    (`match_gap_notes`), and the check runs on their titles now -- so a
+    note moved, renamed with its old name kept as an alias, or out of
+    the lens and back is still the gap's note, and a gap is GONE only
+    when its notes truly are:
+
+    - link, tension: GONE unless both notes are found;
+    - missing_note: PASS when the proposed title exists, else GONE when
+      none of the notes that raised it is found, else FAIL;
+    - bridge: its clusters by title, as `recheck`, with its two anchors'
+      titles now added to their clusters.
+
+    A gap whose ids and titles differ in length, or a payload this
+    version cannot read, is `recheck`'s alone. Returns the verdict and
+    the match (whose `remapped` the caller may store)."""
+    graph = analysis.graph
+    notes = {
+        note_id: (note.title, tuple(getattr(note, "aliases", ()) or ()))
+        for note_id, note in graph.notes.items()
+    }
+    match = match_gap_notes(note_ids, titles, notes)
+    readable = isinstance(payload, Mapping) and payload.get("v") == RECHECK_VERSION
+    if not readable or not match.ids or len(titles) != len(match.ids):
+        return recheck(kind, payload, analysis), match
+    now = [graph.notes[i].title if i is not None else None for i in match.ids]
+    if kind in (LINK, TENSION):
+        if len(now) != 2 or None in now:
+            return GONE, match
+        return recheck(kind, {**payload, "titles": now}, analysis), match
+    if kind == MISSING_NOTE:
+        sources = [title for title in now if title is not None]
+        verdict = recheck(kind, {**payload, "sources": sources}, analysis)
+        if verdict == FAIL and not sources:
+            return GONE, match
+        return verdict, match
+    if kind == BRIDGE:
+        groups = payload.get("clusters")
+        if (
+            isinstance(groups, list)
+            and len(groups) == 2
+            and all(isinstance(group, list) for group in groups)
+            and len(now) == 2
+        ):
+            grown = [
+                list(group) + ([title] if title is not None else [])
+                for group, title in zip(groups, now, strict=True)
+            ]
+            return recheck(kind, {**payload, "clusters": grown}, analysis), match
+    return recheck(kind, payload, analysis), match
+
+
 __all__ = [
     "BRIDGE",
     "CLUSTER_MIN",
@@ -838,6 +971,7 @@ __all__ = [
     "WANTED_MAX",
     "Analysis",
     "Findings",
+    "GapNotes",
     "Graph",
     "Hole",
     "Wanted",
@@ -849,12 +983,14 @@ __all__ = [
     "dead_ends",
     "holes",
     "hubs",
+    "match_gap_notes",
     "mention_pattern",
     "mentions",
     "norm",
     "orphans",
     "people_without_concepts",
     "recheck",
+    "recheck_gap",
     "recheck_payload",
     "signature",
     "stale",
