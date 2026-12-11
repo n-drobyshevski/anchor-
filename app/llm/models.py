@@ -13,7 +13,7 @@ restart.
 
 **Roles.** `ROLES` is the closed list, in menu order, and it must equal
 the `ck_llm_model_override_role` CHECK in
-migrations/versions/d8a3f6c1b925_create_llm_model_override.py (and
+migrations/versions/e4b8c1f6a3d9_llm_model_override_research_role.py (and
 app/db/models.py's `LlmModelOverride`), which a test ties together:
 
 - `persona` (`LLM_MODEL`): the chat itself, outbound, check-ins, the
@@ -26,18 +26,23 @@ app/db/models.py's `LlmModelOverride`), which a test ties together:
 - `garden` (`GARDEN_MODEL`, "" = the safety model): the lens garden;
 - `suggest` (`INTEREST_SUGGEST_MODEL`, "" = the safety model): interest
   suggestions;
+- `research` (`RESEARCH_MODEL`, "" = the safety model): research --
+  /study, /read, /interests run, idle and lens research, the lens query
+  and the web-search call;
 - `welfare_shadow` (`WELFARE_SHADOW_MODEL`, "" = off): the shadow
   decider. Its override may be "" too, which means switched off from
   the menu whatever env says.
 
 **Fallback chains** (`effective`). A role's own override row wins; with
-none, the role falls back to env -- except `garden` and `suggest`,
-which follow the *safety override* before their own env setting, so
-that switching «Проверки» moves the two calls that run on the safety
-model by default along with it (the menu shows them as «= проверки»):
+none, the role falls back to env -- except `garden`, `suggest` and
+`research`, which follow the *safety override* before their own env
+setting, so that switching «Проверки» moves the calls that run on the
+safety model by default along with it (the menu shows them as
+«= проверки»):
 
-    garden:  override(garden)  → override(safety) → GARDEN_MODEL           → LLM_MODEL_SAFETY
-    suggest: override(suggest) → override(safety) → INTEREST_SUGGEST_MODEL → LLM_MODEL_SAFETY
+    garden:   override(garden)   → override(safety) → GARDEN_MODEL           → LLM_MODEL_SAFETY
+    suggest:  override(suggest)  → override(safety) → INTEREST_SUGGEST_MODEL → LLM_MODEL_SAFETY
+    research: override(research) → override(safety) → RESEARCH_MODEL         → LLM_MODEL_SAFETY
 
 That is the order the plan approved. It means a deliberately set
 `GARDEN_MODEL` yields to a safety switch made in the menu; the garden's
@@ -96,12 +101,13 @@ ROLES: tuple[str, ...] = (
     "judge",
     "garden",
     "suggest",
+    "research",
     "welfare_shadow",
 )
 
 # The env setting each role falls back to (app/config.py). `garden`,
-# `suggest` and `welfare_shadow` may be "" there: the first two then
-# mean the safety model, the last one "off".
+# `suggest`, `research` and `welfare_shadow` may be "" there: the first
+# three then mean the safety model, the last one "off".
 ROLE_SETTINGS: dict[str, str] = {
     "persona": "LLM_MODEL",
     "cheap": "LLM_MODEL_CHEAP",
@@ -109,11 +115,12 @@ ROLE_SETTINGS: dict[str, str] = {
     "judge": "LLM_MODEL_JUDGE",
     "garden": "GARDEN_MODEL",
     "suggest": "INTEREST_SUGGEST_MODEL",
+    "research": "RESEARCH_MODEL",
     "welfare_shadow": "WELFARE_SHADOW_MODEL",
 }
 
 # Roles that run on the safety model when nothing names their own.
-SAFETY_FOLLOWERS = frozenset({"garden", "suggest"})
+SAFETY_FOLLOWERS = frozenset({"garden", "suggest", "research"})
 
 # The only role whose model may be "" ("off"): ck_llm_model_override_model.
 OFF_ROLE = "welfare_shadow"
@@ -271,7 +278,7 @@ class ModelResolver:
     def default(self, role: str) -> str:
         """What the role resolves to without its own row -- what ↩️ «По
         умолчанию» would put it back on. Differs from `env_default` only
-        for `garden` and `suggest` while safety is overridden."""
+        for the safety followers while safety is overridden."""
         _check_role(role)
         if role in SAFETY_FOLLOWERS:
             safety = self._overrides.get("safety")

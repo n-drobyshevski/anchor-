@@ -30,6 +30,7 @@ from app.core.idle.research import pick_topic as research_pick_topic
 from app.core.idle.skill_draft import gate_facts as skill_gate_facts
 from app.core.spend import today_idle_usd, today_usd
 from app.db.models import IdleRun, UserState
+from app.llm import claude_sub
 from app.research.jobs import next_lens_job, study_quota_used
 
 ACTIVE_STATUSES = ("queued", "running")
@@ -166,6 +167,12 @@ async def load_idle_facts(
     if config.skills_enabled:
         skill_facts = await skill_gate_facts(session)
 
+    # The Claude subscription's guard, read only while a kind runs on it
+    # (app/llm/claude_sub.py's `busy_now`, the check each call makes).
+    sub_busy = False
+    if config.sub_kinds:
+        sub_busy = await claude_sub.busy_now(session, settings, clock) is not None
+
     return IdleFacts(
         persona_active=state.persona_active,
         local_now=local_now,
@@ -197,6 +204,7 @@ async def load_idle_facts(
         skill_last_run_at=skill_facts.last_run_at if skill_facts else None,
         skill_new_scenes=skill_facts.new_scenes if skill_facts else 0,
         skill_undecided=skill_facts.undecided if skill_facts else False,
+        sub_busy=sub_busy,
     )
 
 

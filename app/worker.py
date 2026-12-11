@@ -68,6 +68,7 @@ failed.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime
 import logging
 import os
@@ -123,7 +124,7 @@ from app.core.tick import run_tick_decide
 from app.core.retention import RETENTION_SWEEP, run_retention_sweep
 from app.core.scene import SUMMARIZE_SCENE, Deferred, run_summarize_scene
 from app.core.state import get_state
-from app.db.models import HeartbeatState
+from app.db.models import HeartbeatState, StudyJob
 from app.db.jobs import (
     claim_job,
     complete_job,
@@ -145,7 +146,10 @@ from app.planner.jobs import (
     run_planner_sync,
     run_planner_write,
 )
-from app.research.jobs import RESEARCH, run_research_job
+from app.llm import claude_sub
+from app.llm.provider import SubscriptionBusy
+from app.research import jobs as research_jobs
+from app.research.jobs import RESEARCH, build_research_provider, run_research_job
 from app.research.sweeps import RESEARCH_SWEEP, run_daily_sweep
 from app.research.suggest import INTEREST_SUGGEST, run_batch as run_suggest_batch
 from app.tg import interests as interests_ui
@@ -340,21 +344,38 @@ async def _run_job(
 
     if kind == RESEARCH:
         # 4b: a /read job's fetch-then-distill run. Distill is a strict-
-        # schema call over a stranger's page text, so it runs on the
-        # safety model like every other H2 job here -- never the main
-        # model, which is reserved for in-character generation.
-        outcome = await run_research_job(
-            session,
-            settings,
-            safety_provider or cheap_provider,
-            job_id=payload["job_id"],
-            # A /read job carries its URL here; a /study job carries
-            # its topic and packet on the study_job row instead.
-            url=payload.get("url"),
-            clock=clock,
-            timezone=user_state.timezone,
-        )
+        # schema call over a stranger's page text, so it runs on a
+        # strict-JSON provider like every other H2 job here -- never the
+        # main model, which is reserved for in-character generation.
+        # Its own role, `research`, on the safety provider's settings:
+        # the safety model unless RESEARCH_MODEL or 🔎 Исследования says
+        # otherwise (the Claude subscription, say).
+        try:
+            outcome = await run_research_job(
+                session,
+                settings,
+                build_research_provider(settings, safety_provider or cheap_provider),
+                job_id=payload["job_id"],
+                # A /read job carries its URL here; a /study job carries
+                # its topic and packet on the study_job row instead.
+                url=payload.get("url"),
+                clock=clock,
+                timezone=user_state.timezone,
+            )
+        except SubscriptionBusy as busy:
+            # The subscription is at its limit: the job (back to
+            # `queued` by run_research_job) waits for it, not a failed
+            # attempt -- unless that is past MAX_DEFER from when it was
+            # asked for, which drops it as `failed:sub_busy`.
+            await session.rollback()
+            job = await session.get(StudyJob, payload["job_id"])
+            if job is not None and busy.resets_at <= job.created_at + research_jobs.MAX_DEFER:
+                raise Deferred(busy.resets_at) from None
+            outcome = await research_jobs.drop_busy_job(session, clock, payload["job_id"])
         if bot is not None:
+            # Reloaded: a rollback on the way (busy, or an unavailable
+            # subscription) expired the row read above.
+            user_state = await get_state(session)
             await _send_research_done(bot, settings, clock, user_state, outcome)
         return ExtractOutcome()
 
@@ -661,7 +682,7 @@ async def process_one_job(
     started_at = time.monotonic()
     outcome = ExtractOutcome()
     try:
-        async with sessionmaker() as session:
+        async with _keep_lease(sessionmaker, job_id, kind), sessionmaker() as session:
             outcome = await _run_job(
                 session, settings, provider, cheap_provider, bot, clock, kind, payload,
                 safety_provider, job_id, sessionmaker, planner_client,
@@ -749,8 +770,77 @@ async def process_one_job(
             )
         if kind == IDLE_RUN and bot is not None:
             await _send_interest_suggestions(sessionmaker, bot, settings, clock)
+    if kind in LEASED_KINDS and bot is not None:
+        # The subscription refused for a reason waiting will not mend:
+        # one message per outage, whichever job ran into it.
+        await _send_subscription_notice(sessionmaker, bot, settings, clock)
 
     return True
+
+
+async def _send_subscription_notice(
+    sessionmaker: async_sessionmaker[AsyncSession], bot: Bot, settings: Settings, clock: Clock
+) -> None:
+    """«Подписка недоступна: …», once per outage of the Claude
+    subscription route (app/llm/claude_sub.py's notice latch), when a
+    report may go out now; held for the next job otherwise."""
+    if claude_sub.installed() is None:
+        return
+    try:
+        async with sessionmaker() as session:
+            user_state = await get_state(session)
+        if not may_report_now(settings, clock, user_state):
+            return
+        code = claude_sub.take_notice()
+        if code is None:
+            return
+        await bot.send_message(
+            chat_id=user_state.chat_id, text=research_ui.subscription_notice(code)
+        )
+        logger.info(
+            "subscription notice sent", extra={"event": "claude_sub_notice", "error_code": code}
+        )
+    except Exception as exc:  # noqa: BLE001 - a notice must never fail the job loop
+        logger.warning(
+            "subscription notice failed",
+            extra={"event": "claude_sub_notice", "error_code": type(exc).__name__},
+        )
+
+
+# Job kinds that may run for minutes on end (a research job's searches,
+# fetches and distills; an idle run's research): their queue lease is
+# kept fresh while they run, so `recover_stuck_jobs` does not hand them
+# to a second run at STUCK_AFTER (app/db/jobs.py's `touch_job_lock`).
+LEASED_KINDS = frozenset({RESEARCH, IDLE_RUN})
+LEASE_TOUCH_S = 60.0
+
+
+@contextlib.asynccontextmanager
+async def _keep_lease(sessionmaker: async_sessionmaker[AsyncSession], job_id: int, kind: str):
+    """Touch the job's lock every LEASE_TOUCH_S while the body runs."""
+    if kind not in LEASED_KINDS:
+        yield
+        return
+
+    async def touch() -> None:
+        while True:
+            await asyncio.sleep(LEASE_TOUCH_S)
+            try:
+                async with sessionmaker() as session:
+                    await touch_job_lock(session, job_id)
+            except Exception as exc:  # noqa: BLE001 - the next touch may succeed
+                logger.warning(
+                    "job lease not touched",
+                    extra={"job_id": job_id, "error_code": type(exc).__name__},
+                )
+
+    task = asyncio.create_task(touch())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
 async def _send_research_done(
@@ -771,6 +861,10 @@ async def _send_research_done(
         error_code=outcome.error_code,
         visible_cards=outcome.visible_cards,
     )
+    if outcome.error_code in claude_sub.UNAVAILABLE:
+        # This line already says the subscription is unavailable: the
+        # separate notice (_send_subscription_notice) would repeat it.
+        claude_sub.take_notice()
     await bot.send_message(chat_id=user_state.chat_id, text=text)
     logger.info(
         "research completion sent",

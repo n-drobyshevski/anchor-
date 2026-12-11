@@ -32,7 +32,8 @@ is `lens.gap_seed`'s `GapSeed`: the gap's kind, detail and proposed
 title, and its lens notes' titles and catalog summaries (plan section
 10: "gap detail and summaries only"). Dialogs, memory, the journal,
 personal notes and knowledge notes have no way in, and the provider is
-the shared safety provider, with a strict schema and no web search
+the research role's (the shared safety provider's settings, its own
+model), with a strict schema and no web search
 (app/research/search.py's `find_urls` stays the only call site that
 asks for one). tests/test_lens_query.py pins it byte for byte.
 
@@ -47,7 +48,11 @@ runner.py folds it into `idle_run.usd_cost`, and app/core/spend.py's
 `today_idle_usd` adds that to the idle total, so `IDLE_USD_CAP` sees it
 once. A provider error from the query call propagates: the runner fails
 the run, the job stays queued without a query, and a later run retries
-until `LENS_STALE_DAYS` fails it as `stale` (app/research/sweeps.py).
+until `LENS_STALE_DAYS` fails it as `stale` (app/research/sweeps.py) --
+except the Claude subscription's lasting refusals (`sub_auth`,
+`sub_model`, `billing_source`), which fail the job with their code. The
+subscription being busy (`SubscriptionBusy`) leaves the job queued, its
+query kept, and the runner records the run as skipped:sub_busy.
 
 Only app/vault/lens.py is read for the lens (tests/test_idle_isolation.py
 allows it to this file and lens_garden.py alone); nothing here adopts a
@@ -68,7 +73,8 @@ from app.config import Settings
 from app.core.clock import Clock
 from app.core.spend import check_cap
 from app.db.models import StudyJob
-from app.llm.provider import LLMProvider
+from app.llm import claude_sub
+from app.llm.provider import LLMError, LLMProvider, SubscriptionBusy
 from app.research import jobs as research_jobs
 from app.research import lens_query
 from app.vault import lens
@@ -139,7 +145,7 @@ async def run_lens_research(
 ) -> LensResearchResult:
     """The `lens_research` idle kind body, called by app/core/idle/runner.py
     after its gate re-check and first preemption check (module
-    docstring). `provider` is the shared safety provider, as for idle
+    docstring). `provider` is the research role's, as for idle
     `research`: the query call, the searches and the distills all run on
     it, as app/worker.py's `RESEARCH` branch runs a /study. A `manual`
     run (`/lens research now`) is never preempted: the user asked for it."""
@@ -168,7 +174,18 @@ async def run_lens_research(
         if capped:
             await _fail(session_factory, clock, job.id, research_jobs.CAP)
             return LensResearchResult(job_id=job.id, error_code=research_jobs.CAP)
-        response = await lens_query.call(provider, seed, gap_id=job.gap_id)
+        try:
+            response = await lens_query.call(provider, seed, gap_id=job.gap_id)
+        except LLMError as exc:
+            # The Claude subscription refused for good (app/llm/
+            # claude_sub.py's UNAVAILABLE): the job fails with its code.
+            # SubscriptionBusy, and every other error, goes up as before:
+            # the job stays queued for the next run.
+            code = exc.args[0] if exc.args else ""
+            if isinstance(exc, SubscriptionBusy) or code not in claude_sub.UNAVAILABLE:
+                raise
+            await _fail(session_factory, clock, job.id, code)
+            return LensResearchResult(job_id=job.id, error_code=code)
         query = lens_query.validate(lens_query.parse_json(response.text))
         async with session_factory() as session:
             stored = await research_jobs.record_lens_query(

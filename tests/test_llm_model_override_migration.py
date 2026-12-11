@@ -146,13 +146,14 @@ def test_the_migration_names_the_roles_the_app_does():
     """The CHECK is written out in the migration, apart from the ORM's
     (tests/test_model_resolver.py ties that one to `ROLES`): a role
     added to one and not the other could be chosen in the menu and then
-    refused by the database at the first «Да»."""
+    refused by the database at the first «Да». The list is the latest
+    revision's that writes it out: e4b8c1f6a3d9 added `research`."""
     import importlib.util
     import pathlib
 
     from app.llm.models import ROLES
 
-    path = next(pathlib.Path("migrations/versions").glob("d8a3f6c1b925_*.py"))
+    path = next(pathlib.Path("migrations/versions").glob("e4b8c1f6a3d9_*.py"))
     spec = importlib.util.spec_from_file_location("llm_model_override_migration", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

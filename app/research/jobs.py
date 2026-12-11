@@ -94,7 +94,7 @@ import decimal
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -105,7 +105,15 @@ from app.core.clock import Clock
 from app.core.spend import check_cap, priced
 from app.db.jobs import enqueue_job
 from app.db.models import InterestTopic, SpendLedger, StudyCard, StudyClip, StudyJob
-from app.llm.provider import LLMError, LLMProvider, LLMRetryableError, with_max_tokens
+from app.llm import claude_sub
+from app.llm.provider import (
+    LLMError,
+    LLMProvider,
+    LLMRetryableError,
+    SubscriptionBusy,
+    for_role,
+    with_max_tokens,
+)
 from app.research import crosscheck, distill, search, sources
 from app.research.addresses import parse_target
 from app.research.fetch import Clip, FetchFailure, fetch as default_fetch, make_robots_cache
@@ -172,6 +180,14 @@ TERMINAL_STATUSES = ("done", "failed", CANCELLED)
 # error_code for a job whose process died mid-run. Not a refusal code --
 # nothing refused it, the worker simply went away.
 INTERRUPTED = "interrupted"
+
+# The Claude subscription (app/llm/claude_sub.py) said "not now"
+# (`SubscriptionBusy`). A queued job that has made no cards yet is put
+# back and waits for the subscription (app/worker.py defers its queue
+# row), for at most MAX_DEFER after it was asked for; past that, or
+# with cards already made, it ends `failed:sub_busy`.
+SUB_BUSY = SubscriptionBusy.CODE
+MAX_DEFER = datetime.timedelta(hours=24)
 
 # The three packet names /study accepts (plan section 9). Not a config
 # value: the names are the command's vocabulary, and only the domains
@@ -1077,18 +1093,100 @@ async def run_research_job(
         max_redirects=settings.FETCH_MAX_REDIRECTS,
         user_agent=settings.FETCH_USER_AGENT,
     )
-    if job.kind == READ:
-        if not url:
-            return await _finish(
-                session, clock, job, status="failed", error_code=BAD_URL, visible=0, hidden=0
-            )
-        return await _run_read(
-            session, settings, provider, clock, timezone, job, url,
-            robots=robots, fetch_fn=fetch_fn,
+    if job.kind == READ and not url:
+        return await _finish(
+            session, clock, job, status="failed", error_code=BAD_URL, visible=0, hidden=0
         )
-    return await _run_study(
-        session, settings, provider, clock, timezone, job,
-        robots=robots, fetch_fn=fetch_fn, search_fn=search_fn,
+    try:
+        if job.kind == READ:
+            return await _run_read(
+                session, settings, provider, clock, timezone, job, url,
+                robots=robots, fetch_fn=fetch_fn,
+            )
+        return await _run_study(
+            session, settings, provider, clock, timezone, job,
+            robots=robots, fetch_fn=fetch_fn, search_fn=search_fn,
+        )
+    except SubscriptionBusy:
+        outcome = await _settle_busy(session, clock, job_id)
+        if outcome is None:
+            raise
+        return outcome
+    except LLMError as exc:
+        # The subscription refused for a reason waiting will not mend
+        # (its token, its plan, its billing source): the job fails with
+        # that code, keeping any cards made. Nothing retries it elsewhere.
+        code = exc.args[0] if exc.args else ""
+        if code not in claude_sub.UNAVAILABLE:
+            raise
+        await session.rollback()
+        job = await session.get(StudyJob, job_id)
+        if job is None or job.status in TERMINAL_STATUSES:
+            raise
+        visible, hidden = await _card_counts(session, job_id)
+        return await _finish(
+            session, clock, job, status="failed", error_code=code,
+            visible=visible, hidden=hidden,
+        )
+
+
+def build_research_provider(settings: Settings, base: LLMProvider) -> LLMProvider:
+    """The research role's provider (app/llm/models.py's `research`): the
+    safety provider's cap, temperature and client, its own model --
+    RESEARCH_MODEL, else whatever the safety role runs on. /study,
+    /read, /interests run, idle and lens research and the lens query
+    all run on it. A test fake is used as it is."""
+    return for_role(base, "research", settings.RESEARCH_MODEL or None)
+
+
+async def _settle_busy(
+    session: AsyncSession, clock: Clock, job_id: int
+) -> ResearchOutcome | None:
+    """After a SubscriptionBusy mid-job. With cards made, the job ends
+    `failed:sub_busy` and keeps them (returned). With none, it goes back
+    to `queued` as if never started -- its clips deleted, its search and
+    pin counts back to 0 -- so a later run starts clean (None: the
+    caller re-raises, and the worker defers the queue row). A job
+    /delete took meanwhile is left alone (None too)."""
+    await session.rollback()
+    job = await session.get(StudyJob, job_id)
+    if job is None or job.status in TERMINAL_STATUSES:
+        return None
+    visible, hidden = await _card_counts(session, job_id)
+    if visible or hidden:
+        return await _finish(
+            session, clock, job, status="failed", error_code=SUB_BUSY,
+            visible=visible, hidden=hidden,
+        )
+    await session.execute(delete(StudyClip).where(StudyClip.job_id == job_id))
+    job.status = "queued"
+    job.searches_used = 0
+    job.pins_used = 0
+    await session.commit()
+    logger.info(
+        "research job waits for the subscription",
+        extra={"job_id": job_id, "kind": job.kind, "error_code": SUB_BUSY},
+    )
+    return None
+
+
+async def drop_busy_job(session: AsyncSession, clock: Clock, job_id: int) -> ResearchOutcome:
+    """A queued job that has waited for the subscription past MAX_DEFER:
+    `failed:sub_busy`, for app/worker.py to report."""
+    job = await session.get(StudyJob, job_id)
+    if job is None:
+        return ResearchOutcome(
+            job_id=job_id, status="failed", error_code="not_found",
+            visible_cards=0, hidden_cards=0,
+        )
+    visible, hidden = await _card_counts(session, job_id)
+    if job.status in TERMINAL_STATUSES:
+        return ResearchOutcome(
+            job_id=job.id, status=job.status, error_code=job.error_code,
+            visible_cards=visible, hidden_cards=hidden,
+        )
+    return await _finish(
+        session, clock, job, status="failed", error_code=SUB_BUSY, visible=visible, hidden=hidden
     )
 
 

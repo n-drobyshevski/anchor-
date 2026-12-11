@@ -71,7 +71,7 @@ from aiohttp import web
 from app.config import Settings, check_runtime_settings, get_settings
 from app.core.clock import Clock, SystemClock
 from app.db.session import create_engine_and_sessionmaker, dispose_engine
-from app.llm import anthropic_api
+from app.llm import anthropic_api, claude_sub
 from app.llm import models as llm_models
 from app.llm.catalog import ModelCatalog
 from app.llm.openrouter import OpenRouterDecisionProvider, OpenRouterProvider, build_client
@@ -154,6 +154,38 @@ def build_providers(settings: Settings):
         **llm_models.resolver_kwargs("safety"),
     )
     return provider, cheap_provider, safety_provider, client
+
+
+def install_claude_sub(settings: Settings, sessionmaker, clock: Clock) -> bool:
+    """Connect the Claude subscription route (app/llm/claude_sub.py) when
+    CLAUDE_SUB_ENABLED and the token are set and the CLI starts through
+    its wrapper (`probe`). Every provider reads the registry at request
+    time, the worker's included (it runs in this process), so a role
+    pointed at `claude-sub/...` reaches the subscription from its next
+    call. Off, or with a CLI that does not start, the route stays
+    uninstalled and such a call fails with `claude_sub_off`: nothing
+    falls back. Returns whether it was installed."""
+    if not (settings.CLAUDE_SUB_ENABLED and settings.CLAUDE_CODE_OAUTH_TOKEN):
+        return False
+    if not claude_sub.probe():
+        return False
+    claude_sub.install(
+        claude_sub.ClaudeSubBackend(
+            settings.CLAUDE_CODE_OAUTH_TOKEN,
+            limits=claude_sub.LimitStore(sessionmaker, settings, clock),
+            timeout_s=settings.CLAUDE_SUB_TIMEOUT_S,
+            search_turns=settings.CLAUDE_SUB_SEARCH_TURNS,
+        )
+    )
+    logger.info("startup step", extra={"event": "claude_sub_installed"})
+    return True
+
+
+async def _close_claude_sub() -> None:
+    backend = claude_sub.installed()
+    if backend is not None:
+        await backend.close()
+        claude_sub.install(None)
 
 
 def build_welfare_decider(settings: Settings, client) -> OpenRouterDecisionProvider | None:
@@ -362,6 +394,7 @@ async def _on_cleanup(app: web.Application) -> None:
     backend = anthropic_api.installed()
     if backend is not None:
         await backend.close()
+    await _close_claude_sub()
     if app["planner_http"] is not None:
         await app["planner_http"].close()
     await dispose_engine(app["engine"])
@@ -511,6 +544,7 @@ async def _run_polling_mode(
         if planner_http is not None:
             await planner_http.close()
         await llm_client.close()
+        await _close_claude_sub()
         await dispose_engine(engine)
         await bot.session.close()
 
@@ -545,6 +579,7 @@ def main() -> None:
         anthropic_api.install(anthropic_api.AnthropicBackend(settings.ANTHROPIC_API_KEY))
     provider, cheap_provider, safety_provider, llm_client = build_providers(settings)
     clock = SystemClock()
+    install_claude_sub(settings, sessionmaker, clock)
     # Web-chat plan track 2: one WebHub per process, built here (never
     # inside build_webhook_app) so build_dispatcher()'s /weblogout
     # handler and build_webhook_app()'s setup_web() share the exact same

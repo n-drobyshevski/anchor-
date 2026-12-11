@@ -426,7 +426,10 @@ async def test_state_has_no_research_line_before_any_research_ran(sessionmaker, 
 
     await _feed(dp, bot, _command_update(1, "/state"))
 
-    assert "Исследования" not in _state_text(fake)
+    # The research role's model line («Модель «Исследования»») is
+    # there either way; the research line is the one that starts so.
+    lines = _state_text(fake).splitlines()
+    assert not any(row.startswith("Исследования") for row in lines)
 
 
 async def test_state_shows_the_research_line_once_there_is_something_to_show(

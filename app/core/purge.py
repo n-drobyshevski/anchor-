@@ -293,8 +293,12 @@ PURGED_TABLES = (
 # anyway (plan section 11: "Keep persona_version"). heartbeat_state
 # (6a) is the same kind of operational marker -- when the heartbeat
 # loop last ran, not anything about the user -- and the heartbeat loop
-# keeps stamping it right through a /delete.
-KEPT_TABLES = ("user_state", "persona_version", "heartbeat_state")
+# keeps stamping it right through a /delete. subscription_rate_limit is
+# another: the Claude subscription's limits as the CLI last reported
+# them (app/llm/claude_sub.py), numbers and times about the plan, not
+# the user. Wiping it would only let the next call walk into a limit
+# the guard already knew about.
+KEPT_TABLES = ("user_state", "persona_version", "heartbeat_state", "subscription_rate_limit")
 
 # Columns that survive a wipe. Everything else on user_state must appear
 # in reset_values() below.

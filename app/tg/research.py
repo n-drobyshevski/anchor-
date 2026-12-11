@@ -209,7 +209,25 @@ ERROR_RU = {
     research_jobs.INTERRUPTED: "задание прервалось на полпути",
     # Research was switched off after this job was queued.
     research_jobs.DISABLED: "исследования выключены",
+    # The Claude subscription (app/llm/claude_sub.py) stayed at its
+    # limit longer than the job may wait, or hit it after cards were made.
+    research_jobs.SUB_BUSY: "подписка Claude на лимите",
 }
+
+# The Claude subscription refused for a reason waiting will not mend
+# (app/llm/claude_sub.py's UNAVAILABLE): said once per outage, as the
+# failed job's own line or as a notice of its own (app/worker.py).
+SUBSCRIPTION_TEXT = "Подписка недоступна: {reason}."
+SUBSCRIPTION_RU = {
+    "sub_auth": "токен не принят, нужен новый из claude setup-token",
+    "sub_model": "эта модель не входит в тариф",
+    "billing_source": "вызов шёл бы не по подписке, и он остановлен",
+}
+
+
+def subscription_notice(code: str) -> str:
+    """«Подписка недоступна: …» for one of SUBSCRIPTION_RU's codes."""
+    return SUBSCRIPTION_TEXT.format(reason=SUBSCRIPTION_RU.get(code, ERROR_RU_FALLBACK))
 # A safe fallback for a code this mapping does not carry. Codes are a
 # closed, reviewed set (tests/test_research_isolation.py pins it), so
 # this should never actually fire -- it exists so an unmapped code fails
@@ -232,6 +250,8 @@ def completion_text(*, status: str, error_code: str | None, visible_cards: int) 
             return DONE_TEXT.format(n=visible_cards, noun=card_noun(visible_cards))
         # plan section 7: zero surviving cards is `done`, not `failed`.
         return NOTHING_FOUND_TEXT
+    if error_code in SUBSCRIPTION_RU:
+        return subscription_notice(error_code)
     return FAILED_TEXT.format(error=ERROR_RU.get(error_code, ERROR_RU_FALLBACK))
 
 

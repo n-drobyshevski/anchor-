@@ -557,6 +557,8 @@ NOT_EXPORTED = {
     # CW1 (anchor-code-window-plan.md section 4.2): left out like lens_read.
     "code_window": "the code window's bookkeeping: times, a lifetime and folders already in `message`",
     "code_read": "a derived log of Claude Code's vault reads: a route and counts",
+    # The Claude subscription route (app/llm/claude_sub.py).
+    "subscription_rate_limit": "the subscription's limits as last reported: numbers and times, no content",
 }
 
 

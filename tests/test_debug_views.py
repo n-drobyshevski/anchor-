@@ -91,6 +91,8 @@ CONTENT_COLUMNS = {
     # ledger is counts, times and a route name.
     "code_window": {"roots"},
     "code_read": set(),
+    # The Claude subscription's limits: numbers and times only.
+    "subscription_rate_limit": set(),
     # R2: a held fact is the user's own; its view shows kind, state,
     # confidence and times.
     "memory_candidate": {"text", "card_message_id"},

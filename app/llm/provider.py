@@ -21,6 +21,7 @@ defines the exceptions turn.py's retry loop catches.
 
 from __future__ import annotations
 
+import datetime
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal, Protocol
@@ -52,6 +53,12 @@ class LLMUsage:
     cached_tokens: int
     output_tokens: int
     cost_usd: Decimal | None  # vendor-reported cost, when available; None otherwise
+    # How the call was paid for, when that is not the usual per-token
+    # bill. Only "subscription" exists: a call served on the owner's
+    # Claude subscription (app/llm/claude_sub.py), which costs nothing
+    # per call and which app/core/spend.py ledgers as $0 under its own
+    # cost_source. None for every metered call.
+    billing: str | None = None
 
 
 @dataclass(frozen=True)
@@ -111,6 +118,28 @@ class LLMError(Exception):
     and that would breach the privacy rule (see app/log.py). Callers
     that need to log this must log `type(error).__name__`, not `str(error)`.
     """
+
+
+class SubscriptionBusy(LLMError):
+    """The subscription's own limits say "not now" (app/llm/claude_sub.py).
+
+    Raised *before* a call, never after one is half made: the five-hour
+    window is near its end, overage billing is on, a window was
+    rejected, a rate-limit cooldown is running, or today's subscription
+    calls reached CLAUDE_SUB_MAX_CALLS_PER_DAY. `resets_at` (UTC) is
+    when that should stop being true, so a job can wait for it.
+
+    An `LLMError`, not a retryable one, so a caller that does not know
+    about it treats the call as failed rather than retrying into the
+    same limit. Callers that do know (the research job, the idle
+    runner) defer instead; nothing ever falls back to a paid model.
+    """
+
+    CODE = "sub_busy"
+
+    def __init__(self, resets_at: datetime.datetime) -> None:
+        super().__init__(self.CODE)
+        self.resets_at = resets_at
 
 
 class LLMRetryableError(Exception):
@@ -213,3 +242,12 @@ class DecisionResponse:
 
 class DecisionProvider(Protocol):
     async def decide(self, state: str, questions: dict[str, Choice]) -> DecisionResponse: ...
+
+
+def for_role(provider: LLMProvider, role: str, model: str | None = None) -> LLMProvider:
+    """`provider` bound to another model role, with its own cap and
+    temperature kept: the research role (app/llm/models.py) runs on the
+    safety provider's settings but its own model. A provider with no
+    role to change (a test fake) is returned as it is."""
+    rebind = getattr(provider, "for_role", None)
+    return rebind(role, model) if rebind is not None else provider

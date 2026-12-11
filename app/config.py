@@ -46,12 +46,14 @@ _STRIPPED_FIELDS = (
     "DATABASE_URL",
     "OPENROUTER_API_KEY",
     "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
     "LLM_MODEL",
     "LLM_MODEL_CHEAP",
     "LLM_MODEL_SAFETY",
     "LLM_MODEL_JUDGE",
     "GARDEN_MODEL",
     "INTEREST_SUGGEST_MODEL",
+    "RESEARCH_MODEL",
     "WELFARE_SHADOW_MODEL",
     "LLM_DATA_COLLECTION",
     "TZ_DEFAULT",
@@ -160,6 +162,31 @@ class Settings(BaseSettings):
     # instead of to OpenRouter. Empty, those models are not offered and
     # such a pick is refused. A secret like OPENROUTER_API_KEY.
     ANTHROPIC_API_KEY: str = ""
+    # --- Claude subscription route (app/llm/claude_sub.py) ---
+    #
+    # Off by default. On, with the token, a role allowed on it (research,
+    # the lens garden, interest suggestions) may be pointed at
+    # `claude-sub/claude-...`, and its calls run through the Claude Code
+    # CLI on the owner's Claude subscription instead of a metered API.
+    # Nothing ever falls back to OpenRouter when the subscription is
+    # busy or refuses: the work waits, or fails with a code.
+    CLAUDE_SUB_ENABLED: bool = False
+    # The long-lived token `claude setup-token` prints (docs/secrets.md).
+    # A secret like OPENROUTER_API_KEY. Handed only to the CLI, through
+    # app/llm/claude_sub_cli.sh, which starts it with nothing else of
+    # this process's environment.
+    CLAUDE_CODE_OAUTH_TOKEN: str = ""
+    # One call, end to end (the CLI starts per call). The worker runs one
+    # thing at a time, so this is also how long chat can wait behind it.
+    CLAUDE_SUB_TIMEOUT_S: int = 90
+    # Turns a searched call may take: search, look, answer.
+    CLAUDE_SUB_SEARCH_TURNS: int = 3
+    # Unattended work stops once the five-hour window is this full. Under
+    # Relay's 80, because Relay and the owner's own Claude use share it.
+    CLAUDE_SUB_SKIP_PERCENT: int = 70
+    # Subscription calls per local day, counted from spend_ledger. The
+    # dollar caps do not bound these calls ($0 each), so this does.
+    CLAUDE_SUB_MAX_CALLS_PER_DAY: int = 60
     LLM_MODEL: str = "thedrummer/cydonia-24b-v4.1"
     LLM_MAX_TOKENS: int = 700
     LLM_TEMPERATURE: float = 0.9
@@ -808,6 +835,12 @@ class Settings(BaseSettings):
     # fit the safety provider's shared cap, so the call builds its own
     # provider (the lens garden's shape).
     INTEREST_SUGGEST_MODEL: str = ""
+    # The research role's model (/study, /read, /interests run, idle
+    # research, lens research and its query); "" means LLM_MODEL_SAFETY.
+    # Its own role so research can move (to the Claude subscription, say)
+    # without moving the welfare classifier, which shares the safety
+    # model and must answer within seconds.
+    RESEARCH_MODEL: str = ""
     # Output cap for that call: five suggestions with their one-line
     # reasons are a few hundred tokens of Russian JSON; the cap leaves
     # room for eight.
@@ -1520,7 +1553,12 @@ _ROLE_MODEL_FIELDS = (
     "LLM_MODEL_JUDGE",
     "GARDEN_MODEL",
     "INTEREST_SUGGEST_MODEL",
+    "RESEARCH_MODEL",
 )
+
+# The env fields whose roles may sit on the subscription route
+# (app/llm/claude_sub.py, ALLOWED_ROLES).
+_SUB_ROLE_FIELDS = ("RESEARCH_MODEL", "GARDEN_MODEL", "INTEREST_SUGGEST_MODEL")
 
 VALID_MODES = ("webhook", "polling")
 # Credentials and connection details with no usable default. Every one
@@ -1734,6 +1772,42 @@ def check_runtime_settings(settings: Settings) -> None:
             )
         if not settings.ANTHROPIC_API_KEY:
             raise SystemExit(f"{name} names an Anthropic route model; set ANTHROPIC_API_KEY.")
+
+    # The same for the subscription route, plus its narrower rule: only
+    # unattended roles may sit on it (app/llm/claude_sub.py, ALLOWED_ROLES).
+    from app.llm import claude_sub
+
+    if not 10 <= settings.CLAUDE_SUB_TIMEOUT_S <= 600:
+        raise SystemExit("CLAUDE_SUB_TIMEOUT_S must be between 10 and 600.")
+    if not 1 <= settings.CLAUDE_SUB_SEARCH_TURNS <= 10:
+        raise SystemExit("CLAUDE_SUB_SEARCH_TURNS must be between 1 and 10.")
+    if not 1 <= settings.CLAUDE_SUB_SKIP_PERCENT <= 100:
+        raise SystemExit("CLAUDE_SUB_SKIP_PERCENT must be between 1 and 100.")
+    if not 1 <= settings.CLAUDE_SUB_MAX_CALLS_PER_DAY <= 1000:
+        raise SystemExit("CLAUDE_SUB_MAX_CALLS_PER_DAY must be between 1 and 1000.")
+    if settings.CLAUDE_SUB_ENABLED and not settings.CLAUDE_CODE_OAUTH_TOKEN:
+        raise SystemExit(
+            "CLAUDE_SUB_ENABLED requires CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`)."
+        )
+    for name in _ROLE_MODEL_FIELDS:
+        value = getattr(settings, name)
+        if not claude_sub.is_claude_sub(value):
+            continue
+        if claude_sub.known(value) is None:
+            raise SystemExit(
+                f"{name}: only {', '.join(claude_sub.MODELS)} are served by the "
+                "subscription route."
+            )
+        if name not in _SUB_ROLE_FIELDS:
+            raise SystemExit(
+                f"{name} cannot name a subscription model: only "
+                f"{', '.join(_SUB_ROLE_FIELDS)} may (unattended work only)."
+            )
+        if not settings.CLAUDE_SUB_ENABLED:
+            raise SystemExit(
+                f"{name} names a subscription model; set CLAUDE_SUB_ENABLED=true "
+                "and CLAUDE_CODE_OAUTH_TOKEN."
+            )
 
     if settings.CLAUDE_ACCESS_ENABLED and (
         settings.MODE != "webhook" or not settings.PUBLIC_URL.strip().startswith("https://")

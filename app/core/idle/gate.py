@@ -53,6 +53,9 @@ BUSY = "busy"
 MAX_JOBS = "max_jobs"
 IDLE_CAP = "idle_cap"
 RESERVE = "reserve"
+# The Claude subscription (app/llm/claude_sub.py) is at its limit, and
+# this kind's model role runs on it: not now, and never on another model.
+SUB_BUSY = "sub_busy"
 OK = "ok"
 
 # Kind-specific failures are namespaced `kind_rule:<detail>`, mirroring
@@ -146,6 +149,16 @@ KIND_DAILY_MAX: dict[str, int] = {
     CANARY: 1,
 }
 
+# The model role each kind that may run on the Claude subscription calls
+# (app/llm/claude_sub.py's ALLOWED_ROLES). A kind whose role resolves to
+# a `claude-sub/` model is held by SUB_BUSY while the subscription is.
+KIND_ROLES: dict[str, str] = {
+    RESEARCH: "research",
+    LENS_RESEARCH: "research",
+    LENS_GARDEN: "garden",
+    INTEREST_SUGGEST: "suggest",
+}
+
 # The welfare cooldown is a fixed 24h in the plan's table (row 3),
 # unlike WELFARE_COOLDOWN_H which gates the *outbound* silence/tick
 # kinds and is a setting. Idle's own cooldown is not configurable.
@@ -234,6 +247,9 @@ class IdleConfig:
     suggest_packets: bool = False
     # R3: `SKILLS_ENABLED` (drafting also needs `enabled`, row 1).
     skills_enabled: bool = False
+    # The kinds (KIND_ROLES) whose role runs on the Claude subscription
+    # now -- the effective models, as for `independent_judge`.
+    sub_kinds: frozenset[str] = frozenset()
 
 
 def config_from_settings(settings) -> IdleConfig:
@@ -246,6 +262,7 @@ def config_from_settings(settings) -> IdleConfig:
     stays as light as its "pure function" contract.
     """
     from app.llm import models as llm_models
+    from app.llm.claude_sub import is_claude_sub
 
     start, end = parse_window(settings.IDLE_WINDOW)
     return IdleConfig(
@@ -276,6 +293,11 @@ def config_from_settings(settings) -> IdleConfig:
         suggest_weekly=settings.INTEREST_SUGGEST_WEEKLY,
         suggest_packets=bool(settings.PACKET_FORUMS or settings.PACKET_GUIDES or settings.PACKET_REF),
         skills_enabled=settings.SKILLS_ENABLED,
+        sub_kinds=frozenset(
+            kind
+            for kind, role in KIND_ROLES.items()
+            if is_claude_sub(llm_models.effective_model(settings, role))
+        ),
     )
 
 
@@ -370,6 +392,10 @@ class IdleFacts:
     skill_last_run_at: datetime.datetime | None = None
     skill_new_scenes: int = 0
     skill_undecided: bool = False
+    # The Claude subscription's guard says "not now" (app/llm/
+    # claude_sub.py's `busy_now`). Read only while some kind runs on it
+    # (`IdleConfig.sub_kinds`); False otherwise.
+    sub_busy: bool = False
 
 
 def _backfill_rule(facts: IdleFacts) -> GateResult:
@@ -602,6 +628,9 @@ def idle_gate(
     if facts.spend_today + config.job_usd_cap > facts.daily_usd_cap - config.reserve_usd:
         return GateResult(False, RESERVE)
 
+    if kind in config.sub_kinds and facts.sub_busy:
+        return GateResult(False, SUB_BUSY)
+
     if facts.kind_runs_today.get(kind, 0) >= KIND_DAILY_MAX[kind]:
         return GateResult(False, DAILY_LIMIT)
 
@@ -657,6 +686,8 @@ def manual_garden_gate(
     shared = _manual_rows(facts, now, config, self_run_id)
     if shared is not None:
         return shared
+    if LENS_GARDEN in config.sub_kinds and facts.sub_busy:
+        return GateResult(False, SUB_BUSY)
     if not config.garden_enabled:
         return GateResult(False, GARDEN_OFF)
     if not GARDEN_MIN_NOTES <= facts.garden_notes <= config.lens_max_notes:
@@ -683,6 +714,8 @@ def manual_lens_research_gate(
     shared = _manual_rows(facts, now, config, self_run_id)
     if shared is not None:
         return shared
+    if LENS_RESEARCH in config.sub_kinds and facts.sub_busy:
+        return GateResult(False, SUB_BUSY)
     return _lens_research_rule(facts, config)
 
 
@@ -698,6 +731,7 @@ __all__ = [
     "IDLE_CAP",
     "KIND_RULE_PREFIX",
     "KIND_DAILY_MAX",
+    "KIND_ROLES",
     "KIND_RULES",
     "LENS_RESEARCH_OFF",
     "LENS_SIZE",
@@ -725,6 +759,7 @@ __all__ = [
     "SKILLS_OFF",
     "SKILL_INTERVAL",
     "SKILL_MIN_SCENES",
+    "SUB_BUSY",
     "SUGGESTED_RECENTLY",
     "SUGGEST_INTERVAL",
     "SUGGEST_WEEKLY_OFF",

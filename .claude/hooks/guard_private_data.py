@@ -65,6 +65,9 @@ SECRET_NAMES = (
     "TELEGRAM_SECRET_TOKEN",
     "OPENROUTER_API_KEY",
     "ANTHROPIC_API_KEY",
+    # The Claude subscription's token (app/llm/claude_sub.py): it spends
+    # the owner's own Claude limits, shared with Relay and their own use.
+    "CLAUDE_CODE_OAUTH_TOKEN",
     # Phase 8 (plan section 11): the bot's one vault credential, and the
     # two Obsidian ones that live only on the vault service.
     "VAULT_API_TOKEN",

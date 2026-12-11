@@ -91,14 +91,14 @@ from __future__ import annotations
 import dataclasses
 import decimal
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.core import clock as clock_module
 from app.core.clock import Clock
 from app.db.models import InterestTopic, StudyJob
-from app.llm.provider import LLMProvider
+from app.llm.provider import LLMProvider, SubscriptionBusy
 from app.research import jobs as research_jobs
 
 # app/core/idle/runner.py imports app/core/idle/facts.py at module level
@@ -150,11 +150,13 @@ async def run_research(
 ) -> ResearchResult:
     """Pick a topic, run the unchanged `/study` pipeline on it, done.
 
-    `provider` is the safety model, the same one `app/worker.py`'s own
-    `RESEARCH` branch gives `run_research_job` (distill/search are
-    strict-schema calls over a stranger's page text, never the main
-    persona model) -- `app/core/idle/runner.py` passes its own
-    `safety_provider` here, matching that call shape exactly.
+    `provider` is the research role's (the safety model unless
+    RESEARCH_MODEL or the menu says otherwise), the same one
+    `app/worker.py`'s own `RESEARCH` branch gives `run_research_job`
+    (distill/search are strict-schema calls over a stranger's page
+    text, never the main persona model) -- `app/core/idle/runner.py`
+    builds it from its `safety_provider`, matching that call shape
+    exactly.
     """
     from app.core.idle.runner import is_preempted
 
@@ -189,16 +191,29 @@ async def run_research(
         job_id = job.id
         await session.commit()
 
-    async with session_factory() as session:
-        outcome = await research_jobs.run_research_job(
-            session,
-            settings,
-            provider,
-            job_id=job_id,
-            url=None,
-            clock=clock,
-            timezone=timezone,
-        )
+    try:
+        async with session_factory() as session:
+            outcome = await research_jobs.run_research_job(
+                session,
+                settings,
+                provider,
+                job_id=job_id,
+                url=None,
+                clock=clock,
+                timezone=timezone,
+            )
+    except SubscriptionBusy:
+        # The Claude subscription is at its limit before this job made
+        # anything (run_research_job put it back to `queued`). An idle
+        # job has no queue row to wait on, so it is removed, which also
+        # gives today's /study quota its slot back; the runner records
+        # the run as skipped:sub_busy and a later tick picks a topic again.
+        async with session_factory() as session:
+            await session.execute(
+                delete(StudyJob).where(StudyJob.id == job_id, StudyJob.status == "queued")
+            )
+            await session.commit()
+        raise
 
     async with session_factory() as session:
         job_row = await session.get(StudyJob, job_id)

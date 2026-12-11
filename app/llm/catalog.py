@@ -39,7 +39,7 @@ here cannot remove; the worst a wrong "yes" costs is failed calls.
 
 - `missing`: OpenRouter does not know the id (or it is not an id);
 - `no_structured`: a JSON role (`safety`, `judge`, `garden`,
-  `suggest`) needs `structured_outputs` and `temperature` on one and
+  `suggest`, `research`) needs `structured_outputs` and `temperature` on one and
   the same compliant endpoint, because those calls send
   `require_parameters` and a schema (app/llm/openrouter.py);
 - `no_deny`: no compliant endpoint, as above;
@@ -51,6 +51,10 @@ here cannot remove; the worst a wrong "yes" costs is failed calls.
   decision (no user text) and refused if that fails;
 - `not_prose`: a curated entry whose caps do not include `prose`,
   picked for the chat or summary role;
+- `claude_sub_unknown` / `claude_sub_role` / `claude_sub_off`: a
+  `claude-sub/` id (app/llm/claude_sub.py) that is not in its table,
+  for a role that may not wait on the subscription (only research,
+  garden and suggest may), or while the route is not connected;
 - `unreachable`: OpenRouter could not be asked. A *curated* pick still
   goes through, with its prices left empty (spend then bills it at the
   env triples, app/core/spend.py); a custom id is refused, because
@@ -85,7 +89,7 @@ import openai
 from openai import AsyncOpenAI
 
 from app.config import _MODEL_ID_RE, ModelChoice, Settings, model_choices
-from app.llm import anthropic_api
+from app.llm import anthropic_api, claude_sub
 from app.llm.models import NO_PRICES, OFF_ROLE, ROLES, ModelPrices, ModelResolver
 from app.llm.openrouter import OpenRouterDecisionProvider
 from app.llm.provider import Choice, LLMError, LLMRetryableError, LLMUsage
@@ -100,6 +104,7 @@ ROLE_NEEDS: dict[str, str] = {
     "judge": "json",
     "garden": "json",
     "suggest": "json",
+    "research": "json",
     "welfare_shadow": "decisions",
 }
 
@@ -128,6 +133,16 @@ REFUSALS: dict[str, str] = {
         "Через Anthropic API доступны только Claude Opus 5.5, Sonnet 5.5 и Haiku 5.5."
     ),
     "anthropic_off": "Anthropic API не подключён: нет ANTHROPIC_API_KEY.",
+    "claude_sub_unknown": (
+        "По подписке Claude доступны только модели из её списка в меню."
+    ),
+    "claude_sub_off": (
+        "Подписка Claude не подключена: нужны CLAUDE_SUB_ENABLED и CLAUDE_CODE_OAUTH_TOKEN."
+    ),
+    "claude_sub_role": (
+        "По подписке работают только исследования, сад и подсказки интересов: "
+        "эта роль не может ждать, пока подписка освободится."
+    ),
 }
 
 # A menu render must never hang on OpenRouter: the client's own timeout
@@ -433,9 +448,13 @@ class ModelCatalog:
         across the endpoints a request could reach, NO_PRICES when the
         model is unknown or OpenRouter unreachable. Never raises.
         A Claude model on the Anthropic route is priced from its table,
-        without asking OpenRouter."""
+        without asking OpenRouter; one on the subscription costs nothing
+        per call, so it is (0, 0, 0) and never borrows another model's
+        prices."""
         if anthropic_api.is_anthropic(model_id):
             return anthropic_prices(model_id)
+        if claude_sub.is_claude_sub(model_id):
+            return SUBSCRIPTION_PRICES
         if deny is None:
             deny = self._deny
         try:
@@ -490,6 +509,22 @@ def anthropic_prices(model_id: str) -> ModelPrices:
     return ModelPrices(model.price_in, model.price_cached, model.price_out)
 
 
+# A subscription call is not billed per token (app/core/spend.py ledgers
+# it as $0): what an override row stores for a `claude-sub/` model.
+SUBSCRIPTION_PRICES = ModelPrices(decimal.Decimal(0), decimal.Decimal(0), decimal.Decimal(0))
+
+
+def claude_sub_choices() -> tuple[ModelChoice, ...]:
+    """The Claude models on the subscription, offered while its backend
+    is installed. JSON only: the roles allowed there (research, garden,
+    suggest) all need strict JSON, and none needs prose or decisions."""
+    if not claude_sub.available():
+        return ()
+    return tuple(
+        ModelChoice(model.id, model.label, ("json",)) for model in claude_sub.MODELS.values()
+    )
+
+
 def anthropic_choices() -> tuple[ModelChoice, ...]:
     """The Claude models on the Anthropic route, offered while a backend
     is installed (ANTHROPIC_API_KEY set). Prose and strict JSON both;
@@ -503,11 +538,12 @@ def anthropic_choices() -> tuple[ModelChoice, ...]:
 
 
 def all_choices(settings: Settings) -> tuple[ModelChoice, ...]:
-    """MODEL_CHOICES, then the Anthropic route's models (an id already
-    in MODEL_CHOICES is not listed twice)."""
+    """MODEL_CHOICES, then the Anthropic route's models, then the
+    subscription's (an id already in MODEL_CHOICES is not listed twice)."""
     curated = model_choices(settings)
     seen = {choice.id for choice in curated}
-    return curated + tuple(choice for choice in anthropic_choices() if choice.id not in seen)
+    extra = anthropic_choices() + claude_sub_choices()
+    return curated + tuple(choice for choice in extra if choice.id not in seen)
 
 
 def curated_choice(model_id: str, settings: Settings) -> ModelChoice | None:
@@ -521,9 +557,15 @@ def curated_choice(model_id: str, settings: Settings) -> ModelChoice | None:
 def choices_for(role: str, settings: Settings) -> tuple[ModelChoice, ...]:
     """The curated entries a role's screen offers: those whose caps
     include what the role needs, in MODEL_CHOICES order, then the
-    Anthropic route's models while it is connected."""
+    Anthropic route's models while it is connected, then the
+    subscription's -- only for the roles allowed on it."""
     need = ROLE_NEEDS[role]
-    return tuple(choice for choice in all_choices(settings) if need in choice.caps)
+    return tuple(
+        choice
+        for choice in all_choices(settings)
+        if need in choice.caps
+        and (role in claude_sub.ALLOWED_ROLES or not claude_sub.is_claude_sub(choice.id))
+    )
 
 
 _CAP_REFUSAL = {"prose": "not_prose", "json": "no_structured", "decisions": "not_decisions"}
@@ -575,6 +617,18 @@ async def validate_choice(
             return _refuse(model_id, "anthropic_off")
         return Verdict(
             model_id, None, anthropic_prices(model_id), curated_choice(model_id, settings)
+        )
+    if claude_sub.is_claude_sub(model_id):
+        # The owner's Claude subscription: the table, the role rule (only
+        # work that can wait), and whether the route is connected.
+        if claude_sub.known(model_id) is None:
+            return _refuse(model_id, "claude_sub_unknown")
+        if role not in claude_sub.ALLOWED_ROLES:
+            return _refuse(model_id, "claude_sub_role")
+        if not claude_sub.available():
+            return _refuse(model_id, "claude_sub_off")
+        return Verdict(
+            model_id, None, SUBSCRIPTION_PRICES, curated_choice(model_id, settings)
         )
     deny = settings.LLM_DATA_COLLECTION == "deny"
     curated = curated_choice(model_id, settings)

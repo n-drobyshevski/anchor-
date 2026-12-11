@@ -546,11 +546,16 @@ class SpendLedger(Base):
     # Nullable, with no backfill: rows written before H4 genuinely do not
     # know, and inventing a value for them would be the one thing this
     # column exists to prevent.
+    #
+    # 'subscription': a call through the Claude subscription route
+    # (app/llm/claude_sub.py). usd_cost is 0 because nothing is charged
+    # per call; the row still counts the call and its tokens, and the
+    # route's daily call cap counts these rows.
     cost_source: Mapped[str | None] = mapped_column(String)
 
     __table_args__ = (
         CheckConstraint(
-            "cost_source is null or cost_source in ('vendor', 'computed')",
+            "cost_source is null or cost_source in ('vendor', 'computed', 'subscription')",
             name="ck_spend_ledger_cost_source",
         ),
         Index("ix_spend_ledger_local_date", "local_date"),
@@ -1645,7 +1650,7 @@ class LlmModelOverride(Base):
     __table_args__ = (
         CheckConstraint(
             "role in ('persona', 'cheap', 'safety', 'judge', 'garden', 'suggest', "
-            "'welfare_shadow')",
+            "'research', 'welfare_shadow')",
             name="ck_llm_model_override_role",
         ),
         CheckConstraint(
@@ -2520,6 +2525,46 @@ class HeartbeatState(Base):
     heartbeat_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (CheckConstraint("id = 1", name="ck_heartbeat_state_id_singleton"),)
+
+
+class SubscriptionRateLimit(Base):
+    """The Claude subscription's limits as the CLI last reported them
+    (app/llm/claude_sub.py): one row per window, keyed by the CLI's
+    `rate_limit_type` (`five_hour`, `seven_day`, `seven_day_opus`,
+    `seven_day_sonnet`, `overage`), upserted on every `rate_limit_event`.
+    One more key, `cooldown`, is ours: a 429 with no event behind it
+    rests the route for a while.
+
+    The guard reads it before every call: past CLAUDE_SUB_SKIP_PERCENT
+    of the five-hour window, a live rejection, or overage in use, and
+    the call is not made (`SubscriptionBusy`), so unattended work never
+    eats the window Relay and the owner's own Claude share.
+
+    Numbers and times only, no content: `debug.subscription_rate_limit`
+    shows every column. Not exported (an operational marker, like
+    `heartbeat_state`), and kept by `/delete`.
+    """
+
+    __tablename__ = "subscription_rate_limit"
+
+    rate_limit_type: Mapped[str] = mapped_column(String, primary_key=True)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    # Percent of the window used, 0..100, as the CLI reported it.
+    utilization: Mapped[decimal.Decimal | None] = mapped_column(Numeric(5, 1))
+    resets_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
+    overage_status: Mapped[str | None] = mapped_column(String)
+    observed_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status in ('allowed', 'allowed_warning', 'rejected')",
+            name="ck_subscription_rate_limit_status",
+        ),
+        CheckConstraint(
+            "utilization is null or (utilization >= 0 and utilization <= 100)",
+            name="ck_subscription_rate_limit_utilization",
+        ),
+    )
 
 
 class PersonaAmendment(Base):

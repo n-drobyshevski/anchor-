@@ -49,7 +49,7 @@ from typing import TYPE_CHECKING
 import openai
 from openai import AsyncOpenAI
 
-from app.llm import anthropic_api
+from app.llm import anthropic_api, claude_sub
 from app.llm.provider import (
     Choice,
     ChoiceAnswer,
@@ -380,6 +380,21 @@ class OpenRouterProvider:
             model = self._model
             if anthropic_api.is_anthropic(model):
                 raise LLMError("no_search_model")
+        if claude_sub.is_claude_sub(model):
+            # The owner's Claude subscription, through the Claude Code
+            # CLI (app/llm/claude_sub.py): plain and searched calls both,
+            # and nothing here falls back to OpenRouter when it refuses
+            # or is busy.
+            sub = claude_sub.installed()
+            if sub is None:
+                raise LLMError("claude_sub_off")
+            return await sub.complete(
+                model,
+                messages,
+                max_tokens=self._max_tokens,
+                json_schema=json_schema if self._structured_outputs else None,
+                web_search=web_search,
+            )
         extra_body = {"provider": {"data_collection": self._data_collection}}
         request: dict = {}
         if json_schema is not None and self._structured_outputs:
@@ -495,6 +510,25 @@ class OpenRouterProvider:
             role=self._role,
         )
 
+    def for_role(self, role: str, model: str | None = None) -> OpenRouterProvider:
+        """The same cap, temperature and client, bound to another role
+        (app/llm/provider.py's `for_role`): research runs with the safety
+        provider's settings but resolves its own model. `model` is the
+        new role's env default (None keeps this one's). Without a
+        resolver the sibling is pinned to that model, as any provider
+        built without one is."""
+        return OpenRouterProvider(
+            api_key="",
+            model=model or self._model,
+            max_tokens=self._max_tokens,
+            temperature=self._temperature,
+            data_collection=self._data_collection,
+            client=self._client,
+            structured_outputs=self._structured_outputs,
+            resolver=self._resolver,
+            role=role if self._resolver is not None else None,
+        )
+
     async def close(self) -> None:
         """Close the client, unless it was injected and belongs to someone else."""
         if self._owns_client:
@@ -559,6 +593,11 @@ class OpenRouterDecisionProvider:
         model = self.model
         if not model and self._resolver is not None:
             raise LLMError("decision model is off")
+        if claude_sub.is_claude_sub(model):
+            # The Decisions API is OpenRouter's alone; the subscription
+            # route has nothing like it (app/llm/catalog.py refuses the
+            # pick, this refuses an env value that slipped through).
+            raise LLMError("claude_sub_role")
         body = {
             "model": model,
             "state": state,

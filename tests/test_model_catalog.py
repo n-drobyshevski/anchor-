@@ -157,6 +157,9 @@ def test_role_needs_cover_every_role_and_refusals_are_closed():
         "unreachable",
         "anthropic_unknown",
         "anthropic_off",
+        "claude_sub_unknown",
+        "claude_sub_off",
+        "claude_sub_role",
     }
     assert REFUSALS["unreachable"] == "Не удалось проверить модель, попробуй позже."
 

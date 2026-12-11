@@ -14,7 +14,11 @@ module). So this file keeps guarding it structurally:
 - **`_web_search_true_sites`**: an AST walk over all of `app/` finds
   every call that passes a truthy `web_search=`, and asserts the list is
   empty. A new module that reintroduces the parameter without updating
-  `ALLOWED_SITES` fails here immediately.
+  `ALLOWED_SITES` fails here immediately. One shape is not an origin:
+  a pass-through, `web_search=web_search` inside a function whose own
+  `web_search` parameter defaults to off -- the provider seam handing a
+  caller's request on to the backend that serves it (the Claude
+  subscription route, app/llm/claude_sub.py).
 - **`_web_search_defaults`**: asserts that any function which still
   declares a `web_search` parameter defaults it to `False`. Vacuously
   true today (no function declares it), but it is cheap insurance for
@@ -49,7 +53,10 @@ ALLOWED_SITES: tuple[tuple[str, str], ...] = (
 # Request-shaping keys that would hand the model a capability. They may be
 # built in exactly one module -- the provider that owns the wire format.
 TOOL_KEYS = ("plugins", "tools", "tool_choice", "functions")
-TOOL_KEY_OWNER = pathlib.Path("app/llm/openrouter.py")
+# The providers that own a wire format: OpenRouter's, and the Claude
+# subscription's (the CLI's options, app/llm/claude_sub.py).
+TOOL_KEY_OWNER = (pathlib.Path("app/llm/openrouter.py"), pathlib.Path("app/llm/claude_sub.py"))
+CLAUDE_SUB = pathlib.Path("app/llm/claude_sub.py")
 # The MCP server core *serves* a `tools` list to an outside client (its
 # protocol's own word for it); it never builds a request to a model.
 # Only that one key is exempt there. C1 moved it out of app/web/mcp.py,
@@ -60,26 +67,51 @@ MCP_SERVER = pathlib.Path("app/web/mcp_core.py")
 # --- structural: who passes web_search=True -----------------------------
 
 
-def _enclosing_function(tree: ast.AST, node: ast.AST) -> str:
-    """Name of the innermost def containing `node`, or "<module>"."""
-    best = "<module>"
+def _enclosing_def(tree: ast.AST, node: ast.AST):
+    """The innermost def containing `node`, or None."""
+    best = None
     best_start = -1
     for candidate in ast.walk(tree):
         if not isinstance(candidate, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         end = getattr(candidate, "end_lineno", candidate.lineno)
         if candidate.lineno <= node.lineno <= end and candidate.lineno > best_start:
-            best, best_start = candidate.name, candidate.lineno
+            best, best_start = candidate, candidate.lineno
     return best
+
+
+def _enclosing_function(tree: ast.AST, node: ast.AST) -> str:
+    """Name of the innermost def containing `node`, or "<module>"."""
+    best = _enclosing_def(tree, node)
+    return "<module>" if best is None else best.name
+
+
+def _declares_off(function) -> bool:
+    """`function` has a `web_search` parameter that defaults to off."""
+    if function is None:
+        return False
+    args = function.args
+    pairs = list(zip(args.args[len(args.args) - len(args.defaults):], args.defaults))
+    pairs += [(a, d) for a, d in zip(args.kwonlyargs, args.kw_defaults) if d is not None]
+    return any(
+        arg.arg == "web_search"
+        and isinstance(default, ast.Constant)
+        and default.value in (False, None)
+        for arg, default in pairs
+    )
 
 
 def _web_search_true_sites(path: pathlib.Path) -> list[tuple[str, str, int]]:
     """Every call in `path` that could originate a `web_search=True`.
 
-    Returns (file, enclosing function, line). One shape is not an origin
-    and is skipped: an explicit `web_search=False`, which is the thing we
-    want. Anything else -- a different variable, an expression, a truthy
-    literal -- is reported, because it cannot be proved False from here.
+    Returns (file, enclosing function, line). Two shapes are not an
+    origin and are skipped: an explicit `web_search=False`, which is the
+    thing we want, and a pass-through -- `web_search=web_search` inside a
+    function whose own `web_search` defaults to off, which only hands on
+    what its caller asked for (that caller is the origin, and is found
+    where it is). Anything else -- a different variable, an expression,
+    a truthy literal -- is reported, because it cannot be proved False
+    from here.
     """
     tree = ast.parse(path.read_text())
     found: list[tuple[str, str, int]] = []
@@ -91,6 +123,12 @@ def _web_search_true_sites(path: pathlib.Path) -> list[tuple[str, str, int]]:
                 continue
             value = keyword.value
             if isinstance(value, ast.Constant) and not value.value:
+                continue
+            if (
+                isinstance(value, ast.Name)
+                and value.id == "web_search"
+                and _declares_off(_enclosing_def(tree, node))
+            ):
                 continue
             found.append((str(path), _enclosing_function(tree, node), node.lineno))
     return found
@@ -208,10 +246,16 @@ def test_the_detector_actually_detects(tmp_path):
         "    await p.complete(m, conversation_id='a', web_search=True)\n"
         "async def sneaky(flag):\n"
         "    await p.complete(m, conversation_id='a', web_search=flag)\n"
+        "async def passes_on(m, *, web_search=None):\n"
+        "    await p.complete(m, conversation_id='a', web_search=web_search)\n"
+        "async def passes_on_a_global(m):\n"
+        "    await p.complete(m, conversation_id='a', web_search=web_search)\n"
+        "async def passes_on_but_on(m, *, web_search=True):\n"
+        "    await p.complete(m, conversation_id='a', web_search=web_search)\n"
     )
     found = _web_search_true_sites(sample)
     functions = [fn for _, fn, _ in found]
-    assert functions == ["offender", "sneaky"], found
+    assert functions == ["offender", "sneaky", "passes_on_a_global", "passes_on_but_on"], found
 
 
 def test_no_module_outside_the_provider_builds_a_tool_request():
@@ -220,7 +264,7 @@ def test_no_module_outside_the_provider_builds_a_tool_request():
     provider's back."""
     offenders: list[str] = []
     for path in _app_modules():
-        if path == TOOL_KEY_OWNER:
+        if path in TOOL_KEY_OWNER:
             continue
         source = path.read_text()
         for key in TOOL_KEYS:
@@ -229,6 +273,65 @@ def test_no_module_outside_the_provider_builds_a_tool_request():
             if f'"{key}"' in source or f"'{key}'" in source:
                 offenders.append(f"{path}: {key}")
     assert offenders == [], (
-        f"only {TOOL_KEY_OWNER} may build a tool/plugin request:\n  "
+        f"only {', '.join(map(str, TOOL_KEY_OWNER))} may build a tool/plugin request:\n  "
         + "\n  ".join(offenders)
     )
+
+
+# --- the Claude subscription route: its search tool only when asked ----------
+
+
+def _off_guarded(parents: dict, node: ast.AST) -> bool:
+    """`node` sits under a test that includes `web_search is not None`
+    (an `if`, a conditional expression, or the left of an `and`)."""
+
+    def is_guard(test: ast.AST) -> bool:
+        return any(
+            isinstance(part, ast.Compare)
+            and isinstance(part.left, ast.Name)
+            and part.left.id == "web_search"
+            and len(part.ops) == 1
+            and isinstance(part.ops[0], ast.IsNot)
+            and isinstance(part.comparators[0], ast.Constant)
+            and part.comparators[0].value is None
+            for part in ast.walk(test)
+        )
+
+    child, parent = node, parents.get(node)
+    while parent is not None:
+        if isinstance(parent, (ast.If, ast.IfExp)) and child is not parent.test and is_guard(parent.test):
+            return True
+        if isinstance(parent, ast.BoolOp) and isinstance(parent.op, ast.And):
+            index = parent.values.index(child) if child in parent.values else -1
+            if any(is_guard(value) for value in parent.values[:index]):
+                return True
+        child, parent = parent, parents.get(parent)
+    return False
+
+
+def test_the_subscription_route_searches_only_when_asked():
+    """app/llm/claude_sub.py names the CLI's search tool once
+    (`SEARCH_TOOL`), and every place that hands it to the CLI -- the
+    call's tool list and the permission callback's allow -- is behind
+    `web_search is not None`. The message collector only *reads* search
+    results (and only on a searched call); it grants nothing."""
+    source = CLAUDE_SUB.read_text()
+    tree = ast.parse(source)
+    assert source.count('"WebSearch"') == 1, "the search tool is named once, as SEARCH_TOOL"
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    collector = next(
+        node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == "_Collector"
+    )
+    inside_collector = set(ast.walk(collector))
+    uses = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and node.id == "SEARCH_TOOL" and isinstance(node.ctx, ast.Load)
+    ]
+    assert len(uses) >= 2, "the guard below must have something to check"
+    unguarded = [
+        node.lineno
+        for node in uses
+        if node not in inside_collector and not _off_guarded(parents, node)
+    ]
+    assert unguarded == [], f"SEARCH_TOOL used without `web_search is not None` at {unguarded}"

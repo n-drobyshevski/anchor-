@@ -238,7 +238,12 @@ def price_triple_for(model: str | None, settings: Settings) -> tuple[
 # unanswerable.
 VENDOR = "vendor"
 COMPUTED = "computed"
-COST_SOURCES = (VENDOR, COMPUTED)
+# A third kind: a call on the Claude subscription (app/llm/claude_sub.py),
+# which costs nothing per call. Its row is $0 and says why, so it reads
+# as neither a vendor figure nor a stale-price estimate; the route's
+# daily call cap counts these rows.
+SUBSCRIPTION = "subscription"
+COST_SOURCES = (VENDOR, COMPUTED, SUBSCRIPTION)
 
 
 class Priced(NamedTuple):
@@ -264,7 +269,13 @@ def priced(usage: LLMUsage, settings: Settings, model: str | None = None) -> Pri
     A per-request provider fee (the Exa web-search charge) used to be
     added to the COMPUTED branch here; it will return, priced the same
     way, when the Phase 4 research search path (app/research/) lands.
+
+    A subscription call (`usage.billing == "subscription"`) is $0 and
+    SUBSCRIPTION, whatever its tokens: checked first, so no price
+    setting can turn it into an estimate.
     """
+    if usage.billing == "subscription":
+        return Priced(decimal.Decimal(0).quantize(_CENTS_EXPONENT), SUBSCRIPTION)
     if usage.cost_usd is not None:
         return Priced(
             usage.cost_usd.quantize(_CENTS_EXPONENT, rounding=decimal.ROUND_HALF_UP),

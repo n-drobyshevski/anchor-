@@ -61,7 +61,8 @@ from app.core.idle.gate import (
     manual_lens_research_gate,
 )
 from app.db.models import IdleChange, IdleRun, SpendLedger, TelegramUpdate, UserState
-from app.llm.provider import LLMProvider, LLMUsage
+from app.llm import claude_sub
+from app.llm.provider import LLMError, LLMProvider, LLMUsage, SubscriptionBusy
 
 logger = logging.getLogger(__name__)
 
@@ -396,7 +397,7 @@ async def run_idle(
             from app.core.idle.research import run_research
 
             result = await run_research(
-                session_factory, settings, safety_provider, clock,
+                session_factory, settings, _research(settings, safety_provider), clock,
                 run_id=run_id, started_at=started_at, timezone=timezone,
             )
             # Only the pre-run check (module docstring) can mean nothing
@@ -426,7 +427,7 @@ async def run_idle(
             from app.core.idle.lens_research import run_lens_research
 
             result = await run_lens_research(
-                session_factory, settings, safety_provider, clock,
+                session_factory, settings, _research(settings, safety_provider), clock,
                 run_id=run_id, started_at=started_at, timezone=timezone,
                 manual=manual,
             )
@@ -473,15 +474,34 @@ async def run_idle(
             reversible = False
         else:
             raise ValueError(f"idle kind not implemented: {kind}")
-    except Exception as exc:  # noqa: BLE001 - never retried, see module docstring
+    except SubscriptionBusy:
+        # The Claude subscription is at its limit (app/llm/claude_sub.py):
+        # not a failure, and nothing falls back to a paid model. The run
+        # is skipped like a gate refusal, and the next tick tries again
+        # (the gate itself says sub_busy until the limit resets).
         usd_cost = await spend_since(session_factory, started_at)
         await _finish(
+            session_factory, clock, run_id, status="skipped",
+            skip_reason=SubscriptionBusy.CODE, usd_cost=usd_cost,
+        )
+        logger.info(
+            "idle run skipped",
+            extra={"run_id": run_id, "event": kind, "error_code": SubscriptionBusy.CODE},
+        )
+        return
+    except Exception as exc:  # noqa: BLE001 - never retried, see module docstring
+        usd_cost = await spend_since(session_factory, started_at)
+        reason = type(exc).__name__
+        if isinstance(exc, LLMError) and exc.args and exc.args[0] in claude_sub.UNAVAILABLE:
+            # The subscription refused for good (its code, from a closed set).
+            reason = exc.args[0]
+        await _finish(
             session_factory, clock, run_id, status="failed",
-            skip_reason=type(exc).__name__, usd_cost=usd_cost,
+            skip_reason=reason, usd_cost=usd_cost,
         )
         logger.warning(
             "idle run failed",
-            extra={"run_id": run_id, "event": type(exc).__name__, "where": failure_site(exc)},
+            extra={"run_id": run_id, "event": reason, "where": failure_site(exc)},
         )
         return
 
@@ -529,6 +549,13 @@ async def run_idle(
         reversible=reversible,
     )
     logger.info("idle run done", extra={"run_id": run_id, "event": kind, **summary})
+
+
+def _research(settings: Settings, safety_provider: LLMProvider) -> LLMProvider:
+    """The research role's provider, on the safety provider's settings."""
+    from app.research.jobs import build_research_provider
+
+    return build_research_provider(settings, safety_provider)
 
 
 __all__ = ["JobCapHit", "RunContext", "is_preempted", "run_idle", "spend_since"]
