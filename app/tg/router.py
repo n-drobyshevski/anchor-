@@ -93,6 +93,7 @@ from app.core import welfare_shadow
 from app.core.spend import today_by_category, today_idle_usd, today_usd
 from app.core.state import get_state
 from app.db.models import SpendLedger
+from app.llm import claude_sub
 from app.llm import catalog as model_catalog_module
 from app.llm import models as llm_models
 from app.llm.catalog import ModelCatalog, validate_choice
@@ -171,7 +172,15 @@ PRIVACY_TEXT = (
     "не предлагать их снова.\n"
     "Запросы к модели идут через OpenRouter с запретом на сбор данных "
     "(data collection: deny); сам провайдер модели хранит данные по своим "
-    "правилам.\n"
+    "правилам. Роли, переведённые на подписку Claude (claude-sub/…: только «Исследования», "
+    "«Глубокие», «Сад» и «Темы», и только при CLAUDE_SUB_ENABLED), отправляют свои запросы "
+    "в Anthropic через твой аккаунт Claude: страницы и поисковые запросы исследований, "
+    "вопросы /web, еженедельный разбор, рефлексию. Там они хранятся по правилам этого "
+    "аккаунта, а не API: можно ли учить на них модели, решает настройка на claude.ai — "
+    "проверь её до переключения. /web отправляет вопрос в поиск (Exa через OpenRouter, "
+    "на подписке — поиск Anthropic) и модели «Исследований»; при WEB_AUTO_ENABLED той же "
+    "модели уходит и твоё последнее сообщение — одно, без переписки, памяти и заметок, — "
+    "чтобы решить, искать ли.\n"
     "Если подключён планер: агенда (включая общие события партнёра) и, при "
     "PLANNER_HEALTH, метрики сна/пульса попадают в запрос к модели; токены "
     "планера хранятся в базе и не выгружаются в /export. Если открыт доступ "
@@ -204,13 +213,14 @@ PRIVACY_TEXT = (
     "с заметками знаний (без их названий); его предложения при "
     "/lens code on видит и Claude Code. "
     "Если нажать «исследовать» под пунктом сада, модели уходят этот пункт, названия и краткие "
-    "описания его заметок, поисковый запрос — в Exa (через OpenRouter), страницы берутся только с сайтов из "
+    "описания его заметок, поисковый запрос — в Exa (через OpenRouter; на подписке — в поиск Anthropic), страницы берутся только с сайтов из "
     "PACKET_LENS; принятое («в Inbox») становится заметкой знаний в Echo/Inbox, её можно "
     "отменить 14 дней (/lens undo). "
     "Предложенные темы для поиска (/interests suggest и раз в неделю сами): модели уходят "
     "сохранённые и снятые темы, тексты отклонённых предложений и, пока линза включена, "
     "названия и краткие описания (или начало текста) её заметок — без личных заметок, "
-    "сообщений, памяти, журнала и карточек. Запрос идёт только в OpenRouter и ничего не ищет: "
+    "сообщений, памяти, журнала и карточек. Запрос идёт только в OpenRouter (или, если «Темы» на подписке, "
+    "в Anthropic) и ничего не ищет: "
     "в поиск тема попадает, лишь когда нажмёшь «добавить» или «добавить и искать». "
     "Предложения и что ты с ними сделал есть в /export и удаляются с /delete; "
     "Claude Code видит только, что они есть (номера, статус, время), но не текст. "
@@ -471,6 +481,7 @@ def _format_state(
     persona_version=None,
     vault_line=None,
     models=None,
+    subscription=None,
 ) -> str:
     """Plan section 11's /state: Phase 1's fields plus 2c/2d's.
 
@@ -535,6 +546,12 @@ def _format_state(
         else ""
     )
 
+    # The Claude subscription route (docs/decisions.md S1): shown while
+    # CLAUDE_SUB_ENABLED is on, whether or not anything has run yet --
+    # "0 / 60" says the route is there and idle.
+    sub = state_view.subscription_value(subscription, tz, clock.now_utc())
+    subscription_line = f"Подписка: {sub}\n" if sub is not None else ""
+
     breakdown = state_view.spend_breakdown_text(by_category)
 
     # 6a: "Фон: $x / $cap, задач N" (approved plan §5). `idle` is
@@ -574,6 +591,7 @@ def _format_state(
         "{outbound}"
         "{welfare}"
         "{research}"
+        "{subscription}"
         "{idle}"
         "{canary}"
         "{backup}"
@@ -598,6 +616,7 @@ def _format_state(
         ),
         welfare=welfare_line,
         research=research_line,
+        subscription=subscription_line,
         idle=idle_line,
         canary=canary_line,
         backup=backup_line,
@@ -1062,6 +1081,9 @@ def build_router(
             canary_status = await latest_canary_status(session)
             # 6e.
             backup_status = await latest_backup_status(session)
+            subscription = await claude_sub.summary(
+                session, settings, clock, user_state.timezone
+            )
             vault_health = await vault_status.probe(session, settings, clock)
             vault_purge_pending = await vault_status.purge_pending(session)
         return dict(
@@ -1087,6 +1109,7 @@ def build_router(
             ),
             # Runtime model choice: one line per role (plan section 8).
             models=_model_rows(),
+            subscription=subscription,
         )
 
     @router.message(Command("state"))

@@ -23,9 +23,11 @@ no model call, no outbound).
 | Chat, memory, proposals, check-in, welfare, outbound gate (phases 1–3) | on | — |
 | Personality: mood, voice/nicknames, notebook, standing orders, weekly review, amendments, callbacks, debt queue, attention (phase 5) | on | — |
 | Idle work: backfill, consolidate, reflect, prebrief, critique, canary (phase 6) | on | `IDLE_ENABLED` |
-| Runtime model choice: `/menu` → Настройки → 🧠 Модели switches the OpenRouter model of each of seven roles (chat, summaries, checks, judge, garden, topics, welfare shadow) from Telegram, with no redeploy. A model is picked from a curated list or typed by id (checked with OpenRouter first), every switch asks «Точно?», and ↩️ «По умолчанию» goes back to the env model. Telegram only; the offline eval stays on env | on | `MODEL_CHOICES` (`id\|label\|caps;…`, default the four env models); `MODEL_CATALOG_TTL_H` (24) |
+| Runtime model choice: `/menu` → Настройки → 🧠 Модели switches the OpenRouter model of each of nine roles (chat, summaries, checks, judge, garden, topics, research, deep work, welfare shadow) from Telegram, with no redeploy. A model is picked from a curated list or typed by id (checked with OpenRouter first), every switch asks «Точно?», and ↩️ «По умолчанию» goes back to the env model. Telegram only; the offline eval stays on env | on | `MODEL_CHOICES` (`id\|label\|caps;…`, default the four env models); `MODEL_CATALOG_TTL_H` (24) |
 | Nightly encrypted backup (phase 6) | on, but records `not_configured` until set up | `BACKUP_ENABLED` + `BACKUP_AGE_RECIPIENT` + `BACKUP_S3_*`; needs `pg_dump` 18 in the image |
 | Research loop: `/study`, `/read`, `/interests run`, cards, idle research (phase 4) | **off** | `RESEARCH_ENABLED`; `RESEARCH_JOBS_PER_DAY` (1) is the shared `/study` slot, `RESEARCH_MANUAL_PER_DAY` (3) is `/interests run`'s own |
+| Heavy work on the Claude subscription (S1): research, the deep idle work and the weekly review, the lens garden and topic suggestions may run on `claude-sub/...` Claude models through the Claude Code CLI bundled with `claude-agent-sdk`, signed in to the owner's subscription (the one Relay runs on), so those calls cost nothing per token. Pick the model per role in 🧠 Модели or the Mini App («· подписка»); the chat, summaries, checks, judge and welfare shadow can never use it. When the subscription is near its limit the work waits for the reset; nothing falls back to OpenRouter. `/state` and the Mini App's Лимиты show the windows and today's calls | **off** | `CLAUDE_SUB_ENABLED` + `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`, docs/secrets.md); `RESEARCH_MODEL` and `DEEP_MODEL` (empty: `LLM_MODEL_SAFETY`) may name a `claude-sub/` model, as may `GARDEN_MODEL` and `INTEREST_SUGGEST_MODEL`; `CLAUDE_SUB_SKIP_PERCENT` (70): work waits from this share of the five-hour window; `CLAUDE_SUB_MAX_CALLS_PER_DAY` (60); `CLAUDE_SUB_TIMEOUT_S` (90); `CLAUDE_SUB_SEARCH_TURNS` (3) |
+| Web search from chat (S2): `/web <вопрос>` answers from any public site in two to four sentences, each with a verbatim quote and a numbered source, out of character; with the auto switch, a detector that reads only your latest message may start the same search after its reply, and the answer comes as a separate «🔎» message. The persona never sees a page, a query or an answer | **off** | `WEB_SEARCH_ENABLED` (needs `RESEARCH_ENABLED`); `WEB_SEARCH_PER_DAY` (5, 0–50); `WEB_AUTO_ENABLED` (needs both) and `WEB_AUTO_PER_DAY` (3, 0–20) |
 | Suggested research topics: `/interests suggest` (and once a week, unasked, an idle job) asks the model for a few topics drawn from your saved topics and, while the lens is on, the lens notes' titles and summaries; each comes with buttons «добавить», «добавить и искать» and ✖, and a topic exists only after a tap. The same batch goes out for both triggers, in Telegram only, under the usual quiet-hours holds | **off** (it lives under the research switch) | `RESEARCH_ENABLED`; `INTEREST_SUGGEST_PER_DAY` (2, 0–10) caps manual batches a day, `INTEREST_SUGGEST_MAX` (5, 1–8) the suggestions in one, `INTEREST_SUGGEST_MAX_CHARS` (6000, 2000–20000) the lens text the call reads, `INTEREST_SUGGEST_MAX_TOKENS` (1200, 500–4000) its answer, `INTEREST_SUGGEST_MODEL` (empty: `LLM_MODEL_SAFETY`) moves it to another model; `INTEREST_SUGGEST_WEEKLY` (true) is the weekly batch, which also needs `IDLE_ENABLED`; the lens text needs `LENS_ENABLED` |
 | Planner integration (P2–P4) | **off** | `PLANNER_ENABLED`, `PLANNER_INTENT` |
 | Planner flows: each `PLANNER_SYNC` also asks the planner's `get_flows` for your own tasks grouped into streams (by tag) with an attention score; `/flows` shows them from the cache, the now-block gets at most one «Требует внимания» line, and `/task` takes `#теги` | **off** (needs `PLANNER_ENABLED`) | `PLANNER_FLOWS` |
@@ -61,8 +63,8 @@ switched at run time from `/menu` → Настройки → 🧠 Модели (
 |---|---|---|
 | `/start` | Start | — |
 | `/menu` | A rich card with in-body buttons (Bot API 10.1) that reaches every command, grouped by task: a status table on top (pause, quiet, focus, intensity, main action), «Чек-ин» and «Состояние», and eight sections — «Сегодня» (main action, focus, planner task/event), «Договорённости» (orders with a cadence picker, debts, weekly review), «Память», «Исследования» (topics, study, read, cards; with `RESEARCH_ENABLED`), «Знания» (vault, notes consent, link pruning, board sync, the lens; with `VAULT_MODE`), «Подключения» (planner, Claude, Grok, web sessions), «Настройки» and «Данные»; «Тишина» is its own card, reachable from the menu and from «Настройки», which also holds «🧠 Модели» (below). A section whose feature is off is hidden. Every switch shows only the button that changes its current state and re-renders in place; every section ends with «‹ назад» and «✕ Закрыть». A button marked ✏️ **asks for text**: the next message you send runs that command (`✏️ Запомнить` → `/remember <ваш текст>`), is not treated as chat and never reaches the model; the prompt ends after `MENU_PROMPT_TTL_MIN` minutes (10), on «✕ Отмена», on any command, menu tap or pause word, and then text is ordinary chat again. A button marked ⚠️ **asks «Точно?»** first, and its «Да» works once (a double tap runs the command once). The sensitive acts — `/export`, `/delete`, `/grok`, `/planner_link`, `/lens code on`, `/claude connect`, `/weblogout`, `/find`, `/skills`, the Claude undo and disconnect — are buttons in Telegram only; the web chat never shows them and refuses them if forged. Typing any command still works exactly as before. `/start` also adds a persistent «☰ Меню» button | — |
-| `/menu` → Настройки → 🧠 Модели | The model of each LLM role: «Чат», «Сводки», «Проверки» (strict JSON: welfare, memory, command parsing, the idle jobs), «Судья», «Сад», «Темы» and «Welfare-тень» (can be switched «выкл»). A role's card lists the models from `MODEL_CHOICES` that suit it, with prices per 1M tokens, ✏️ «Своя модель» (the next message is an OpenRouter id, which is checked first: it exists, it can return strict JSON with a temperature where the role needs it, one of its providers keeps no prompts, the judge is not the chat's model, a welfare-shadow id answers the Decisions API; otherwise a one-line reason), and ↩️ «По умолчанию» while the role is switched. Every pick, and the reset, asks «Сменить модель … на …?» with the price first; «Да» works once and the next request already uses the model. «Сад» and «Темы» run on the checks model unless env names one for them, follow a «Проверки» switch, and are set apart in their own card. The choice survives a restart; `/export` includes it and `/delete` puts every role back on its env model. Telegram only: the web chat never shows it and refuses it if forged (the Mini App's Настройки › Модели offers the same list, without «Своя модель»). The cost OpenRouter reports for a call still decides the spend; the stored price is used only when it reports none. With `ANTHROPIC_API_KEY` set, every prose and JSON role also lists Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5 (`anthropic-api/...`): those calls go straight to Anthropic's Messages API, not OpenRouter (docs/privacy.md), and are priced from Anthropic's list prices | `MODEL_CHOICES`, `MODEL_CATALOG_TTL_H`, `ANTHROPIC_API_KEY` (optional) |
-| `/state` | Current state: persona version, intensity, streak, mood, debts, spend, idle, backup, and one «Модель «…»» line per role, marked «· изменена» when it is not the model env names; a rich message with a 🔄 Обновить refresh button | — |
+| `/menu` → Настройки → 🧠 Модели | The model of each LLM role: «Чат», «Сводки», «Проверки» (strict JSON: welfare, memory, command parsing, the idle jobs), «Судья», «Сад», «Темы», «Исследования» (research, `/web` and its detector), «Глубокие» (reflection, the weekly review, skill drafting) and «Welfare-тень» (can be switched «выкл»). A role's card lists the models from `MODEL_CHOICES` that suit it, with prices per 1M tokens, ✏️ «Своя модель» (the next message is an OpenRouter id, which is checked first: it exists, it can return strict JSON with a temperature where the role needs it, one of its providers keeps no prompts, the judge is not the chat's model, a welfare-shadow id answers the Decisions API; otherwise a one-line reason), and ↩️ «По умолчанию» while the role is switched. Every pick, and the reset, asks «Сменить модель … на …?» with the price first; «Да» works once and the next request already uses the model. «Сад» and «Темы» run on the checks model unless env names one for them, follow a «Проверки» switch, and are set apart in their own card. The choice survives a restart; `/export` includes it and `/delete` puts every role back on its env model. Telegram only: the web chat never shows it and refuses it if forged (the Mini App's Настройки › Модели offers the same list, without «Своя модель»). The cost OpenRouter reports for a call still decides the spend; the stored price is used only when it reports none. With `ANTHROPIC_API_KEY` set, every prose and JSON role also lists Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5 (`anthropic-api/...`): those calls go straight to Anthropic's Messages API, not OpenRouter (docs/privacy.md), and are priced from Anthropic's list prices. With `CLAUDE_SUB_ENABLED`, «Сад», «Темы», «Исследования» and «Глубокие» also list the same three models on the Claude subscription (`claude-sub/...`, marked «подписка», no price): those calls go through the subscription and are ledgered at $0 (S1) | `MODEL_CHOICES`, `MODEL_CATALOG_TTL_H`, `ANTHROPIC_API_KEY` (optional), `CLAUDE_SUB_ENABLED` (optional) |
+| `/state` | Current state: persona version, intensity, streak, mood, debts, spend, idle, backup, with `CLAUDE_SUB_ENABLED` a «Подписка» line (the five-hour and weekly windows, today's calls against the cap with their API-price equivalent, and «на лимите до …» while work waits), and one «Модель «…»» line per role, marked «· изменена» when it is not the model env names; a rich message with a 🔄 Обновить refresh button | — |
 | `/out`, `/in` | Pause the persona / come back | — |
 | `/remember`, `/memories`, `/forget`, `/pin`, `/unpin` | Memory | — |
 | `/find <запрос>` | Search your past conversations: one entry per conversation, with its date and up to two matching lines (see "R1 — recall" below). Telegram only | `RECALL_ENABLED` |
@@ -86,7 +88,7 @@ switched at run time from `/menu` → Настройки → 🧠 Модели (
 | `/claude library write on`, `/claude library write off` | Let Claude edit, create and rename your knowledge notes (needs the library switch on); off by default; also a toggle in `/menu` → Подключения → Claude | `CLAUDE_ACCESS_ENABLED` |
 | `/claude undo`, `/claude undo all` | Undo Claude's latest batch of note changes, or everything from the last 24 hours | `CLAUDE_ACCESS_ENABLED` |
 | `/study`, `/read`, `/notes`, `/card`, `/adopt`, `/reject` | Research loop | `RESEARCH_ENABLED` |
-| `/web <вопрос>` | A short answer from any public site, two to four sentences, each with its quote and a numbered source; «💾 Сохранить карточкой» keeps them as techniques. Its own daily quota (`WEB_SEARCH_PER_DAY`, 5); also in `/menu` → Исследования | `RESEARCH_ENABLED` + `WEB_SEARCH_ENABLED` |
+| `/web <вопрос>` | A short answer from any public site, two to four sentences, each with its quote and a numbered source; «💾 Сохранить карточкой» keeps them as techniques. Its own daily quota (`WEB_SEARCH_PER_DAY`, 5); also in `/menu` → Исследования. On a busy subscription it answers «Подписка на лимите до HH:MM — поищу тогда» and searches then | `RESEARCH_ENABLED` + `WEB_SEARCH_ENABLED` |
 | `/plan`, `/planner`, `/planner_link`, `/task`, `/event`, `/done` | Planner; all six are in `/menu` (Сегодня, Подключения → Планер), `/planner_link` after a «Точно?» | `PLANNER_ENABLED` |
 | `/flows` | Your tasks gathered into streams (by tag): per stream the open, overdue and needs-attention counts and the nearest deadline, then up to three tasks that need attention with «просрочено / сегодня / завтра / через N дн.». Reads only the cached snapshot (never a live call), so it can say the data is stale. A button in `/menu` → Сегодня | `PLANNER_ENABLED` + `PLANNER_FLOWS` |
 | `/flows notes`, `/flows notes undo` | Writes (or refreshes) one note per tag stream into your vault, in `<echo_inbox>/Streams`: counts, the nearest deadline and the tasks that need attention, with absolute dates. Only on this command, never in the background. Telegram only. A note you edited by hand is left alone and counted as skipped. `undo` takes the last such write back, and only the last | `PLANNER_FLOWS` + a `VAULT_MODE` other than `off` |
@@ -1587,6 +1589,106 @@ rule to it. `/vault code` is a different door from `/lens code`. Setup:
 [docs/claude-access.md](docs/claude-access.md), "The code window (CW1)";
 why it is built this way: docs/decisions.md, "CW1 — the code window".
 
+## Milestone S — heavy work on the Claude subscription, and web search from chat
+
+Research, the deep idle work and the weekly review used to be paid per
+token through OpenRouter. They can wait, and the owner already pays for
+a Claude subscription that Relay runs on, so they may run on it now.
+Everything is off until `CLAUDE_SUB_ENABLED` and a role pointed at a
+`claude-sub/` model. Why it is built this way: docs/decisions.md, S1 to
+S3.
+
+### A third backend, behind the same seam
+
+A model id `claude-sub/claude-...` is not sent to OpenRouter:
+`OpenRouterProvider.complete` hands it to the backend app/main.py
+installs (app/llm/claude_sub.py), the way `anthropic-api/` ids go to
+Anthropic's API. Each call is one short-lived Claude Code CLI process,
+the one bundled in the `claude-agent-sdk` wheel, signed in with
+`CLAUDE_CODE_OAUTH_TOKEN`. The resolver, the menu, the ledger, `/export`
+and the research pipeline see one more model id. At boot the CLI is run
+once with `--version`; if it does not start, the route stays off and the
+log says `claude_sub_probe`.
+
+The CLI starts with nothing of Echo's: a wrapper
+(app/llm/claude_sub_cli.sh) execs it under `env -i` with a temp home of
+its own, so the database URL, the bot token and `ANTHROPIC_API_KEY`
+never reach it, and every call checks that the CLI is billing the
+subscription (`apiKeySource == "none"`) before it reads an answer. No
+settings, MCP servers or skills are loaded, every file, shell and fetch
+tool is refused, and no transcript is written.
+
+### Two new roles, and the ones that may move
+
+«Исследования» (`RESEARCH_MODEL`) runs `/study`, `/read`, `/interests
+run`, idle and lens research, and `/web`; «Глубокие» (`DEEP_MODEL`) runs
+the idle reflection, the weekly review and `/review`, and skill
+drafting. Both default to the safety model, so nothing changes until you
+switch one. These two, «Сад» and «Темы» may take a subscription model;
+the chat, summaries, checks, judge and welfare shadow may not, at boot,
+in 🧠 Модели or in the Mini App. A subscription that is busy for hours
+must never leave the chat or a welfare check without a model.
+
+### When the subscription is busy, the work waits
+
+Every rate-limit reading the CLI reports is kept. Before a call, the
+route refuses while the five-hour window is at `CLAUDE_SUB_SKIP_PERCENT`
+(70) or more, overage is in use, a window is rejected, a 429 is less
+than 15 minutes old, or today's subscription calls reached
+`CLAUDE_SUB_MAX_CALLS_PER_DAY` (60). Then:
+
+- a research job goes back to the queue until the reset (24 hours at
+  most), without spending an attempt;
+- an idle kind is skipped `sub_busy` (`/digest` shows it) and tried
+  again on the next tick;
+- the scheduled weekly review waits until the end of the evening's
+  window, and is skipped after it; `/review` says when to try again;
+- `/web` says «Подписка на лимите до HH:MM — поищу тогда».
+
+Nothing is sent to OpenRouter instead. A wrong token, plan or billing
+source is not waited out: the work fails with its code, and you get
+one «Подписка недоступна: …» message per outage.
+
+A subscription call is ledgered at $0 (`cost_source='subscription'`),
+so the dollar caps no longer limit it; the quotas, the daily call cap
+and the guard do. `/state` has a «Подписка» line, and the Mini App's
+Лимиты a «Подписка Claude» card: the windows with their reset time and
+the time of the reading (the CLI reports limits only during a call, so
+a reading can be old), today's calls against the cap, and what they
+would have cost on the API, which is not charged.
+
+### Web search from chat
+
+`/web <вопрос>` (and «🔎 Поискать в сети» in `/menu` → Исследования)
+runs like `/read`, out of character: the pause words, the welfare check
+on the question alone, its own quota, the money caps. The research role
+searches any public site, Echo's own fetcher reads up to two pages, and
+the answer is two to four sentences, each with a verbatim quote and a
+numbered source. It is stored out of character, so the persona, memory
+and summaries never read it; «💾 Сохранить карточкой» keeps it as
+techniques.
+
+With `WEB_AUTO_ENABLED`, a detector on the research role reads your
+latest message, that one only, and may decide to look something up.
+The reply goes out first; the search runs after it, as the same `/web`
+job on its own quota (`WEB_AUTO_PER_DAY`), and its answer comes as a
+separate «🔎» message naming what it searched. Pause words, check-ins,
+neutral mode and anything welfare flags stop it. The persona model
+still never gets a tool.
+
+### Before you turn it on
+
+- Check Anthropic's current terms for using a subscription from a
+  personal bot, as for Relay, and the claude.ai setting on whether
+  your chats may be used for training: these prompts are kept under
+  that account's terms, not the API's (docs/privacy.md).
+- The windows are shared with Relay and your own Claude use. 70% leaves
+  them room; lower it if Echo gets in your way.
+- Each call starts a CLI process next to the bot. Watch the service's
+  memory in Railway metrics after the first research job; if it is too
+  tight, the same module can move into its own private service, like
+  vaultd.
+
 ## Web UI
 
 A minimal Russian-language web chat for this same single-user bot,
@@ -1919,6 +2021,14 @@ the extractor and welfare classifier depend on it.
    built from `vaultd/` with its own Dockerfile, a volume, and **no**
    public domain. Its one-time setup is
    [docs/vault-setup.md](docs/vault-setup.md).
+7. The Claude subscription route (Milestone S) runs the CLI the
+   `claude-agent-sdk` wheel bundles (about 280 MB): it needs no Node and
+   no libstdc++, only glibc, `bash` and `env` for its wrapper, and a
+   writable temp directory. Railpack's runtime image is not under this
+   repo's control, so boot checks the CLI with `--version`: a
+   `claude_sub_probe` warning in the logs means it did not start, and
+   the route stays off (`deploy/Dockerfile` runs the same check at
+   build time).
 
 **6e (hardening).** The service builds with Railpack (`railway.json`).
 A Dockerfile build was tried so that `pg_dump` 18 (matching production
@@ -2052,6 +2162,17 @@ content door is the lens (L1): `ANCHOR_LENS_DATABASE_URL` logs in as
 `anchor_lens`, which can call `lens.notes()`, `lens.graph()`,
 `lens.rounds(n)` and `lens.gaps(n)` and nothing else, only while `/lens code on`, and every call is counted. The other is the code window (CW1): while you have one open (`/vault code on`), Claude Code may list and read vault notes through `/code/v1` on the bot, never `never` notes or `Anchor/`; the bot relays and forgets, stores counts only, and announces the first read in Telegram. See
 [docs/claude-access.md](docs/claude-access.md).
+
+### The Claude subscription (opt-in)
+
+With `CLAUDE_SUB_ENABLED=true`, the roles you point at a `claude-sub/`
+model send their prompts to Anthropic through your own Claude account:
+research pages and queries, `/web` questions, the weekly review and the
+reflections. That account's consumer terms apply, not the API's, so
+check its training setting before you switch a role. The CLI keeps
+nothing on disk, logs carry codes only, and the limit readings in the
+database are numbers and times. See docs/privacy.md and
+docs/decisions.md S1.
 
 ### Grok (opt-in)
 

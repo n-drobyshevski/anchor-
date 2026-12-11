@@ -1,11 +1,13 @@
 // Лимиты's cards: today's spend against its caps, the OpenRouter key,
-// 14 days of spend as a diagram-style bar chart (its day list is the
-// table view), the daily quotas, and Claude's write caps. Read-only:
+// the Claude subscription's windows, 14 days of spend as a
+// diagram-style bar chart (its day list is the table view), the daily
+// quotas, and Claude's write caps. Read-only:
 // the caps themselves are changed in Настройки or Telegram.
 import { html } from '../../html.js';
 import { useElementWidth } from '../../hooks.js';
 import { usd } from '../../lib/format.js';
 import { parseLocalDate, shortDate, shortDateWithWeekday } from '../../lib/dates.js';
+import { sinceText } from '../../lib/tz.js';
 import { LoadError } from '../../ui/ScreenState.js';
 
 // A used/limit pair as a thin bar with the numbers beside it. Reaching
@@ -95,6 +97,57 @@ export function OpenRouterCard({ data, failed, onRetry }) {
       <h2 id="usage-openrouter-heading">OpenRouter</h2>
       <p class="field-hint">Счёт провайдера моделей. Обновляется раз в пять минут.</p>
       ${body}
+    </section>
+  `;
+}
+
+// ---------- Подписка Claude ----------
+
+const percent = (n) => `${n}%`;
+const STATUS_WORDS = { allowed: 'в норме', allowed_warning: 'близко к лимиту', rejected: 'на лимите' };
+
+function windowHint(w, tz) {
+  const parts = [];
+  if (w.resets_at) parts.push(`Сброс: ${sinceText(w.resets_at, tz)}.`);
+  if (w.observed_at) parts.push(`Данные на ${sinceText(w.observed_at, tz)}.`);
+  return parts.join(' ');
+}
+
+// The subscription route (CLAUDE_SUB_ENABLED): each window as the CLI last
+// reported it, today's calls against the cap, and what they would have
+// cost on the API. Nothing here is charged per call.
+export function SubscriptionCard({ sub, tz }) {
+  return html`
+    <section class="card" aria-labelledby="usage-subscription-heading">
+      <h2 id="usage-subscription-heading">Подписка Claude</h2>
+      <p class="field-hint">
+        ${sub.connected ? '' : 'Не подключена: CLI не запустился, смотри логи. '}
+        ${sub.busy_until ? `На лимите: работа ждёт до ${sinceText(sub.busy_until, tz)}. ` : ''}
+        Окна общие с Relay и твоим Claude и обновляются, только когда идёт вызов. От ${sub.skip_percent}% пятичасового окна работа ждёт сброса.
+      </p>
+      <ul class="card-list">
+        ${sub.windows.map((w) =>
+          w.utilization === null
+            ? html`<li class="row row-stacked" key=${w.type}>
+                <div class="row-head">
+                  <span class="row-title">${w.label}</span>
+                  <span class="mono usage-numbers">${STATUS_WORDS[w.status] || w.status}</span>
+                </div>
+                <span class="field-hint">${windowHint(w, tz)}</span>
+              </li>`
+            : html`<${Meter}
+                key=${w.type}
+                id=${`subscription-${w.type}`}
+                label=${w.label}
+                used=${w.utilization}
+                limit=${100}
+                format=${percent}
+                hint=${windowHint(w, tz)}
+              />`,
+        )}
+        <${Meter} id="subscription-calls" label="Вызовов сегодня" used=${sub.calls_today} limit=${sub.max_calls} format=${plain} />
+      </ul>
+      <p class="field-hint">По ценам API сегодня ≈${usd(sub.api_usd_today)}, не списывается.</p>
     </section>
   `;
 }

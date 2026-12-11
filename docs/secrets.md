@@ -38,6 +38,39 @@ the Mini App, `app/llm/anthropic_api.py`).
    Console. Unset, Claude models disappear from the lists and a role
    already pointed at one fails its calls until it is switched back.
 
+## Claude subscription token (`CLAUDE_CODE_OAUTH_TOKEN`, optional)
+
+Only needed for the Claude subscription route (`CLAUDE_SUB_ENABLED`,
+`claude-sub/...` models, `app/llm/claude_sub.py`, docs/decisions.md S1).
+It signs the bundled Claude Code CLI in to the owner's own Claude
+account, so it can spend that subscription's limits: treat it like the
+other keys here. Relay may hold one too; give Echo its own, so either
+can be revoked alone.
+
+1. On a machine with the Claude Code CLI, signed in to the account whose
+   subscription Echo should use, run `claude setup-token` and copy the
+   token it prints.
+2. Set `CLAUDE_CODE_OAUTH_TOKEN` to it in Railway's variables, redeploy.
+   Boot refuses `CLAUDE_SUB_ENABLED=true` without it.
+3. Check that the route came up: no `claude_sub_probe` warning in the
+   logs, the Mini App's Лимиты shows «Подписка Claude» without «Не
+   подключена», and the next research call is ledgered with
+   `cost_source='subscription'` (`debug.spend_ledger`). A call that
+   fails `sub_auth` means the token is wrong or revoked: Echo sends one
+   «Подписка недоступна» notice and the work waits, nothing falls back.
+4. Revoke the old token from the Claude account's settings once the new
+   one answers.
+
+**Never set `ANTHROPIC_API_KEY` for the CLI.** The CLI prefers an API
+key to the OAuth token and would bill the API per token. Echo's own
+`ANTHROPIC_API_KEY` (the Anthropic route, above) is a different thing:
+`app/llm/claude_sub_cli.sh` starts the CLI under `env -i` without it, or
+any other variable of this app, and every call checks the CLI's
+`apiKeySource` and fails with `billing_source` unless it is `none`.
+Like the other secrets, the token is stripped of whitespace at boot,
+never logged, and refused to Claude Code by
+`.claude/hooks/guard_private_data.py`.
+
 ## S3 keys (`BACKUP_S3_ACCESS_KEY_ID` / `BACKUP_S3_SECRET_ACCESS_KEY`)
 
 The Railway bucket's credentials.

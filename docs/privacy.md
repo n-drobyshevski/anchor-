@@ -24,6 +24,18 @@ and that both name Obsidian (8e).
   OpenRouter's deny setting does not apply and Anthropic keeps them under
   the retention of the account the key belongs to (30 days by default,
   not used for training). Switching the role back stops further calls.
+  Roles you move to the Claude subscription (`claude-sub/...`: only
+  «Исследования», «Глубокие», «Сад» and «Темы», and only while
+  `CLAUDE_SUB_ENABLED` is set) send their prompts to Anthropic through
+  your own Claude account: research pages and search queries, `/web`
+  questions, the weekly review, the reflections. They are kept under
+  that consumer account's terms, not the API's: whether they may be
+  used to train models follows the account's setting on claude.ai, so
+  check it before you switch a role over. `/web` sends your question to
+  the search (Exa through OpenRouter, or Anthropic's search on the
+  subscription) and to the research model; with `WEB_AUTO_ENABLED` that
+  model also gets your latest message, that one alone (no conversation,
+  memory or notes), to decide whether to search.
 - If the planner is connected: the agenda (including a partner's shared
   events) and, with PLANNER_HEALTH, sleep and heart-rate metrics go into
   the model's prompt; the planner's tokens are stored in the database
@@ -63,7 +75,8 @@ and that both name Obsidian (8e).
   their titles); with `/lens code on` Claude Code can read its proposals
   too. If you tap «исследовать» under a garden gap, the model gets that
   gap and the titles and summaries of its notes, the search query goes
-  to Exa (through OpenRouter), and pages come only from the sites in
+  to Exa (through OpenRouter; on the subscription, to Anthropic's
+  search), and pages come only from the sites in
   `PACKET_LENS`; what you accept («в Inbox») becomes a knowledge note in
   `Echo/Inbox`, which you can undo for 14 days (`/lens undo`). While you
   have a code window open (`/vault code on`, for 1, 6 or 24 hours,
@@ -83,8 +96,8 @@ and that both name Obsidian (8e).
   characters of the text (a short note without a summary goes whole),
   capped overall by `INTEREST_SUGGEST_MAX_CHARS`. It gets no
   messages, memory, journal, notebook, summaries, check-ins, personal or
-  knowledge notes or study cards. That call goes to OpenRouter only and
-  searches nothing: nothing is sent to a search provider until you tap
+  knowledge notes or study cards. That call goes to OpenRouter only (or,
+  with «Темы» on the subscription, to Anthropic) and searches nothing: nothing is sent to a search provider until you tap
   «добавить» or «добавить и искать» under a suggestion, which saves it as
   a topic you can remove (`/interests`); a topic is searched only when
   you run it or idle research reaches it. The suggestions, and what you

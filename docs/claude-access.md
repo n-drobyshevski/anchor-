@@ -139,6 +139,28 @@ psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select field, source, created_at from debu
 psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select local_date, category, model, count(*), sum(usd_cost) from debug.spend_ledger group by 1, 2, 3 order by 1 desc limit 30"
 ```
 
+`debug.subscription_rate_limit` (migration `a9d3f7c2e5b1`) is the Claude
+subscription route's limits as the CLI last reported them
+(docs/decisions.md S1): one row per window type (`five_hour`,
+`seven_day`, ..., and `cooldown`, the 15-minute rest after a bare 429)
+with `status`, `utilization` (percent), `resets_at`, `overage_status`
+and `observed_at`. Numbers and times only, so the view has every
+column. The guard (`busy_until` in app/llm/claude_sub.py) reads the same
+rows. A subscription call is ledgered with `cost_source =
+'subscription'` and `usd_cost` 0, and those rows are the daily call cap's
+count. Work that waits shows as a job with a later `run_after`; work
+that gave up shows its code in `debug.study_job.error_code` (`sub_busy`
+past the 24-hour cap, or `sub_auth`, `sub_model`, `billing_source` for a
+route that refuses). Idle kinds held by a busy subscription are
+`skipped:sub_busy` in `/digest`.
+
+```sh
+psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select * from debug.subscription_rate_limit order by rate_limit_type"
+psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select local_date, category, model, count(*), sum(tokens_in), sum(tokens_out) from debug.spend_ledger where cost_source = 'subscription' group by 1, 2, 3 order by 1 desc limit 30"
+psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select id, kind, status, error, run_after, attempts from debug.job where kind in ('research', 'idle_run', 'send_outbound') order by id desc limit 20"
+psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select id, kind, status, error_code, created_at, finished_at from debug.study_job where error_code like 'sub_%' or error_code = 'billing_source' order by id desc limit 20"
+```
+
 ## Lens notes (L1)
 
 `anchor-lens-plan.md` §11. The first exception to "the vault is off

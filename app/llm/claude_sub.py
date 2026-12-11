@@ -476,6 +476,106 @@ async def calls_today(session: AsyncSession, clock: Clock, timezone: str) -> int
     return int(count or 0)
 
 
+# --- what the owner sees (/state, the Mini App's Лимиты) -------------------
+
+# The windows in the order they are shown, with their Russian names
+# (Relay's own, so the two apps name the same window the same way).
+# A type the CLI adds later is shown after these, under its raw name.
+WINDOW_LABELS = {
+    "five_hour": "Текущая сессия (5 ч)",
+    "seven_day": "Неделя, все модели",
+    "seven_day_opus": "Неделя, Opus",
+    "seven_day_sonnet": "Неделя, Sonnet",
+    "overage": "Сверх лимита",
+    "cooldown": "Пауза после отказа (429)",
+}
+
+
+class Summary(NamedTuple):
+    """The route as /state and the Лимиты screen show it. Numbers, codes
+    and times only."""
+
+    # The backend is installed in this process (the CLI answered at boot).
+    connected: bool
+    # The windows as last reported, in WINDOW_LABELS order. A reading is
+    # as old as its `observed_at`: the CLI reports limits only when a
+    # call runs.
+    limits: list[Limit]
+    calls_today: int
+    max_calls: int
+    # What today's calls would have cost on the API at MODELS' list
+    # prices. For display only: nothing is charged per call.
+    api_usd_today: decimal.Decimal
+    # The guard's answer (`busy_until`): when the route may be used
+    # again, or None if it may now.
+    busy_until: datetime.datetime | None
+
+
+def api_equivalent(model_id: str | None, tokens_in: int, tokens_cached: int, tokens_out: int) -> decimal.Decimal:
+    """One model's tokens at the API's list prices (spend.priced's
+    formula: `tokens_in` includes the cached ones). An id not in MODELS
+    counts $0."""
+    model = known(model_id or "")
+    if model is None:
+        return decimal.Decimal(0)
+    uncached = max(tokens_in - tokens_cached, 0)
+    return (
+        uncached * model.price_in + tokens_cached * model.price_cached + tokens_out * model.price_out
+    ) / decimal.Decimal(1_000_000)
+
+
+def _window_key(limit: Limit) -> tuple[int, str]:
+    order = list(WINDOW_LABELS)
+    kind = limit.rate_limit_type
+    return (order.index(kind) if kind in order else len(order), kind)
+
+
+async def summary(session: AsyncSession, settings, clock: Clock, timezone: str) -> Summary | None:
+    """The route's state for the owner, or None while CLAUDE_SUB_ENABLED
+    is off (the line and the card are then left out)."""
+    if not settings.CLAUDE_SUB_ENABLED:
+        return None
+    today = clock_module.local_date(clock, timezone)
+    rows = (await session.execute(select(SubscriptionRateLimit))).scalars().all()
+    limits = sorted((_limit_of(row) for row in rows), key=_window_key)
+    usage = (
+        await session.execute(
+            select(
+                SpendLedger.model,
+                func.count(),
+                func.coalesce(func.sum(SpendLedger.tokens_in), 0),
+                func.coalesce(func.sum(SpendLedger.tokens_cached), 0),
+                func.coalesce(func.sum(SpendLedger.tokens_out), 0),
+            )
+            .where(SpendLedger.local_date == today, SpendLedger.cost_source == "subscription")
+            .group_by(SpendLedger.model)
+        )
+    ).all()
+    calls = sum(int(count) for _model, count, *_tokens in usage)
+    api_usd = sum(
+        (
+            api_equivalent(model, int(tokens_in), int(tokens_cached), int(tokens_out))
+            for model, _count, tokens_in, tokens_cached, tokens_out in usage
+        ),
+        decimal.Decimal(0),
+    )
+    return Summary(
+        connected=available(),
+        limits=limits,
+        calls_today=calls,
+        max_calls=settings.CLAUDE_SUB_MAX_CALLS_PER_DAY,
+        api_usd_today=api_usd.quantize(decimal.Decimal("0.000001")),
+        busy_until=busy_until(
+            limits,
+            clock.now_utc(),
+            skip_percent=settings.CLAUDE_SUB_SKIP_PERCENT,
+            calls_today=calls,
+            max_calls=settings.CLAUDE_SUB_MAX_CALLS_PER_DAY,
+            next_midnight=clock_module.next_local_midnight(clock, timezone),
+        ),
+    )
+
+
 # --- request shaping ------------------------------------------------------------
 
 

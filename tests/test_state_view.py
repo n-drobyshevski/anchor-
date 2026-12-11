@@ -32,6 +32,7 @@ from app.config import Settings
 from app.core.clock import FrozenClock
 from app.core.outbound import StateSummary
 from app.db.models import TelegramUpdate, UserState
+from app.llm.claude_sub import Limit, Summary
 from app.tg import state_view
 from app.tg.router import _format_state, build_router
 from conftest import FakeLLMProvider, FakeSession, flatten_rich_message, make_bot
@@ -177,8 +178,23 @@ WITH_FAILED_BACKUP_AND_STOPPED_VAULT = _kw(
     vault_line="Хранилище: синхронизация остановлена",
 )
 
+WITH_SUBSCRIPTION = _kw(
+    subscription=Summary(
+        connected=True,
+        limits=[
+            Limit("five_hour", "allowed", decimal.Decimal("34.0"), NOW + datetime.timedelta(hours=1), None, NOW),
+            Limit("seven_day", "allowed", decimal.Decimal("12.0"), None, None, NOW),
+        ],
+        calls_today=14,
+        max_calls=60,
+        api_usd_today=decimal.Decimal("0.42"),
+        busy_until=NOW + datetime.timedelta(hours=1),
+    ),
+)
+
 FIXTURES = {
     "fresh": FRESH,
+    "subscription": WITH_SUBSCRIPTION,
     "due_debt_attention": WITH_DUE_DEBT_ATTENTION,
     "outbound": WITH_OUTBOUND,
     "backup_canary_idle": WITH_BACKUP_CANARY_IDLE,

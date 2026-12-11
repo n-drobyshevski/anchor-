@@ -113,6 +113,35 @@ def research_value(research_counts) -> str | None:
     )
 
 
+def _percent(value) -> str:
+    return f"{value.normalize():f}%" if value is not None else NOTHING
+
+
+def subscription_value(subscription, tz: ZoneInfo, now_utc: datetime.datetime) -> str | None:
+    """The Claude subscription route (app/llm/claude_sub.py's `Summary`),
+    or None while CLAUDE_SUB_ENABLED is off: the five-hour and weekly
+    windows as last reported, today's calls against the cap, what they
+    would have cost on the API (nothing is charged), and until when the
+    route rests when the guard holds it."""
+    if subscription is None:
+        return None
+    parts = [] if subscription.connected else ["не подключена"]
+    windows = {limit.rate_limit_type: limit for limit in subscription.limits}
+    for kind, label in (("five_hour", "5 ч"), ("seven_day", "неделя")):
+        if kind in windows:
+            parts.append(f"{label} {_percent(windows[kind].utilization)}")
+    parts.append(
+        f"сегодня вызовов {subscription.calls_today} / {subscription.max_calls} "
+        f"(≈${subscription.api_usd_today:.2f} по API, не списывается)"
+    )
+    until = subscription.busy_until
+    if until is not None and until > now_utc:
+        local = until.astimezone(tz)
+        same_day = local.date() == now_utc.astimezone(tz).date()
+        parts.append(f"на лимите до {local.strftime('%H:%M' if same_day else '%d.%m %H:%M')}")
+    return " · ".join(parts)
+
+
 def idle_value(idle) -> str:
     idle_spend, idle_cap, idle_jobs = idle
     return f"{idle_spend:.2f} / {idle_cap:.2f}, задач {idle_jobs}"
@@ -253,6 +282,7 @@ def render(
     persona_version=None,
     vault_line=None,
     models=None,
+    subscription=None,
 ) -> InputRichMessage:
     """The same facts _format_state shows, as blocks rather than lines.
 
@@ -319,6 +349,9 @@ def render(
     research = research_value(research_counts)
     if research is not None:
         system_rows.append(_row(f"Исследования ({safety_events.WINDOW_DAYS} дн.)", research))
+    sub = subscription_value(subscription, tz, clock.now_utc())
+    if sub is not None:
+        system_rows.append(_row("Подписка", sub))
     if idle is not None:
         system_rows.append(_row("Фон", idle_value(idle)))
     if canary is not None:

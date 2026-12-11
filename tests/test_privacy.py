@@ -148,3 +148,16 @@ def test_the_skills_clause_is_in_both_places():
     assert "/skills" in PRIVACY_TEXT and "/skills" in doc
     assert "без самих сообщений" in PRIVACY_TEXT and "never the messages themselves" in doc
     assert "90 дней" in PRIVACY_TEXT and "90\n  days" in doc
+
+
+def test_the_claude_subscription_clause_is_in_both_places():
+    """S1/S2: roles on the subscription send their prompts to Anthropic
+    under the owner's consumer account (check its training setting), and
+    what /web and the auto search send, in both copies."""
+    doc = (pathlib.Path(__file__).resolve().parent.parent / "docs" / "privacy.md").read_text(encoding="utf-8")
+    assert "подписку Claude" in PRIVACY_TEXT and "CLAUDE_SUB_ENABLED" in PRIVACY_TEXT
+    assert "настройка на claude.ai" in PRIVACY_TEXT and "а не API" in PRIVACY_TEXT
+    assert "Claude subscription" in doc and "CLAUDE_SUB_ENABLED" in doc
+    assert "setting on claude.ai" in doc and "not the API's" in doc
+    assert "WEB_AUTO_ENABLED" in PRIVACY_TEXT and "твоё последнее сообщение" in PRIVACY_TEXT
+    assert "WEB_AUTO_ENABLED" in doc and "your latest message, that one alone" in doc

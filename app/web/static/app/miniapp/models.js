@@ -1,6 +1,8 @@
 // Настройки › Модели: each role's model, and a sheet to switch it to one
 // of the curated picks (MODEL_CHOICES, plus the Claude models served
-// straight by Anthropic's API while ANTHROPIC_API_KEY connects them).
+// straight by Anthropic's API while ANTHROPIC_API_KEY connects them, and
+// the ones on the owner's Claude subscription while CLAUDE_SUB_ENABLED
+// connects that route, for the roles allowed on it).
 // The server checks every pick exactly as the chat menu does; a custom
 // id stays a chat prompt (/menu › Настройки › Модели › Своя модель).
 import { html } from '../html.js';
@@ -10,9 +12,22 @@ import { useLoad } from './load.js';
 import { haptic } from './tg.js';
 import { Icon, Loading, Sheet, say } from './ui.js';
 
+// Where a model is served from, as a suffix: nothing for OpenRouter.
+const ROUTE_BADGES = { anthropic: ' · Anthropic API', 'claude-sub': ' · подписка' };
+
+function badge(route) {
+  return ROUTE_BADGES[route] || '';
+}
+
+// A subscription model's label ends «(подписка)» for the chat menu,
+// which has no badges; here the badge says it once.
+function label(choice) {
+  return choice.route === 'claude-sub' ? choice.label.replace(/ \(подписка\)$/, '') : choice.label;
+}
+
 function nameOf(role, id) {
   const pick = role.choices.find((c) => c.id === id);
-  return pick ? pick.label : id;
+  return pick ? label(pick) : id;
 }
 
 function Price({ p }) {
@@ -34,13 +49,13 @@ export function Models() {
         ${models.roles.map(
           (r) => html`<button class="row" key=${r.role} disabled=${!models.editable} onClick=${() => setOpen(r.role)}>
             <span class="row-text">${r.label}
-              <span class="row-sub">${r.model ? nameOf(r, r.model) : 'выкл'}${r.route === 'anthropic' ? ' · Anthropic API' : ''}${r.overridden ? '' : ' · по умолчанию'}</span>
+              <span class="row-sub">${r.model ? nameOf(r, r.model) : 'выкл'}${badge(r.route)}${r.overridden ? '' : ' · по умолчанию'}</span>
             </span>
             <span class="row-end muted"><${Icon} name="chevron" /></span>
           </button>`,
         )}
       </div>
-      <div class="note">Цена — за 1M токенов, вход / выход.${models.anthropic ? '' : ' Claude напрямую через Anthropic API появится, когда задан ANTHROPIC_API_KEY.'}</div>
+      <div class="note">Цена — за 1M токенов, вход / выход.${models.anthropic ? '' : ' Claude напрямую через Anthropic API появится, когда задан ANTHROPIC_API_KEY.'}${models.claude_sub ? ' Модели с пометкой «подписка» идут по подписке Claude: без оплаты за токены, только для работы, которая может подождать.' : ''}</div>
     </section>
     ${role && html`<${ModelSheet} role=${role} onClose=${() => setOpen(null)} reload=${reload} />`}
   `;
@@ -71,8 +86,8 @@ function ModelSheet({ role, onClose, reload }) {
     <div class="list">
       ${role.choices.map(
         (c) => html`<button class="row" key=${c.id} disabled=${busy} aria-pressed=${c.id === role.model} onClick=${() => pick(c.id)}>
-          <span class="row-text">${c.label}
-            <span class="row-sub"><${Price} p=${c} />${c.route === 'anthropic' ? ' · Anthropic API' : ''}</span>
+          <span class="row-text">${label(c)}
+            <span class="row-sub">${c.route === 'claude-sub' ? 'подписка, без оплаты за токены' : html`<${Price} p=${c} />${badge(c.route)}`}</span>
           </span>
           <span class="row-end accent-text">${c.id === role.model && html`<${Icon} name="check" />`}</span>
         </button>`,

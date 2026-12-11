@@ -54,7 +54,7 @@ surfaces with hairline edges, radii 6 / 10 / 999. On top of that:
 | Приёмы | — | skills: drafts, adopt / edit / decline, forget, restore (`app/core/skills.py`) |
 | Заметки | `GET/POST /api/notebook`, `/{id}/close` | — |
 | Знания | — | garden: gaps and their research (`app/core/garden_panel.py`); research: topics, /study, /read, cards (`app/web/miniapp_knowledge.py`) |
-| Лимиты | `GET /api/usage`, `GET /api/usage/openrouter` | — (`/api/usage` gained `search` and `anthropic`) |
+| Лимиты | `GET /api/usage`, `GET /api/usage/openrouter` | — (`/api/usage` gained `search`, `anthropic` and `subscription`) |
 | Настройки | `POST /api/state/intensity\|timezone\|pause`, `GET /api/settings`, `POST /api/settings/planner` | memory-confirm switch; access windows, «Продлить» and «Закрыть» (`app/core/access_windows.py`); models |
 | Поиск | — | recall (`app/core/recall.py`), see question 2 |
 
@@ -103,7 +103,10 @@ screens is the web UI's existing `/api/*`.
 **Models.** Настройки › Модели lists every role; a tap opens a sheet with
 the role's picks from `MODEL_CHOICES` and, while `ANTHROPIC_API_KEY` is
 set, Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5 on the Anthropic route
-(prices per 1M tokens, input / output). A pick goes through the same
+(prices per 1M tokens, input / output), and, while `CLAUDE_SUB_ENABLED`
+connects the subscription route, the same three on the subscription for
+«Сад», «Темы», «Исследования» and «Глубокие», marked «· подписка» with
+no price (docs/decisions.md S1). A pick goes through the same
 `validate_choice` and `ModelResolver.set` as the chat menu's (audited as
 `web`), so a refusal comes back with the menu's own text; ↩️ «По
 умолчанию» resets. A custom id (✏️ «Своя модель») stays in the chat.
@@ -119,7 +122,13 @@ days (`study_job.searches_used`, capped per run by
 `RESEARCH_MAX_SEARCHES`) and what research cost; the daily quotas; and
 Claude's write caps. For the Anthropic route it shows only what its models
 cost by Echo's own ledger: Anthropic has no balance endpoint for an
-ordinary API key, so the balance stays in the Console.
+ordinary API key, so the balance stays in the Console. While
+`CLAUDE_SUB_ENABLED` is on, a «Подписка Claude» card (`subscription` in
+`/api/usage`) shows each window the CLI last reported (percent used,
+«сброс в …», «данные на …»: readings change only when a call runs),
+until when work waits, today's calls against
+`CLAUDE_SUB_MAX_CALLS_PER_DAY`, and what they would have cost on the
+API, which is not charged. The browser's Лимиты has the same card.
 
 **Settings coverage.** Настройки now has everything the chat's ⚙️
 Настройки has that makes sense on a phone: intensity, the pause («Echo в

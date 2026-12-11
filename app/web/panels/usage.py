@@ -26,6 +26,13 @@
   (ANTHROPIC_API_KEY), and what its `anthropic-api/` models cost over
   the window by the ledger. Anthropic has no balance endpoint for an
   ordinary API key, so there is no balance to show for it.
+- `subscription` (while CLAUDE_SUB_ENABLED; docs/decisions.md S1): the
+  Claude subscription route's windows as the CLI last reported them
+  (`subscription_rate_limit`: percent used, status, when the window
+  resets and when the reading was taken -- readings only change when a
+  call runs), today's calls against CLAUDE_SUB_MAX_CALLS_PER_DAY, what
+  those calls would have cost on the API (for display: nothing is
+  charged per call), and until when the guard holds the route.
 
 Nothing here writes, so there is no panel-write bucket and no
 invalidate.
@@ -48,7 +55,7 @@ from app.core.idle.facts import idle_jobs_today
 from app.core.outbound import sent_today
 from app.core.state import get_state
 from app.db.models import StudyJob
-from app.llm import anthropic_api
+from app.llm import anthropic_api, claude_sub
 from app.llm.openrouter import OPENROUTER_BASE_URL
 from app.planner import actions as planner_actions
 from app.research import jobs as research_jobs
@@ -170,6 +177,36 @@ def _anthropic_dto(history) -> dict:
     return {"connected": anthropic_api.available(), "window_usd": _usd(usd)}
 
 
+def _iso(value: datetime.datetime | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+async def _subscription_dto(session, settings, clock, timezone: str) -> dict | None:
+    summary = await claude_sub.summary(session, settings, clock, timezone)
+    if summary is None:
+        return None
+    return {
+        "connected": summary.connected,
+        "windows": [
+            {
+                "type": limit.rate_limit_type,
+                "label": claude_sub.WINDOW_LABELS.get(limit.rate_limit_type, limit.rate_limit_type),
+                "status": limit.status,
+                "utilization": float(limit.utilization) if limit.utilization is not None else None,
+                "overage_status": limit.overage_status,
+                "resets_at": _iso(limit.resets_at),
+                "observed_at": _iso(limit.observed_at),
+            }
+            for limit in summary.limits
+        ],
+        "calls_today": summary.calls_today,
+        "max_calls": summary.max_calls,
+        "api_usd_today": _usd(summary.api_usd_today),
+        "skip_percent": settings.CLAUDE_SUB_SKIP_PERCENT,
+        "busy_until": _iso(summary.busy_until),
+    }
+
+
 async def _usage_dto(session, settings, clock, limiter: WebRateLimiter) -> dict:
     state = await get_state(session)
     timezone = state.timezone
@@ -195,6 +232,7 @@ async def _usage_dto(session, settings, clock, limiter: WebRateLimiter) -> dict:
         "claude": await _claude_dto(session, settings, clock),
         "search": await _search_dto(session, settings, clock, timezone, history),
         "anthropic": _anthropic_dto(history),
+        "subscription": await _subscription_dto(session, settings, clock, timezone),
         "window_days": HISTORY_DAYS,
     }
 

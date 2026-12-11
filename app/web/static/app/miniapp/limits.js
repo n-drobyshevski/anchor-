@@ -1,12 +1,13 @@
-// Лимиты: balance, today's spend against the caps, web search, the daily
-// quotas and Claude's write caps. Read-only, from the browser UI's own
+// Лимиты: balance, the Claude subscription's windows, today's spend
+// against the caps, web search, the daily quotas and Claude's write
+// caps. Read-only, from the browser UI's own
 // GET /api/usage and GET /api/usage/openrouter (app/web/panels/usage.py).
 // OpenRouter is asked separately, so a slow OpenRouter never holds the
 // rest of the screen back.
 import { html } from '../html.js';
 import { get } from './api.js';
 import { useLoad } from './load.js';
-import { Loading, hhmm } from './ui.js';
+import { Loading, ddmm, hhmm } from './ui.js';
 
 export function usd(value) {
   if (value === null || value === undefined) return '—';
@@ -73,6 +74,43 @@ function Balance({ usage, router }) {
   </section>`;
 }
 
+// A time in the owner's zone: HH:MM today, DD.MM HH:MM on another day.
+function when(iso, tz) {
+  if (!iso) return '';
+  const day = ddmm(iso, tz);
+  return day === ddmm(new Date().toISOString(), tz) ? hhmm(iso, tz) : `${day} ${hhmm(iso, tz)}`;
+}
+
+const pct = (v) => `${v}%`;
+const STATUS = { allowed: 'в норме', allowed_warning: 'близко к лимиту', rejected: 'на лимите' };
+
+function Window({ w, tz }) {
+  const sub = [w.resets_at && `сброс в ${when(w.resets_at, tz)}`, w.observed_at && `данные на ${when(w.observed_at, tz)}`]
+    .filter(Boolean)
+    .join(' · ');
+  if (w.utilization === null) {
+    return html`<${Value} label=${w.label} sub=${sub} value=${STATUS[w.status] || w.status} muted />`;
+  }
+  return html`<${Gauge} label=${w.label} sub=${sub} used=${w.utilization} limit=${100} fmt=${pct} />`;
+}
+
+// The Claude subscription route (CLAUDE_SUB_ENABLED): the windows as the
+// CLI last reported them, today's calls against the cap, and what they
+// would have cost on the API. Nothing here is charged per call.
+function Subscription({ sub, tz }) {
+  return html`<section class="stack">
+    <div class="label">Подписка Claude</div>
+    <div class="list">
+      ${!sub.connected && html`<${Value} label="Не подключена" sub="CLI не запустился, смотри логи" value="—" muted />`}
+      ${sub.busy_until && html`<${Value} label="Работа ждёт" sub="подписка на лимите" value=${`до ${when(sub.busy_until, tz)}`} />`}
+      ${sub.windows.map((w) => html`<${Window} key=${w.type} w=${w} tz=${tz} />`)}
+      <${Gauge} label="Вызовов сегодня" sub="дневной потолок" used=${sub.calls_today} limit=${sub.max_calls} />
+      <${Value} label="По ценам API" sub="сегодня, не списывается" value=${`≈${usd(sub.api_usd_today)}`} muted />
+    </div>
+    <div class="note">${sub.windows.length ? 'Окна обновляются, только когда идёт вызов.' : 'Окна появятся после первого вызова.'} Окна общие с Relay и твоим Claude. От ${sub.skip_percent}% пятичасового окна работа ждёт сброса.</div>
+  </section>`;
+}
+
 export function Limits() {
   const main = useLoad(get, ['/api/usage']);
   const router = useLoad(get, ['/api/usage/openrouter']);
@@ -84,6 +122,8 @@ export function Limits() {
 
   return html`
     <${Balance} usage=${usage} router=${routerData} />
+
+    ${usage.subscription && html`<${Subscription} sub=${usage.subscription} tz=${usage.timezone} />`}
 
     <section class="stack">
       <div class="label">Расходы Echo</div>

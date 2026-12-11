@@ -55,6 +55,18 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY . .
 RUN uv sync --frozen --no-dev
 
+# The Claude subscription route (app/llm/claude_sub.py, docs/decisions.md
+# S1). The claude-agent-sdk wheel bundles the Claude Code CLI (about
+# 280 MB): a native binary that needs glibc only -- no Node, and no
+# libstdc++ (`ldd` lists libc, libm, libpthread, libdl and librt) -- plus
+# bash and env for app/llm/claude_sub_cli.sh, and a writable temp
+# directory (each call makes its own under TMPDIR, /tmp by default, as
+# its HOME and config dir, and removes it). python:3.12-slim has all of
+# these. Fail the build if the CLI does not start through the wrapper:
+# the same `--version` check app/main.py runs at boot, which otherwise
+# only leaves the route uninstalled and logs `claude_sub_probe`.
+RUN /app/.venv/bin/python -c "from app.llm import claude_sub; raise SystemExit(0 if claude_sub.probe() else 1)"
+
 # The Railway start command is `uv run ...`. Without UV_NO_SYNC, uv run
 # would re-sync at every start and pull the dev group (pytest,
 # pip-audit) over the network. The image is already synced; run as is.

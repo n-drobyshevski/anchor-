@@ -5213,3 +5213,152 @@ is bound to its Telegram message and epoch.
 **Wrong if:** a gap decided in the Mini App still shows live buttons in
 Telegram (the re-render failed silently), or research from the Mini App
 spends past a daily quota the chat would have refused.
+
+## S1 — heavy work on the Claude subscription
+
+The owner pays for a Claude subscription that Relay already runs on.
+Research, the deep idle work and the weekly review were paid per token
+through OpenRouter. They can wait, and the subscription's limits are
+mostly unused between the owner's own sessions, so they may now run on
+it.
+
+- **Embedded, not delegated to Relay.** `claude-sub/<model>` is a third
+  backend behind `OpenRouterProvider.complete`, like `anthropic-api/`:
+  one `claude_agent_sdk.query()` per call, one short-lived bundled CLI
+  process signed in with `CLAUDE_CODE_OAUTH_TOKEN` (app/llm/claude_sub.py).
+  Relay has no endpoint that runs a turn, and calling through it would
+  have put Echo's prompts into Relay's SQLite, transcripts and
+  `/history`, out of reach of `/export` and `/delete`. The two apps share
+  one five-hour window either way.
+- **The CLI sees none of Echo.** The SDK merges this process's whole
+  environment into the CLI's. `cli_path` is a wrapper that execs the
+  CLI under `env -i` with a plain PATH, a per-call temp directory as
+  HOME, config dir and TMPDIR, the token and the SDK's own protocol
+  variables; every secret this app knows is also blanked in
+  `options.env`. No settings, MCP servers or skills are loaded; file,
+  shell, fetch and agent tools are disallowed by name, and
+  `can_use_tool` denies by default. `--no-session-persistence` and the
+  temp directory, removed after each call, leave no transcript on disk.
+  The init message must report `apiKeySource == "none"`: an API key in
+  front of the token would bill per token, and the call fails with
+  `billing_source` before an answer is read.
+- **Only work that can wait.** The roles `research` (new: `/study`,
+  `/read`, `/interests run`, idle and lens research, `/web` and its
+  detector), `deep` (new: reflect, the weekly review and `/review`,
+  skill drafting, and their lens rounds), `garden` and `suggest` may
+  take a `claude-sub/` id. The chat, summaries, the safety classifier
+  (with its 8-second timeout), the judge and the welfare shadow are
+  refused (`claude_sub_role`) in the menu, the Mini App and at boot: a
+  subscription that is busy for hours must never leave the chat or a
+  welfare check without a model. Both new roles default to the safety
+  model, so nothing moves until a role is pointed at the route.
+- **Defer, never fall back.** Every rate-limit event the CLI reports is
+  kept in `subscription_rate_limit`. Before a call, the guard refuses
+  (`SubscriptionBusy(resets_at)`) when the five-hour window is at or
+  past `CLAUDE_SUB_SKIP_PERCENT` (70, below Relay's 80 because the
+  window is shared), overage is in use, a window is rejected, a 429
+  cooldown (15 minutes) is running, or today's subscription calls
+  reached `CLAUDE_SUB_MAX_CALLS_PER_DAY` (60). A research job goes back
+  to the queue until the reset, without spending an attempt, for at
+  most 24 hours from its creation; an idle kind is skipped `sub_busy`
+  and tried again on the next tick; a scheduled weekly review waits
+  until the end of the evening's window and is skipped after it.
+  Nothing is ever sent to OpenRouter instead: the owner chose waiting
+  over paying. A token, plan or billing-source failure is not waited
+  out: the job fails with its code and the owner gets one «Подписка
+  недоступна» notice per outage.
+- **$0 in the ledger, counted anyway.** A subscription call is
+  ledgered with `usd_cost` 0 and `cost_source='subscription'`, so the
+  dollar caps no longer bound it. The bounds are the count quotas, the
+  daily call cap, the timeouts and the guard. `/state` and the Mini
+  App's Лимиты show today's calls and what they would have cost on the
+  API, for orientation only.
+- **The owner sees the windows.** `/state` has a «Подписка» line and
+  Лимиты a «Подписка Claude» card: the five-hour and weekly windows, the
+  time each resets, when the reading was taken (the CLI reports limits
+  only when a call runs, so a reading can be hours old), and until when
+  work waits.
+
+**Wrong if:** the subscription's terms stop allowing a personal bot to
+use a claude.ai login (check before enabling, as for Relay); the CLI
+process makes the bot service run out of memory (watch Railway metrics
+per call; the fallback is the same module in its own private service,
+like vaultd); or the owner's own Claude use keeps hitting the limits
+because of Echo (lower `CLAUDE_SUB_SKIP_PERCENT` or the daily cap).
+
+## S2 — `/web`, and chat that may search on its own
+
+The owner wanted web search from chat, both on command and decided by a
+model. Phase 4 made two rules that stay: the persona model is never
+given a tool (invariant 4), and fetched web text never reaches the
+persona prompt.
+
+- **`/web <вопрос>` is a research job, not a persona turn.** It is
+  handled like `/read`: out of character, its own daily quota
+  (`WEB_SEARCH_PER_DAY`), the pause words, a paused persona, the money
+  caps, and the welfare check on the question alone (a real verdict
+  runs the welfare turn and searches nothing). The job (`kind='web'`)
+  runs `find_urls` on the research role, reads up to two pages with
+  Echo's own fetcher, and asks the distiller's answer mode for two to
+  four sentences, each with a verbatim quote from a numbered page; a
+  sentence that names no page it can quote is dropped. The answer is
+  stored as an out-of-character canned message, so the persona, the
+  extractor and the summaries never read it; «💾 Сохранить карточкой»
+  goes through the cards' adopt path.
+- **Any public site.** `/web` searches with no domain list
+  (`allowed_domains=None`), like `/read`. The fetcher's address and
+  robots rules and the risk levels still apply. An empty domain list
+  still fails closed, so the research packets are unchanged.
+- **The model may start a search, never with the conversation.**
+  Behind `WEB_AUTO_ENABLED`, a detector on the research role reads one
+  thing, the user's latest message, with a fixed prompt, and answers
+  `{search, query}`. It runs beside the persona call and is read only
+  after the reply is delivered, so it never slows a reply. It needs a
+  cheap prefilter hit (a question mark or a search word), its own quota
+  (`WEB_AUTO_PER_DAY`), an ordinary chat turn with no pause word, and a
+  clear welfare outcome; the query is checked against the welfare terms
+  too. A match queues the same `/web` job, whose answer arrives as a
+  separate «🔎» message naming the query. Anything short of a clean yes
+  searches nothing, silently.
+- **What leaves:** the question, or for the detector one message and the
+  query it writes. Never a transcript, memory, notes or state.
+- **Busy subscription.** The job waits for the reset, and one line says
+  until when («Подписка на лимите до HH:MM — поищу тогда.» for `/web`, a
+  «🔎 Поищу в сети …» line when chat started it). A reset more than 24
+  hours away is refused: `/web` says so, chat drops it silently.
+
+**Wrong if:** the auto search fires on messages that were not asking
+for anything (watch `web_auto` in the ledger against the answers sent),
+or an answer's quotes do not support its sentences.
+
+## S3 — a second owner of the web-search tool
+
+Until S1 one module built the request keys that hand a model a
+capability (`plugins`, `tools`, ...): app/llm/openrouter.py, for the
+search plugin, behind `find_urls`, the one call site allowed to ask for
+a search. The subscription route searches with the CLI's own
+`WebSearch` tool, so app/llm/claude_sub.py builds such options too.
+
+- **Two owners, still one call site.** `TOOL_KEY_OWNER` in
+  tests/test_web_search_isolation.py names both modules, and
+  `ALLOWED_SITES` is still only `find_urls`. The provider handing a
+  caller's `web_search` on to the backend is not a new origin: the test
+  accepts a pass-through only inside a function whose own `web_search`
+  defaults to off.
+- **The tool exists only on a searched call.** A test checks that every
+  use of `WebSearch` in claude_sub.py sits behind `web_search is not
+  None`. On such a call `WebSearch` is offered but not pre-allowed, so
+  each use goes through `can_use_tool`: once per call, restricted to the
+  packet's domains when there are any. Every other tool is disallowed by
+  name and denied by the callback.
+- **Same contract as OpenRouter's plugin.** Only the result URLs are
+  kept, taken from the tool's own result blocks; the model's prose is
+  dropped (`text` is ""). The rest of the pipeline is unchanged: the
+  citation allowlist, the fetcher, the isolated distill, the quote
+  check, the injection and risk checks.
+
+**Wrong if:** the CLI starts running a tool without asking
+`can_use_tool` (an SDK change), or a later version makes `WebSearch`
+fetch pages itself and return their text: then the model would read
+pages Echo's fetcher never vetted, and the searched call would have to
+move back to OpenRouter.

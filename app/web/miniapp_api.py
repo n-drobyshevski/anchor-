@@ -40,7 +40,7 @@ from app.config import Settings
 from app.core import access_windows, memory_confirm, recall, skills, turn
 from app.core import checkin as checkin_core
 from app.core.state import get_state
-from app.llm import anthropic_api
+from app.llm import anthropic_api, claude_sub
 from app.llm import catalog as model_catalog
 from app.llm import models as llm_models
 from app.tg import checkin as checkin_ui
@@ -467,8 +467,10 @@ async def post_close(request: web.Request) -> web.Response:
 # --- models ---------------------------------------------------------------
 #
 # The curated picks of ⚙️ Настройки › 🧠 Модели (MODEL_CHOICES, plus the
-# Anthropic route's Claude models while ANTHROPIC_API_KEY connects it),
-# checked by the same `validate_choice` and stored by the same resolver,
+# Anthropic route's Claude models while ANTHROPIC_API_KEY connects it,
+# and, for the roles allowed on it, the subscription's Claude models
+# while CLAUDE_SUB_ENABLED connects that route), checked by the same
+# `validate_choice` and stored by the same resolver,
 # so a switch here is the switch the chat menu makes. A custom id
 # (✏️ «Своя модель») stays a chat prompt: the Mini App offers only the
 # list. Audited with source "web".
@@ -500,7 +502,14 @@ def _price(value) -> str | None:
 
 
 def _route(model_id: str) -> str:
-    return "anthropic" if anthropic_api.is_anthropic(model_id) else "openrouter"
+    """Where a model is served from: "anthropic" (the API key),
+    "claude-sub" (the owner's Claude subscription, app/llm/claude_sub.py)
+    or "openrouter"."""
+    if anthropic_api.is_anthropic(model_id):
+        return "anthropic"
+    if claude_sub.is_claude_sub(model_id):
+        return "claude-sub"
+    return "openrouter"
 
 
 async def _models_dto(request: web.Request) -> dict:
@@ -523,7 +532,8 @@ async def _models_dto(request: web.Request) -> dict:
     prices = dict(zip(ordered, found))
 
     def priced(model_id: str) -> dict:
-        p = prices.get(model_id)
+        # A subscription model has no per-token price: its badge says so.
+        p = None if claude_sub.is_claude_sub(model_id) else prices.get(model_id)
         if p is None or not p.usable():
             return {"price_in": None, "price_out": None}
         return {"price_in": _price(p.price_in), "price_out": _price(p.price_out)}
@@ -531,6 +541,7 @@ async def _models_dto(request: web.Request) -> dict:
     return {
         "editable": resolver is not None,
         "anthropic": anthropic_api.available(),
+        "claude_sub": claude_sub.available(),
         "roles": [
             {
                 "role": role,
