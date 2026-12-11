@@ -157,6 +157,9 @@ async def test_a_plain_call_runs_with_no_tools_one_turn_and_nothing_of_ours():
     assert options.setting_sources == []
     assert options.mcp_servers == {} and options.strict_mcp_config is True
     assert options.extra_args == {"no-session-persistence": None}
+    # Pages and chat messages reach the prompt: an `@/path` in them must
+    # stay text, not become a local file read into the context.
+    assert options.verbatim_prompts is True
     assert options.output_format is None
     assert options.cli_path == str(claude_sub.WRAPPER)
     env = options.env
@@ -462,6 +465,18 @@ def test_the_five_hour_window_at_the_threshold_waits_for_its_reset():
     assert _busy([_limit(utilization=95, resets_in=-datetime.timedelta(minutes=1))]) is None
     # Another window's utilization is not the five-hour rule.
     assert _busy([_limit(kind="seven_day", utilization=95, resets_in=two_hours)]) is None
+
+
+def test_a_full_five_hour_window_with_no_reset_time_waits_from_the_reading_not_forever():
+    """Every call waits on this guard, so a reading that held for good
+    would never be overwritten: with no reset time it holds for
+    UNKNOWN_RESET after it was observed, then lets the next call through."""
+    minutes = datetime.timedelta(minutes=10)
+    fresh = _limit(utilization=75, resets_in=None, observed_ago=minutes)
+    assert _busy([fresh]) == NOW - minutes + claude_sub.UNKNOWN_RESET
+    for days in (1, 7, 30):
+        old = _limit(utilization=75, resets_in=None, observed_ago=datetime.timedelta(days=days))
+        assert _busy([old]) is None
 
 
 def test_overage_in_use_waits_until_the_reading_goes_stale():

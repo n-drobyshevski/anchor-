@@ -909,6 +909,10 @@ class Settings(BaseSettings):
     WEB_AUTO_ENABLED: bool = False
     # Searches chat may start per local day, apart from /web's allowance.
     WEB_AUTO_PER_DAY: int = 3
+    # The detector's own calls per local day. A call that decides "no
+    # search" spends no WEB_AUTO_PER_DAY, so this is what bounds them; on
+    # the Claude subscription they also stop at half its daily cap.
+    WEB_AUTO_DETECT_PER_DAY: int = 20
 
     # --- Grok access (docs/grok-access.md) ---
     #
@@ -1640,6 +1644,7 @@ INTEREST_SUGGEST_MAX_RANGE = (1, 8)
 INTEREST_SUGGEST_PER_DAY_RANGE = (0, 10)
 WEB_SEARCH_PER_DAY_RANGE = (0, 50)
 WEB_AUTO_PER_DAY_RANGE = (0, 20)
+WEB_AUTO_DETECT_PER_DAY_RANGE = (0, 200)
 INTEREST_SUGGEST_MAX_CHARS_RANGE = (2000, 20000)
 INTEREST_SUGGEST_MAX_TOKENS_RANGE = (500, 4000)
 # A distill's output cap: under 1000 tokens six cards do not fit; over
@@ -1929,6 +1934,7 @@ def check_vault_settings(settings: Settings) -> None:
         ("INTEREST_SUGGEST_PER_DAY", INTEREST_SUGGEST_PER_DAY_RANGE),
         ("WEB_SEARCH_PER_DAY", WEB_SEARCH_PER_DAY_RANGE),
         ("WEB_AUTO_PER_DAY", WEB_AUTO_PER_DAY_RANGE),
+        ("WEB_AUTO_DETECT_PER_DAY", WEB_AUTO_DETECT_PER_DAY_RANGE),
         ("INTEREST_SUGGEST_MAX", INTEREST_SUGGEST_MAX_RANGE),
         ("INTEREST_SUGGEST_MAX_CHARS", INTEREST_SUGGEST_MAX_CHARS_RANGE),
         ("INTEREST_SUGGEST_MAX_TOKENS", INTEREST_SUGGEST_MAX_TOKENS_RANGE),

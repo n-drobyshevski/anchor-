@@ -5237,8 +5237,12 @@ it.
   variables; every secret this app knows is also blanked in
   `options.env`. No settings, MCP servers or skills are loaded; file,
   shell, fetch and agent tools are disallowed by name, and
-  `can_use_tool` denies by default. `--no-session-persistence` and the
-  temp directory, removed after each call, leave no transcript on disk.
+  `can_use_tool` denies by default. Prompts go in verbatim
+  (`verbatim_prompts`): pages and chat messages reach them, and without
+  it an `@/absolute/path` in one would make the CLI read that local file
+  into the context, which no disallowed tool stops.
+  `--no-session-persistence` and the temp directory, removed after each
+  call, leave no transcript on disk.
   The init message must report `apiKeySource == "none"`: an API key in
   front of the token would bill per token, and the call fails with
   `billing_source` before an answer is read.
@@ -5256,7 +5260,8 @@ it.
   kept in `subscription_rate_limit`. Before a call, the guard refuses
   (`SubscriptionBusy(resets_at)`) when the five-hour window is at or
   past `CLAUDE_SUB_SKIP_PERCENT` (70, below Relay's 80 because the
-  window is shared), overage is in use, a window is rejected, a 429
+  window is shared; an hour from the reading when the event gave no
+  reset time, never open-ended), overage is in use, a window is rejected, a 429
   cooldown (15 minutes) is running, or today's subscription calls
   reached `CLAUDE_SUB_MAX_CALLS_PER_DAY` (60). A research job goes back
   to the queue until the reset, without spending an attempt, for at
@@ -5315,9 +5320,14 @@ persona prompt.
   `{search, query}`. It runs beside the persona call and is read only
   after the reply is delivered, so it never slows a reply. It needs a
   cheap prefilter hit (a question mark or a search word), its own quota
-  (`WEB_AUTO_PER_DAY`), an ordinary chat turn with no pause word, and a
-  clear welfare outcome; the query is checked against the welfare terms
-  too. A match queues the same `/web` job, whose answer arrives as a
+  (`WEB_AUTO_PER_DAY`), room in the detector's own daily calls
+  (`WEB_AUTO_DETECT_PER_DAY`: a call that decides "no search" spends no
+  search, so the searches alone would not bound it) and, on the
+  subscription, today's calls under half of
+  `CLAUDE_SUB_MAX_CALLS_PER_DAY`, so classifying chat never spends the
+  cap research and the deep work share. It also needs an ordinary chat
+  turn with no pause word and a clear welfare outcome; the query is
+  checked against the welfare terms too. A match queues the same `/web` job, whose answer arrives as a
   separate «🔎» message naming the query. Anything short of a clean yes
   searches nothing, silently.
 - **What leaves:** the question, or for the detector one message and the

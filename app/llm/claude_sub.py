@@ -34,6 +34,12 @@ and every API key. So:
   written;
 - no settings, no MCP servers, no skills; every file, shell and fetch
   tool disallowed, and a deny-by-default `can_use_tool` on top;
+- `verbatim_prompts`: the prompt is delivered as written, with no
+  `@path` file-mention expansion and no slash commands. Without it an
+  `@/absolute/path` in a fetched page (the distill and cross-check
+  prompts quote pages) or in a chat message (the auto web search
+  detector) makes the CLI read that local file into the context, which
+  no disallowed tool prevents;
 - the init message must report `apiKeySource == "none"` (the OAuth
   token, nothing billed per token): anything else fails the call with
   `billing_source` before an answer is read.
@@ -161,7 +167,8 @@ SCRUBBED_ENV = (
 COOLDOWN = datetime.timedelta(minutes=15)
 # A reading older than this no longer says overage is in use (Relay's rule).
 FRESH = datetime.timedelta(hours=6)
-# A full window with no reset time in the event waits this long.
+# A full window with no reset time in the event waits this long after
+# the reading (then the next call reads the window afresh).
 UNKNOWN_RESET = datetime.timedelta(hours=1)
 
 class SubModel(NamedTuple):
@@ -344,7 +351,9 @@ def busy_until(
     Relay's `rate_limit_reason`, with an answer to "until when":
 
     - the five-hour window, not yet reset, at or past `skip_percent` →
-      its reset;
+      its reset, or UNKNOWN_RESET after the reading when the event gave
+      none (never open-ended: every call waits on this guard, so no
+      later event could ever clear it);
     - overage in use (an `overage` reading that allows traffic, or a
       rejected window whose overage allows it) while the reading is
       fresh → until it goes stale;
@@ -359,13 +368,14 @@ def busy_until(
         live = limit.resets_at is None or limit.resets_at > now
         fresh = now - limit.observed_at < FRESH
         stale_at = limit.observed_at + FRESH
+        window_ends = limit.resets_at or limit.observed_at + UNKNOWN_RESET
         if (
             limit.rate_limit_type == "five_hour"
-            and live
+            and window_ends > now
             and limit.utilization is not None
             and limit.utilization >= skip_percent
         ):
-            until.append(limit.resets_at or now + UNKNOWN_RESET)
+            until.append(window_ends)
         if fresh and limit.rate_limit_type == "overage" and limit.status in (
             "allowed", "allowed_warning"
         ):
@@ -681,6 +691,7 @@ def build_options(
         cli_path=str(cli_path),
         env=env,
         extra_args={"no-session-persistence": None},
+        verbatim_prompts=True,
         stderr=_drop,
         can_use_tool=_permissions(json_schema, web_search=web_search),
     )

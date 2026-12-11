@@ -25,11 +25,14 @@ from app.core.idle import gate as idle_gate
 from app.core.idle.gate import manual_lens_research_gate
 from app.core.idle.planner import plan_manual_lens_research
 from app.core.idle.runner import run_idle
+from app.core.clock import to_local
 from app.db.models import IdleRun, Job, StudyCard, StudyJob, UserState
+from app.llm import claude_sub
 from app.tg import lens as lens_cmd
 from test_lens_research_idle import (
     GOOD_DISTILL,
     NOW,
+    TZ,
     Pipeline,
     ScriptedProvider,
     _config,
@@ -174,11 +177,46 @@ async def test_research_now_says_there_is_nothing_to_run(sessionmaker):
     assert reply == lens_cmd.RESEARCH_NOW_REPLIES[idle_gate.NO_LENS_JOB]
 
 
+async def test_research_now_on_a_busy_subscription_says_until_when(sessionmaker, monkeypatch):
+    g = await seed_garden(sessionmaker)
+    await tap(sessionmaker, g["tension"])
+    settings = lens_settings(RESEARCH_MODEL="claude-sub/claude-sonnet-5-5")
+    busy = {"at": NOW + datetime.timedelta(hours=2)}
+
+    async def busy_now(session, settings, clock):
+        return busy["at"]
+
+    monkeypatch.setattr(claude_sub, "busy_now", busy_now)
+    reply = await lens_cmd.command(sessionmaker, settings, clock(), "research now")
+    assert reply == lens_cmd.RESEARCH_NOW_SUB_BUSY.format(
+        time=to_local(busy["at"], TZ).strftime("%H:%M")
+    )
+
+
+async def test_a_sub_busy_that_cleared_meanwhile_has_a_reply_without_a_time(
+    sessionmaker, monkeypatch
+):
+    """The gate said busy, the guard no longer does by the reply: the
+    untimed line, never «попробуй ещё раз» as if something broke."""
+    g = await seed_garden(sessionmaker)
+    await tap(sessionmaker, g["tension"])
+    settings = lens_settings(RESEARCH_MODEL="claude-sub/claude-sonnet-5-5")
+    answers = iter([NOW + datetime.timedelta(hours=2), None])
+
+    async def busy_now(session, settings, clock):
+        return next(answers)
+
+    monkeypatch.setattr(claude_sub, "busy_now", busy_now)
+    reply = await lens_cmd.command(sessionmaker, settings, clock(), "research now")
+    assert reply == lens_cmd.RESEARCH_NOW_REPLIES[idle_gate.SUB_BUSY]
+
+
 def test_every_manual_gate_reason_has_a_reply():
     reasons = {
         idle_gate.DISABLED, idle_gate.PAUSED, idle_gate.WELFARE_COOLDOWN, idle_gate.BUSY,
         idle_gate.MAX_JOBS, idle_gate.IDLE_CAP, idle_gate.RESERVE,
         idle_gate.LENS_RESEARCH_OFF, idle_gate.EMPTY_LENS_PACKET, idle_gate.NO_LENS_JOB,
+        idle_gate.SUB_BUSY,
     }
     assert reasons <= set(lens_cmd.RESEARCH_NOW_REPLIES)
 

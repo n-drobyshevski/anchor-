@@ -22,9 +22,13 @@ summaries.
 that the welfare classifier runs beside, with no pause word of either
 level, on an ordinary chat message (never a check-in's synthetic line),
 with WEB_AUTO_ENABLED and /web's own two switches on, a message the
-prefilter lets through (`prefilter_hit`), and room left in today's
-WEB_AUTO_PER_DAY (`has_room`) -- so a day whose searches are spent costs
-no detector call at all.
+prefilter lets through (`prefilter_hit`), and room left (`has_room`):
+in today's WEB_AUTO_PER_DAY, so a day whose searches are spent costs no
+detector call at all; in today's WEB_AUTO_DETECT_PER_DAY, the detector's
+own calls, since a call that decides "no search" spends no search; and,
+when the research role runs on the Claude subscription, in the first
+half of today's CLAUDE_SUB_MAX_CALLS_PER_DAY, so that classifying chat
+never spends the calls research, the deep role and the garden wait for.
 
 **It runs beside the reply, not in front of it.** turn.py starts it as
 a task when the persona's call starts and reads it only after the reply
@@ -63,6 +67,7 @@ import logging
 import re
 
 from aiogram import Bot
+from sqlalchemy import func, select
 
 from app.config import Settings
 from app.core import clock as clock_module
@@ -70,6 +75,8 @@ from app.core import pause, welfare, welfare_terms
 from app.core.clock import Clock
 from app.core.spend import priced
 from app.db.models import Message, SpendLedger
+from app.llm import claude_sub
+from app.llm import models as llm_models
 from app.llm.provider import JSONSchema, LLMMessage, LLMProvider
 from app.research import jobs as research_jobs
 from app.tg.send import send_reply
@@ -80,6 +87,7 @@ __all__ = [
     "Detection",
     "after_reply",
     "detect",
+    "detector_calls_today",
     "has_room",
     "prefilter_hit",
     "research_provider",
@@ -152,11 +160,31 @@ def wanted(settings: Settings, text: str) -> bool:
 
 
 async def has_room(session, settings: Settings, clock: Clock, *, timezone: str) -> bool:
-    """Today's WEB_AUTO_PER_DAY is not spent yet."""
-    used = await research_jobs.web_used_today(
-        session, clock_module.local_date(clock, timezone), auto=True
+    """A detector call may run now (module docstring): today's
+    WEB_AUTO_PER_DAY and WEB_AUTO_DETECT_PER_DAY are not spent, and on
+    the subscription, today's calls are under half its daily cap."""
+    today = clock_module.local_date(clock, timezone)
+    used = await research_jobs.web_used_today(session, today, auto=True)
+    if used >= settings.WEB_AUTO_PER_DAY:
+        return False
+    if await detector_calls_today(session, today) >= settings.WEB_AUTO_DETECT_PER_DAY:
+        return False
+    if claude_sub.is_claude_sub(llm_models.effective_model(settings, "research")):
+        calls = await claude_sub.calls_today(session, clock, timezone)
+        if calls >= settings.CLAUDE_SUB_MAX_CALLS_PER_DAY // 2:
+            return False
+    return True
+
+
+async def detector_calls_today(session, local_date: datetime.date) -> int:
+    """The detector's calls ledgered on `local_date` (`_ledger`), against
+    WEB_AUTO_DETECT_PER_DAY."""
+    count = await session.scalar(
+        select(func.count())
+        .select_from(SpendLedger)
+        .where(SpendLedger.local_date == local_date, SpendLedger.category == WEB_AUTO_CATEGORY)
     )
-    return used < settings.WEB_AUTO_PER_DAY
+    return int(count or 0)
 
 
 def research_provider(settings: Settings, safety_provider: LLMProvider) -> LLMProvider:

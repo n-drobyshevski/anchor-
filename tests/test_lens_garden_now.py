@@ -24,6 +24,7 @@ from app.core.idle.gate import manual_garden_gate
 from app.core.idle.planner import plan_manual_garden
 from app.core.idle.runner import run_idle
 from app.db.models import IdleRun, Job
+from app.llm import claude_sub
 from app.tg import lens as lens_cmd
 from conftest import FakeLLMProvider
 from test_lens_garden_idle import (
@@ -205,11 +206,32 @@ async def test_garden_now_names_the_reason_it_cannot_run(sessionmaker):
     assert reply == lens_cmd.GARDEN_NOW_REPLIES[idle_gate.GARDEN_OFF]
 
 
+async def test_garden_now_on_a_busy_subscription_says_until_when(sessionmaker, monkeypatch):
+    """The garden's role on the subscription, at its limit: the reply
+    names the limit and the reset in the owner's time (Paris, UTC+2),
+    with the date when it is not today -- not «попробуй ещё раз»."""
+    await _seed(sessionmaker)
+    settings = _settings(GARDEN_MODEL="claude-sub/claude-sonnet-5-5")
+    until = {"at": NOW + datetime.timedelta(hours=2)}
+
+    async def busy_now(session, settings, clock):
+        return until["at"]
+
+    monkeypatch.setattr(claude_sub, "busy_now", busy_now)
+    reply = await lens_cmd.command(sessionmaker, settings, FrozenClock(NOW), "garden now")
+    assert reply == lens_cmd.GARDEN_NOW_SUB_BUSY.format(time="16:00")
+
+    until["at"] = NOW + datetime.timedelta(hours=20)
+    reply = await lens_cmd.command(sessionmaker, settings, FrozenClock(NOW), "garden now")
+    assert reply == lens_cmd.GARDEN_NOW_SUB_BUSY.format(time="01.10 10:00")
+    assert await _garden_rows(sessionmaker) == 0
+
+
 def test_every_manual_gate_reason_has_a_reply():
     reasons = {
         idle_gate.DISABLED, idle_gate.PAUSED, idle_gate.WELFARE_COOLDOWN, idle_gate.BUSY,
         idle_gate.MAX_JOBS, idle_gate.IDLE_CAP, idle_gate.RESERVE, idle_gate.GARDEN_OFF,
-        idle_gate.LENS_SIZE, idle_gate.NOT_DUE,
+        idle_gate.LENS_SIZE, idle_gate.NOT_DUE, idle_gate.SUB_BUSY,
     }
     assert reasons <= set(lens_cmd.GARDEN_NOW_REPLIES)
 

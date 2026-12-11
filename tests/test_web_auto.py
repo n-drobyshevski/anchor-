@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import datetime
+import decimal
 import json
 import pathlib
 
@@ -439,6 +440,47 @@ async def test_the_two_quotas_are_apart(sessionmaker):
     assert refusal == jobs.QUOTA
 
 
+async def _ledger_today(sessionmaker, n: int, *, category: str, source: str) -> None:
+    async with sessionmaker() as session:
+        for _ in range(n):
+            session.add(SpendLedger(
+                local_date=_today(), category=category, model=SONNET,
+                usd_cost=decimal.Decimal(0), cost_source=source,
+            ))
+        await session.commit()
+
+
+async def test_the_detectors_own_calls_have_a_daily_cap(sessionmaker):
+    """A call that decides "no search" spends no WEB_AUTO_PER_DAY, so the
+    detector's own calls are what WEB_AUTO_DETECT_PER_DAY counts."""
+    bot, _fake = await _seed(sessionmaker, 1, 2)
+    await _ledger_today(sessionmaker, 2, category=web_auto.WEB_AUTO_CATEGORY, source="vendor")
+    safety = Safety()
+
+    await _turn(sessionmaker, bot, safety, settings=_settings(WEB_AUTO_DETECT_PER_DAY=2))
+    assert safety.detector_calls == []
+
+    await _turn(sessionmaker, bot, safety, update_id=2, settings=_settings(WEB_AUTO_DETECT_PER_DAY=3))
+    assert len(safety.detector_calls) == 1
+
+
+async def test_on_the_subscription_the_detector_leaves_half_the_daily_cap(sessionmaker):
+    """Chat that classifies never spends the subscription calls research,
+    the deep role and the garden wait for: on the subscription the
+    detector stops once today's calls reach half the cap, whatever spent
+    them."""
+    await _seed(sessionmaker)
+    await _ledger_today(sessionmaker, 29, category="research", source="subscription")
+    on_sub = _settings(RESEARCH_MODEL=SONNET, CLAUDE_SUB_MAX_CALLS_PER_DAY=60)
+    async with sessionmaker() as session:
+        assert await web_auto.has_room(session, on_sub, _clock(), timezone=TIMEZONE)
+    await _ledger_today(sessionmaker, 1, category=web_auto.WEB_AUTO_CATEGORY, source="subscription")
+    async with sessionmaker() as session:
+        assert not await web_auto.has_room(session, on_sub, _clock(), timezone=TIMEZONE)
+        # Off the subscription, its calls are not the detector's business.
+        assert await web_auto.has_room(session, _settings(), _clock(), timezone=TIMEZONE)
+
+
 async def test_a_soft_pause_word_means_no_detector(sessionmaker):
     bot, _fake = await _seed(sessionmaker, 1)
     safety = Safety()
@@ -596,3 +638,7 @@ def test_the_daily_allowance_is_bounded_at_boot():
     check_vault_settings(_settings(WEB_AUTO_PER_DAY=20))
     with pytest.raises(SystemExit, match="WEB_AUTO_PER_DAY"):
         check_vault_settings(_settings(WEB_AUTO_PER_DAY=21))
+    check_vault_settings(_settings(WEB_AUTO_DETECT_PER_DAY=0))
+    check_vault_settings(_settings(WEB_AUTO_DETECT_PER_DAY=200))
+    with pytest.raises(SystemExit, match="WEB_AUTO_DETECT_PER_DAY"):
+        check_vault_settings(_settings(WEB_AUTO_DETECT_PER_DAY=201))

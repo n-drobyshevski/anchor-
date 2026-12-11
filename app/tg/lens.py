@@ -60,6 +60,7 @@ from app.core.clock import Clock
 from app.core.idle import gate as idle_gate
 from app.core.idle.planner import plan_manual_garden, plan_manual_lens_research
 from app.core.state import get_state
+from app.llm import claude_sub
 from app.research import jobs
 from app.tg.vault import _ru_plural
 from app.vault import lens
@@ -129,7 +130,12 @@ GARDEN_NOW_REPLIES = {
     idle_gate.GARDEN_OFF: "Сад выключен (LENS_ENABLED, LENS_GARDEN_ENABLED, заметки из хранилища).",
     idle_gate.LENS_SIZE: "Для сада в линзе нужно от 3 заметок (и не больше лимита каталога).",
     idle_gate.NOT_DUE: "Сад на этой неделе уже был. Следующий — на новой неделе.",
+    # The garden's role runs on the Claude subscription, which is at its
+    # limit; `garden_now` says until when (GARDEN_NOW_SUB_BUSY) when the
+    # guard still says so, and this line when it no longer does.
+    idle_gate.SUB_BUSY: "Подписка Claude на лимите — сад подождёт. Попробуй позже.",
 }
+GARDEN_NOW_SUB_BUSY = "Подписка Claude на лимите до {time} — сад можно будет запустить тогда."
 GARDEN_NOW_FAILED = "Не вышло запустить сад. Попробуй ещё раз."
 
 # `/lens research now`: one reply per `manual_lens_research_gate` reason.
@@ -149,7 +155,11 @@ RESEARCH_NOW_REPLIES = {
     idle_gate.LENS_RESEARCH_OFF: "Исследования выключены.",
     idle_gate.EMPTY_LENS_PACKET: "Исследования выключены: в PACKET_LENS нет сайтов.",
     idle_gate.NO_LENS_JOB: "Нечего запускать: сначала нажми «исследовать» под пунктом сада.",
+    idle_gate.SUB_BUSY: "Подписка Claude на лимите — исследование подождёт. Попробуй позже.",
 }
+RESEARCH_NOW_SUB_BUSY = (
+    "Подписка Claude на лимите до {time} — исследование можно будет запустить тогда."
+)
 RESEARCH_NOW_FAILED = "Не вышло запустить исследование. Попробуй ещё раз."
 
 # L4: `/lens undo`, one reply per echo_write.undo_last outcome.
@@ -352,6 +362,10 @@ async def garden_now(sessionmaker, settings: Settings, clock: Clock) -> str:
         run_id, reason = await plan_manual_garden(session, settings, clock)
     if run_id is not None:
         return GARDEN_NOW_STARTED
+    if reason == idle_gate.SUB_BUSY:
+        return await _sub_busy_reply(
+            sessionmaker, settings, clock, GARDEN_NOW_SUB_BUSY, GARDEN_NOW_REPLIES[reason]
+        )
     return GARDEN_NOW_REPLIES.get(reason, GARDEN_NOW_FAILED)
 
 
@@ -364,7 +378,28 @@ async def research_now(sessionmaker, settings: Settings, clock: Clock) -> str:
         run_id, reason = await plan_manual_lens_research(session, settings, clock)
     if run_id is not None:
         return RESEARCH_NOW_STARTED
+    if reason == idle_gate.SUB_BUSY:
+        return await _sub_busy_reply(
+            sessionmaker, settings, clock, RESEARCH_NOW_SUB_BUSY, RESEARCH_NOW_REPLIES[reason]
+        )
     return RESEARCH_NOW_REPLIES.get(reason, RESEARCH_NOW_FAILED)
+
+
+async def _sub_busy_reply(
+    sessionmaker, settings: Settings, clock: Clock, template: str, untimed: str
+) -> str:
+    """The `sub_busy` reply with the time the subscription's guard
+    (app/llm/claude_sub.py's `busy_now`) gives, in the owner's time and
+    with the date when it is not today; `untimed` if it no longer says
+    busy."""
+    async with sessionmaker() as session:
+        until = await claude_sub.busy_now(session, settings, clock)
+        timezone = (await get_state(session)).timezone
+    if until is None:
+        return untimed
+    local = clock_module.to_local(until, timezone)
+    today = clock_module.local_date(clock, timezone)
+    return template.format(time=local.strftime("%H:%M" if local.date() == today else "%d.%m %H:%M"))
 
 
 async def digest_line(session, start: datetime.datetime, end: datetime.datetime) -> str | None:
