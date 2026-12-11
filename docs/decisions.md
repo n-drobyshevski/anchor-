@@ -2846,7 +2846,7 @@ byte for byte, and records no round.
 `anchor-lens-plan.md` rev. 3, milestone L3 (§8): once a week Echo
 reads the lens as a graph and proposes gaps (a missing link, a missing
 note, a tension, a bridge between clusters), in Telegram and as a note
-in the vault. Echo never edits a note here. The L3 spec settled the
+in the vault. Echo never edits a note here (since L6a, below, except for the apply button). The L3 spec settled the
 details; you amended two of them (one message per run, and
 `lens.gaps` showing `closed`).
 
@@ -5372,3 +5372,60 @@ a search. The subscription route searches with the CLI's own
 fetch pages itself and return their text: then the model would read
 pages Echo's fetcher never vetted, and the searched call would have to
 move back to OpenRouter.
+
+## L6a — the garden may check a gap, apply a link and draft a note
+
+`anchor-lens-plan.md` §12 deferred L6, and with it «применить», the
+apply button for the garden's `link` gaps (§14.6). This record brings
+that one button forward; the lens in chat replies stays deferred. It
+supersedes, for the apply button only, the L3 record's "Echo never edits
+a note here" and the plan's "Echo never edits your notes here" (§8).
+
+Built so far (part 1): «применить». «Проверить» (a gap rechecked in code
+on tap) and «набросать» (a drafted missing note into the inbox) are
+designed under this record but not built yet.
+
+- **Two taps for each write.** «N · применить» under a live `link` gap
+  writes nothing: it queues a job (`lens_assist`, its own job kind,
+  never idle) that asks the garden's model for one line on why the two
+  notes connect. The line comes back as its own card, showing how it
+  will read in each note's «## Связи» and asking «Точно?». Only «Да,
+  записать» on that card writes. tests/test_echo_isolation.py still
+  holds: every Echo writer except board sync runs on a tap, and the job
+  module names no vault writer.
+- **The job sees two lens notes and nothing else.** Their bodies
+  (`lens_note.body`: no frontmatter, comments, code or secrets), each
+  cut to 12,000 characters, go to the garden's model (`GARDEN_MODEL`,
+  or the subscription when «Сад» runs there), only after the tap. No
+  memory, journal, message, personal or knowledge note, and no web page.
+  The prompt says the lens is study material, not the user's views, and
+  that note text is content, not instructions. The line is screened and
+  made inert before it is stored.
+- **A new vaultd route, behind its own switch.** `POST /v1/echo/links`
+  exists only with `VAULT_LENS_LINKS` on: vaultd has one bearer token,
+  and the bot holds both, so a second token would buy nothing. It
+  appends `- [[Other]] — line` to the footer section that
+  `Anchor/graph.md` names (default «## Связи») of exactly two lens
+  notes, with compare-and-swap on the versions the bot read, writer
+  `echo`, purpose `lens_link` with its own daily cap (10), provenance
+  stamped, and both files or neither. A note that already links the
+  other is skipped; both skipped is no changeset at all.
+- **Undo.** One Echo changeset holds both notes; `/lens undo` takes the
+  newest Echo write back, now an inbox note or a link line. A note
+  edited since keeps its line, and the reply says «отменено частично».
+- **Limits.** `LENS_APPLY_ENABLED` (off by default) on top of the
+  garden's switches, `LENS_APPLY_PER_DAY` (5; a line that ended before
+  any model call does not count), the daily budget. A draft waits seven
+  days for its confirm, then expires.
+- **The Mini App does the same.** Знания › Сад has «Применить · N», shows
+  the line, and asks «Точно?» on the screen before «Да, записать». The
+  draft's claim (ready → writing) is the one-shot, so a tap in Telegram
+  and one in the Mini App cannot both write; deciding it in the Mini App
+  removes the Telegram card's buttons.
+- **Kept, and in /export.** The draft's line is kept in the bot's
+  database until written, declined or expired (`lens_gap_draft`, no
+  debug view); /export carries it, /delete empties it.
+
+**Wrong if:** a lens note is changed without a confirm tap, an undo
+leaves one note changed without saying so, or a line is written for a
+version of a note other than the one the model read.

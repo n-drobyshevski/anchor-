@@ -6,8 +6,10 @@ proposes them: a `link` two lens notes should have, a `missing_note` a
 concept deserves, a `tension` between two notes worth a note of its
 own, a `bridge` question between two clusters that do not touch. It
 proposes and never edits: adding the link or writing the note is the
-user's (plan section 8, "Echo never edits your notes here"). It sends
-nothing either -- app/tg/garden.py delivers the run's one message after
+user's. The one exception is not here: since L6a (docs/decisions.md) the
+user may tap «применить» under a link gap, and after a confirm tap Echo
+appends one line to both notes (app/core/lens_assist.py,
+app/core/echo_write.py), never from this job. It sends nothing either -- app/tg/garden.py delivers the run's one message after
 the vault pass, which also writes the run's report note.
 
 **Two steps.** Step 1 is code, app/core/lens_graph.py: orphans, dead

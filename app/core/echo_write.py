@@ -1,11 +1,13 @@
-"""Echo's writes into the user's vault: adopting lens research, and `/lens undo` (lens L4).
+"""Echo's writes into the user's vault: adopting lens research, the garden's link line, and `/lens undo` (lens L4, L6a).
 
 anchor-lens-plan.md sections 9, 13 and 14.5, the L4 spec section 5. The
 only module that writes or undoes anything in the vault on Echo's own
 behalf (a test pins it): «в Inbox» on a research's result message
 becomes one knowledge note in vaultd's `echo_inbox`, and `/lens undo`
-takes the newest one back. It never writes a memory: a lens card is
-material to read, not something Echo knows about the user.
+takes the newest one back. «Да, записать» on the garden's link card
+(L6a, docs/decisions.md) appends one line to the «## Связи» footer of
+two lens notes. It never writes a memory: a lens card is material to
+read, not something Echo knows about the user.
 
 **`adopt_research`**, one tap:
 
@@ -29,6 +31,33 @@ material to read, not something Echo knows about the user.
    the like) deletes the row: nothing was written. A transport failure
    keeps it, and the next tap replays it.
 
+**`write_gap_link`**, the confirm tap on the garden's link card (L6a;
+app/core/lens_assist.py made the line, and never writes):
+
+1. `lens.draft_target` checks the tap -- the vault epoch, an open gap,
+   a ready (or claimed) draft, the card that carries it -- and that
+   both notes are still at the version Echo read; otherwise the draft
+   goes stale and so does the tap.
+2. An unconfirmed `link` row for the gap is replayed first, with the
+   same `vault_ref`, line and hashes: vaultd answers `replayed` if it
+   had written both lines.
+3. Otherwise the line is screened again (`note_checks.check_content`),
+   the draft is claimed (ready -> writing: two taps, in Telegram and the
+   Mini App, cannot both write), and the row -- `purpose` `link`, ids
+   and times only -- is committed before the write.
+4. `post_lens_link` with the two notes' paths and the hashes Echo read
+   (vaultd's compare-and-swap). Written: the row is confirmed, the draft
+   `written` (its text cleared), the gap `done`. Both notes already
+   link each other: no changeset, the row is deleted, the gap `done`
+   (EXISTS). A note changed since (412): the row is deleted, the draft
+   stale (CHANGED_SINCE). A refusal: the row is deleted, the draft
+   failed (REFUSED). No answer: everything stays, and the next tap
+   replays (UNAVAILABLE).
+
+**`decline_gap_link`** («Нет» on that card) settles an unconfirmed row first
+-- the line may have been written by a tap whose answer was lost --
+and declines the draft only if it was not.
+
 **`settle_open` / `settle_orphans`**: an unconfirmed row that no tap
 will replay -- «не нужно» on its result message, its cards all expired,
 its gap resolved by a recheck or gone -- is settled by asking vaultd,
@@ -39,11 +68,13 @@ does not answer leaves the row for the next try. So a row is never
 dropped while its note may exist.
 
 **`undo_last`**: the newest confirmed, not yet undone write under
-`UNDO_WINDOW_DAYS` old, undone through vaultd's writer-scoped undo
-(`writer="echo"`: it can never take back a Claude write). The outcome is
-one of four the reply names -- undone, nothing to undo, expired (vaultd
-no longer has it) or changed (the note was edited since, and
-compare-and-swap refused) -- or a refusal/unavailable vault. An undo
+`UNDO_WINDOW_DAYS` old -- an inbox note or a link line -- undone through
+vaultd's writer-scoped undo (`writer="echo"`: it can never take back a
+Claude write). The outcome is one of five the reply names -- undone,
+partly undone (a link line: one of its two notes was edited since, and
+keeps its line), nothing to undo, expired (vaultd no longer has it) or
+changed (every note was edited since, and compare-and-swap refused) --
+or a refusal/unavailable vault, with the row's purpose. An undo
 whose answer was lost is not "changed" on the retry: vaultd's index
 marks the changeset undone, and the row is marked too.
 
@@ -105,6 +136,22 @@ UNDONE = "undone"
 NOTHING = "nothing"
 EXPIRED = "expired"
 CHANGED = "changed"
+PARTIAL = "partial"
+# write_gap_link's outcomes besides OK, STALE, REFUSED and UNAVAILABLE:
+# a note changed after Echo read it (vaultd's 412), and the two notes
+# already link each other (vaultd wrote nothing).
+CHANGED_SINCE = "changed_since"
+EXISTS = "exists"
+# decline_gap_link's outcomes besides STALE and UNAVAILABLE.
+DECLINED = "declined"
+ADOPTED_BEFORE = "adopted_before"
+
+# `echo_changeset.purpose`.
+PURPOSE_RESEARCH = "research"
+PURPOSE_LINK = "link"
+# A link row whose draft is still being written becomes an orphan once
+# its gap is no longer open and it is at least this old.
+LINK_ORPHAN_AGE = datetime.timedelta(minutes=15)
 
 # vaultd keeps pre-images this long (vaultd/vaultd/config.py's
 # UNDO_TTL_DAYS); an older write cannot be undone.
@@ -221,25 +268,167 @@ async def _put(
 
 
 async def _confirm(session: AsyncSession, row: EchoChangeset, now: datetime.datetime) -> None:
-    """vaultd holds the row's note: the row is confirmed, the cards it
-    holds that are still pending are adopted, and the gap, if still
-    `researched`, moves to `done`. Flushes, never commits."""
+    """vaultd holds the row's write: the row is confirmed. For an inbox
+    note, the cards it holds that are still pending are adopted, and the
+    gap, if still `researched`, moves to `done`; for a link line, the
+    draft is `written` and the gap, if still open, `done`. Flushes, never
+    commits."""
     row.confirmed_at = now
+    if row.purpose != PURPOSE_RESEARCH:
+        # A link line: the draft is written (its text cleared), the gap done.
+        if row.lens_gap_draft_id is not None:
+            await lens.finish_draft(session, row.lens_gap_draft_id, "written", now)
+        if row.lens_gap_id is not None:
+            await lens.mark_gap_written(session, row.lens_gap_id, now)
+        await session.flush()
+        return
     await jobs.adopt_lens_cards(session, list(row.card_ids or ()), row.id, now)
     if row.lens_gap_id is not None:
         await lens.mark_research_adopted(session, row.lens_gap_id, now)
     await session.flush()
 
 
+async def write_gap_link(
+    session: AsyncSession,
+    client: VaultClient,
+    clock: Clock,
+    *,
+    gap_id: int,
+    epoch: str,
+    message_id: int | None = None,
+) -> str:
+    """«Да, записать» on the garden's link card, in Telegram (`message_id`:
+    the card) or the Mini App (None) -- module docstring. Returns `OK`,
+    `EXISTS`, `STALE`, `CHANGED_SINCE`, `REFUSED` (vaultd, or the content
+    check, said no: nothing was written) or `UNAVAILABLE` (the vault did
+    not answer; the next tap replays). Commits."""
+    target = await lens.draft_target(session, gap_id, epoch, message_id=message_id)
+    if target is None or target.kind != "link" or len(target.paths) != 2:
+        await session.commit()  # draft_target may have made the draft stale
+        return STALE
+    row = await open_row(session, gap_id)
+    if row is not None and row.purpose != PURPOSE_LINK:
+        return STALE
+    if row is None:
+        try:
+            note_checks.check_content(target.text)
+        except note_checks.Refused:
+            await lens.finish_draft(session, target.draft_id, "failed", clock.now_utc())
+            await session.commit()
+            _log("link_content_refused")
+            return REFUSED
+        if not await lens.claim_draft(session, target.draft_id):
+            # Another tap claimed it; its own row carries the write.
+            await session.rollback()
+            return STALE
+        row = EchoChangeset(
+            vault_ref=_new_vault_ref(),
+            lens_gap_id=gap_id,
+            lens_gap_draft_id=target.draft_id,
+            purpose=PURPOSE_LINK,
+            created_at=clock.now_utc(),
+        )
+        session.add(row)
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            return STALE
+    return await _post_link(session, client, clock, row, target)
+
+
+async def _post_link(
+    session: AsyncSession,
+    client: VaultClient,
+    clock: Clock,
+    row: EchoChangeset,
+    target: lens.DraftTarget,
+) -> str:
+    """`post_lens_link` under the row's `vault_ref` (a first write or its
+    replay), then settle the row and the draft by vaultd's answer."""
+    row_id, draft_id, gap_id = row.id, target.draft_id, target.gap_id
+    try:
+        put = await client.post_lens_link(
+            list(zip(target.paths, target.shas, strict=True)), target.text, row.vault_ref
+        )
+    except VaultError as exc:
+        if exc.code not in _DEFINITE_REFUSALS:
+            _log("link_" + UNAVAILABLE, changeset_id=row_id)
+            return UNAVAILABLE
+        now = clock.now_utc()
+        await session.delete(row)
+        if exc.code == errors.CONFLICT:
+            await lens.finish_draft(session, draft_id, "stale", now)
+            outcome = CHANGED_SINCE
+        else:
+            await lens.finish_draft(session, draft_id, "failed", now)
+            outcome = REFUSED
+        await session.commit()
+        _log("link_" + outcome, changeset_id=row_id)
+        return outcome
+    now = clock.now_utc()
+    if put.files == 0 and not put.replayed:
+        # Both notes already link each other: vaultd recorded nothing.
+        await session.delete(row)
+        await lens.finish_draft(session, draft_id, "written", now)
+        await lens.mark_gap_written(session, gap_id, now)
+        await session.commit()
+        _log("link_" + EXISTS, changeset_id=row_id)
+        return EXISTS
+    await _confirm(session, row, now)
+    await session.commit()
+    _log("link_" + OK, changeset_id=row_id)
+    return OK
+
+
+async def decline_gap_link(
+    session: AsyncSession,
+    client: VaultClient,
+    clock: Clock,
+    *,
+    gap_id: int,
+    epoch: str,
+    message_id: int | None = None,
+) -> str:
+    """«Нет» on the garden's link card (module docstring). Returns
+    `DECLINED`, `ADOPTED_BEFORE` (an earlier «Да, записать» whose answer
+    was lost had written the line after all: the row is confirmed, and
+    `/lens undo` can take it back), `STALE` or `UNAVAILABLE` (the vault
+    did not say whether the line was written; nothing changed).
+    Commits."""
+    target = await lens.draft_target(session, gap_id, epoch, message_id=message_id)
+    if target is None:
+        await session.commit()
+        return STALE
+    row = await open_row(session, gap_id)
+    if row is not None and row.purpose == PURPOSE_LINK:
+        settled = await settle_open(session, client, clock, row, draft_end="declined")
+        if settled == UNAVAILABLE:
+            return UNAVAILABLE
+        if settled == OK:
+            return ADOPTED_BEFORE
+        return DECLINED
+    await lens.finish_draft(session, target.draft_id, "declined", clock.now_utc())
+    await session.commit()
+    _log("link_" + DECLINED)
+    return DECLINED
+
+
 async def settle_open(
-    session: AsyncSession, client: VaultClient, clock: Clock, row: EchoChangeset
+    session: AsyncSession,
+    client: VaultClient,
+    clock: Clock,
+    row: EchoChangeset,
+    *,
+    draft_end: str = "stale",
 ) -> str:
     """Settle an unconfirmed row no tap will replay (module docstring)
     by asking vaultd whether it holds the row's changeset, never by
     writing: `OK` when it does (the row is confirmed, its pending cards
     adopted, a still-researched gap moved to `done`), `NOTHING` when it
     does not (the row is deleted: nothing was written), `UNAVAILABLE`
-    when the vault did not answer (the row stays). Commits."""
+    when the vault did not answer (the row stays). A link row's draft,
+    when nothing was written, ends as `draft_end`. Commits."""
     row_id = row.id
     try:
         changes = await client.list_changes()
@@ -251,15 +440,20 @@ async def settle_open(
         await session.commit()
         _log("settle_" + OK, changeset_id=row_id)
         return OK
+    draft_id = row.lens_gap_draft_id
     await session.delete(row)
+    if draft_id is not None:
+        await lens.finish_draft(session, draft_id, draft_end, clock.now_utc())
     await session.commit()
     _log("settle_" + NOTHING, changeset_id=row_id)
     return NOTHING
 
 
-async def orphan_rows(session: AsyncSession) -> list[EchoChangeset]:
-    """Unconfirmed rows whose gap is gone or no longer `researched`
-    (resolved by a recheck, or reopened): no tap reaches them any more."""
+async def orphan_rows(session: AsyncSession, now: datetime.datetime | None = None) -> list[EchoChangeset]:
+    """Unconfirmed rows no tap reaches any more. An inbox row: its gap is
+    gone or no longer `researched` (resolved by a recheck, or reopened).
+    A link row: its draft is gone or no longer being written, or the row
+    is LINK_ORPHAN_AGE old and its gap is no longer open."""
     rows = list(
         (
             await session.execute(
@@ -272,17 +466,33 @@ async def orphan_rows(session: AsyncSession) -> list[EchoChangeset]:
     gaps = await lens.research_gaps(
         session, [row.lens_gap_id for row in rows if row.lens_gap_id is not None]
     )
-    return [
-        row
-        for row in rows
-        if row.lens_gap_id not in gaps or gaps[row.lens_gap_id].status != "researched"
-    ]
+    orphans = []
+    for row in rows:
+        gap = gaps.get(row.lens_gap_id) if row.lens_gap_id is not None else None
+        if row.purpose == PURPOSE_RESEARCH:
+            if gap is None or gap.status != "researched":
+                orphans.append(row)
+            continue
+        status = (
+            await lens.draft_status(session, row.lens_gap_draft_id)
+            if row.lens_gap_draft_id is not None
+            else None
+        )
+        old = now is None or row.created_at <= now - LINK_ORPHAN_AGE
+        if status != "writing" or (old and (gap is None or gap.status != "open")):
+            orphans.append(row)
+    return orphans
 
 
-async def undo_last(session: AsyncSession, client: VaultClient, clock: Clock) -> str:
-    """`/lens undo` (module docstring). Returns `UNDONE`, `NOTHING`,
-    `EXPIRED`, `CHANGED`, `REFUSED` (vaultd refused, e.g. Echo's hourly
-    undo cap) or `UNAVAILABLE`. Commits."""
+async def undo_last(
+    session: AsyncSession, client: VaultClient, clock: Clock
+) -> tuple[str, str | None]:
+    """`/lens undo` (module docstring). Returns `(outcome, purpose)`: the
+    outcome is `UNDONE`, `PARTIAL` (a link line taken back from one note
+    only: the other was edited since), `NOTHING`, `EXPIRED`, `CHANGED`,
+    `REFUSED` (vaultd refused, e.g. Echo's hourly undo cap) or
+    `UNAVAILABLE`; the purpose is the row's (`research` or `link`), None
+    when there is no row. Commits."""
     now = clock.now_utc()
     cutoff = now - datetime.timedelta(days=UNDO_WINDOW_DAYS)
     row = (
@@ -298,18 +508,20 @@ async def undo_last(session: AsyncSession, client: VaultClient, clock: Clock) ->
         )
     ).scalar_one_or_none()
     if row is None:
-        return NOTHING
-    outcome, restored = await _undo_ref(client, row.vault_ref)
+        return NOTHING, None
+    purpose = row.purpose
+    outcome, restored, refused = await _undo_ref(client, row.vault_ref)
     if outcome is not None:
         _log(f"undo_{outcome}", changeset_id=row.id)
-        return outcome
+        return outcome, purpose
     if restored == 0 and not await _undone_in_vault(client, row.vault_ref):
         _log(f"undo_{CHANGED}", changeset_id=row.id)
-        return CHANGED
+        return CHANGED, purpose
     row.undone_at = now
     await session.commit()
-    _log(f"undo_{UNDONE}", changeset_id=row.id)
-    return UNDONE
+    outcome = PARTIAL if restored and refused else UNDONE
+    _log(f"undo_{outcome}", changeset_id=row.id)
+    return outcome, purpose
 
 
 async def _undone_in_vault(client: VaultClient, vault_ref: str) -> bool:
@@ -324,17 +536,18 @@ async def _undone_in_vault(client: VaultClient, vault_ref: str) -> bool:
     return any(c.id == vault_ref and c.writer == "echo" and c.undone for c in changes)
 
 
-async def _undo_ref(client: VaultClient, vault_ref: str) -> tuple[str | None, int]:
-    """Echo's one undo call: `(failure outcome or None, files restored)`."""
+async def _undo_ref(client: VaultClient, vault_ref: str) -> tuple[str | None, int, int]:
+    """Echo's one undo call: `(failure outcome or None, files restored,
+    files refused)`."""
     try:
         result = await client.undo_changeset(vault_ref, writer="echo")
     except VaultError as exc:
         if exc.code == errors.NOT_FOUND:
-            return EXPIRED, 0
+            return EXPIRED, 0, 0
         if exc.code == errors.REFUSED:
-            return REFUSED, 0
-        return UNAVAILABLE, 0
-    return None, result.restored
+            return REFUSED, 0, 0
+        return UNAVAILABLE, 0, 0
+    return None, result.restored, result.refused
 
 
 # -- stream notes (/flows notes) ---------------------------------------------------
@@ -429,7 +642,7 @@ async def _undo_newest(client: VaultClient, purpose: str, log_prefix: str) -> tu
     newest = max(mine, key=lambda c: c.time)
     if newest.undone:
         return NOTHING, []
-    outcome, restored = await _undo_ref(client, newest.id)
+    outcome, restored, _refused = await _undo_ref(client, newest.id)
     if outcome is None:
         outcome = UNDONE if restored else CHANGED
     _log(f"{log_prefix}_undo_{outcome}")

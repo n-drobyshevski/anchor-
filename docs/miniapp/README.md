@@ -148,7 +148,12 @@ is on) has two segments. **Сад**: the latest garden's open gaps (and any
 older one still open or researched), with the garden message's own taps:
 «Сделал», «Не нужно», «Исследовать» (paid: spends /study's daily quota,
 the button shows what is left), and on a finished research «В Inbox» /
-«Не нужно»; «Сад сейчас» is `/lens garden now`. Only a gap whose Telegram
+«Не нужно»; under a link gap, «Применить · N» (L6a, `LENS_APPLY_ENABLED`:
+the garden's model writes one line; the gap then shows «пишу строку
+связи…», then the line as it will read in both notes with «Записать»,
+which asks «Точно? Допишу в «A» и «B».» on the screen before «Да,
+записать» writes it, and «Не нужно»); «Сад сейчас» is `/lens garden now`.
+Deciding a line here also removes the buttons of its Telegram card. Only a gap whose Telegram
 message went out can be decided, and after each tap that message is
 re-rendered, so its buttons never contradict the screen. The web layer
 reaches the lens only through `app/core/garden_panel.py`
@@ -160,7 +165,7 @@ the chat command's own function and answers with the chat's own reply;
 the results still arrive in Telegram. Deciding a batch of suggested
 topics (`is:`) stays in the chat: each batch is bound to its message.
 Endpoints: `GET /api/miniapp/garden`, `POST /api/miniapp/garden/now`,
-`POST /api/miniapp/garden/gaps/{id}/{done|dismiss|research|adopt|reject}`,
+`POST /api/miniapp/garden/gaps/{id}/{done|dismiss|research|adopt|reject|apply|write|discard}`,
 `GET /api/miniapp/research`, `POST /api/miniapp/research/{topics|run|suggest|study|read}`,
 `POST /api/miniapp/research/topics/{id}/retire`,
 `POST /api/miniapp/research/cards/{id}/{adopt|reject}`; all Mini App

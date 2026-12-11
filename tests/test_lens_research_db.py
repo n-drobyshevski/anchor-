@@ -883,7 +883,7 @@ async def test_nothing_left_to_write_is_empty(sessionmaker):
 async def test_lens_undo_outcomes(sessionmaker):
     vault = FakeVault()
     async with sessionmaker() as session:
-        assert await echo_write.undo_last(session, vault, CLOCK) == echo_write.NOTHING
+        assert (await echo_write.undo_last(session, vault, CLOCK))[0] == echo_write.NOTHING
     g, _job, _cards = await _ready(sessionmaker)
     assert await _adopt(sessionmaker, vault, g["missing"]) == echo_write.OK
     (path,) = vault.notes
@@ -891,20 +891,20 @@ async def test_lens_undo_outcomes(sessionmaker):
     # Edited since: compare-and-swap refuses.
     vault.notes[path] = ("knowledge", vault.notes[path][1] + "моя правка\n")
     async with sessionmaker() as session:
-        assert await echo_write.undo_last(session, vault, CLOCK) == echo_write.CHANGED
+        assert (await echo_write.undo_last(session, vault, CLOCK))[0] == echo_write.CHANGED
     original = vault.notes[path][1].removesuffix("моя правка\n")
     vault.notes[path] = ("knowledge", original)
 
     vault.down = True
     async with sessionmaker() as session:
-        assert await echo_write.undo_last(session, vault, CLOCK) == echo_write.UNAVAILABLE
+        assert (await echo_write.undo_last(session, vault, CLOCK))[0] == echo_write.UNAVAILABLE
     vault.down = False
 
     async with sessionmaker() as session:
-        assert await echo_write.undo_last(session, vault, CLOCK) == echo_write.UNDONE
+        assert (await echo_write.undo_last(session, vault, CLOCK))[0] == echo_write.UNDONE
         row = (await session.execute(select(EchoChangeset))).scalar_one()
         assert row.undone_at == NOW
-        assert await echo_write.undo_last(session, vault, CLOCK) == echo_write.NOTHING
+        assert (await echo_write.undo_last(session, vault, CLOCK))[0] == echo_write.NOTHING
     assert vault.notes == {}
     assert vault.undo_calls[-1] == (row.vault_ref, "echo")
 
@@ -915,10 +915,10 @@ async def test_lens_undo_expired_and_the_fourteen_day_window(sessionmaker):
     assert await _adopt(sessionmaker, vault, g["missing"]) == echo_write.OK
     vault.echo_changesets.clear()  # vaultd swept it
     async with sessionmaker() as session:
-        assert await echo_write.undo_last(session, vault, CLOCK) == echo_write.EXPIRED
+        assert (await echo_write.undo_last(session, vault, CLOCK))[0] == echo_write.EXPIRED
     later = FrozenClock(NOW + datetime.timedelta(days=14, minutes=1))
     async with sessionmaker() as session:
-        assert await echo_write.undo_last(session, vault, later) == echo_write.NOTHING
+        assert (await echo_write.undo_last(session, vault, later))[0] == echo_write.NOTHING
 
 
 # --- the migration ------------------------------------------------------------------------------

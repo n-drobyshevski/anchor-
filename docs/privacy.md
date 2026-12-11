@@ -78,7 +78,16 @@ and that both name Obsidian (8e).
   to Exa (through OpenRouter; on the subscription, to Anthropic's
   search), and pages come only from the sites in
   `PACKET_LENS`; what you accept («в Inbox») becomes a knowledge note in
-  `Echo/Inbox`, which you can undo for 14 days (`/lens undo`). While you
+  `Echo/Inbox`, which you can undo for 14 days (`/lens undo`). If you
+  tap «применить» under a garden link, the garden's model (OpenRouter,
+  or Anthropic when «Сад» runs on the subscription) gets the text of
+  those two lens notes, each whole up to 12,000 characters, and writes
+  one line on why they connect; nothing else is sent (no memory,
+  journal, message, personal or knowledge note, no web page). The line
+  is kept in the bot's database until it is written, declined or
+  expires after 7 days, and is in `/export`. Only after «Да, записать»
+  does Echo append it to both notes under «## Связи», which you can
+  undo for 14 days (`/lens undo`). While you
   have a code window open (`/vault code on`, for 1, 6 or 24 hours,
   optionally for named folders), Claude Code can read any of your notes
   in it except `never` notes and everything under `Anchor/`: their

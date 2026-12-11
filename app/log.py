@@ -158,6 +158,11 @@ SAFE_EXTRA_KEYS: tuple[str, ...] = (
     # Never the token, a path, a root or text.
     "window_id",
     "http_status",
+    # L6a: the garden's «применить» draft (app/core/lens_assist.py,
+    # app/vault/lens.py, app/tg/garden.py) by its row id -- outcomes
+    # under "event", a provider failure's exception type under
+    # "error_code"; never a title, the line, a body or a path.
+    "lens_gap_draft_id",
 )
 
 

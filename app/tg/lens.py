@@ -31,7 +31,10 @@ L4 (the L4 spec section 5, with the owner's amendments) adds:
   nothing to undo, expired (vaultd no longer has it), changed (the note
   was edited since, and compare-and-swap refused), refused, or the vault
   did not answer. It works with every switch off: it only ever removes
-  what Echo wrote.
+  what Echo wrote. Since L6a the newest write may also be a link line
+  «применить» put into two lens notes; its replies say so, and a line
+  taken back from one note only (the other was edited since) is
+  «отменено частично».
 - `/lens research now`: run the lens research a tap on «исследовать»
   queued, without waiting for an idle slot (the same idea as
   `/lens garden now`, through `manual_lens_research_gate`).
@@ -108,7 +111,7 @@ USAGE = (
     "/lens — состояние линзы\n"
     "/lens code on — открыть Claude Code доступ к линзе (только к ней)\n"
     "/lens code off — закрыть доступ и оборвать открытые сессии\n"
-    "/lens undo — отменить последнюю запись Echo в Inbox (до 14 дней)\n"
+    "/lens undo — отменить последнюю запись Echo (Inbox или строку связи; до 14 дней)\n"
     "/lens garden now — запустить сад сейчас, не дожидаясь фонового окна\n"
     "/lens research now — запустить заказанное исследование сейчас, не дожидаясь фонового окна"
 )
@@ -169,7 +172,10 @@ RESEARCH_NOW_FAILED = "Не вышло запустить исследовани
 # L4: `/lens undo`, one reply per echo_write.undo_last outcome.
 UNDO_REPLIES = {
     echo_write.UNDONE: "Отменено: последняя заметка Echo в Inbox удалена.",
-    echo_write.NOTHING: "Нечего отменять: за 14 дней нет записей Echo в Inbox, которые ещё можно отменить.",
+    echo_write.NOTHING: (
+        "Нечего отменять: за 14 дней нет записей Echo (в Inbox или строк связи), "
+        "которые ещё можно отменить."
+    ),
     echo_write.EXPIRED: (
         "Эту запись уже не отменить: хранилище её больше не помнит. "
         "Если заметка не нужна, удали её в Obsidian."
@@ -181,6 +187,24 @@ UNDO_REPLIES = {
     echo_write.REFUSED: "Хранилище отказало в отмене (например, лимит отмен в час). Попробуй позже.",
     echo_write.UNAVAILABLE: "Хранилище не ответило. Попробуй ещё раз позже.",
 }
+# L6a: the same for a link line «применить» wrote into two lens notes
+# (purpose `link`); an outcome not here reads as above.
+UNDO_LINK_REPLIES = {
+    echo_write.UNDONE: "Отменено: строка связи убрана из обеих заметок.",
+    echo_write.PARTIAL: (
+        "Отменено частично: одну заметку меняли после записи — там строка осталась."
+    ),
+    echo_write.CHANGED: "Обе заметки меняли после записи — убери строку сам.",
+}
+
+
+def undo_reply(outcome: str, purpose: str | None) -> str:
+    """The `/lens undo` reply for `echo_write.undo_last`'s answer."""
+    if purpose == echo_write.PURPOSE_LINK and outcome in UNDO_LINK_REPLIES:
+        return UNDO_LINK_REPLIES[outcome]
+    if outcome == echo_write.PARTIAL:
+        return UNDO_REPLIES[echo_write.UNDONE]
+    return UNDO_REPLIES.get(outcome, UNDO_REPLIES[echo_write.UNAVAILABLE])
 
 # L3: lens.gaps() joins the doors. Its proposals were written from the
 # lens alone, so they are no more than lens.notes() already shows; the
@@ -329,8 +353,8 @@ async def undo(sessionmaker, settings: Settings, clock: Clock, client_factory) -
     removes a note Echo wrote, and vaultd refuses anything else."""
     client = client_factory(settings)
     async with sessionmaker() as session:
-        outcome = await echo_write.undo_last(session, client, clock)
-    return UNDO_REPLIES.get(outcome, UNDO_REPLIES[echo_write.UNAVAILABLE])
+        outcome, purpose = await echo_write.undo_last(session, client, clock)
+    return undo_reply(outcome, purpose)
 
 
 async def command(

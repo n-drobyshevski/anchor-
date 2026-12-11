@@ -74,6 +74,18 @@ counts `rounds_since_used` over that consumer's rounds only, so daily
 reflect rounds never age the weekly review's counts, nor the reverse.
 /lens shows each consumer's newest round (`last_round(consumer=...)`).
 
+**L6a: the garden's «применить»** (docs/decisions.md, L6a). A tap
+under an open `link` gap makes a queued `lens_gap_draft`
+(`create_draft`, which captures the two notes' `disk_sha256`); the
+job app/core/lens_assist.py reads only `assist_sources` (the two lens
+notes' title, kind and body), and stores the line it gets back
+(`store_draft`). Its card goes out (`unsent_drafts`,
+`mark_draft_sent`); «Да, записать» goes through `draft_target` (fresh
+or stale), `claim_draft` (the one-shot), and once vaultd answers
+`finish_draft` and `mark_gap_written` (open -> done). `apply_recheck`
+acts on one gap's recheck verdict; `expire_drafts` ends drafts left
+untapped. `lens_gap_draft` dies with its gap (CASCADE).
+
 **Who may import this module** is pinned by
 tests/test_vault_notes_isolation.py: the sync pass (app/vault/sync.py)
 writes, /lens (app/tg/lens.py) reads counts and flips the switch, and
@@ -110,6 +122,7 @@ from sqlalchemy.orm import aliased
 from app.config import Settings
 from app.db.models import (
     LensGap,
+    LensGapDraft,
     LensGardenRun,
     LensNote,
     LensRead,
@@ -123,6 +136,29 @@ from app.research.lens_query import GapSeed, NoteSummary
 from app.vault._chunks import NotesConsentOff
 
 __all__ = [
+    "DRAFT_KINDS",
+    "DRAFT_LIVE",
+    "DRAFT_STATUSES",
+    "RECHECK_GRACE",
+    "AssistSource",
+    "AssistSources",
+    "DraftCard",
+    "DraftTarget",
+    "apply_recheck",
+    "assist_sources",
+    "assist_states",
+    "claim_draft",
+    "create_draft",
+    "draft_card_message",
+    "draft_status",
+    "draft_target",
+    "drafts_made_today",
+    "expire_drafts",
+    "finish_draft",
+    "mark_draft_sent",
+    "mark_gap_written",
+    "store_draft",
+    "unsent_drafts",
     "GAP_DECISIONS",
     "GAP_DETAIL_MAX",
     "GAP_KINDS",
@@ -1604,6 +1640,12 @@ class PanelGap:
     sent: bool
     research_requested: bool
     research_message_id: int | None
+    # L6a: the gap's newest draft, if any -- its kind, status, text
+    # (while ready or being written) and error code.
+    assist_kind: str | None = None
+    assist_status: str | None = None
+    assist_text: str | None = None
+    assist_error: str | None = None
 
 
 PANEL_MAX_GAPS = 60
@@ -1630,6 +1672,22 @@ async def panel_gaps(session: AsyncSession) -> list[PanelGap]:
             .limit(PANEL_MAX_GAPS)
         )
     ).all()
+    gap_ids = [row.id for row, _week in rows]
+    drafts = {
+        gap_id: (kind, status, draft_text, error_code)
+        for gap_id, kind, status, draft_text, error_code in await session.execute(
+            select(
+                LensGapDraft.gap_id,
+                LensGapDraft.kind,
+                LensGapDraft.status,
+                LensGapDraft.text,
+                LensGapDraft.error_code,
+            )
+            .where(LensGapDraft.gap_id.in_(gap_ids))
+            .distinct(LensGapDraft.gap_id)
+            .order_by(LensGapDraft.gap_id, LensGapDraft.id.desc())
+        )
+    } if gap_ids else {}
     return [
         PanelGap(
             id=row.id,
@@ -1644,6 +1702,10 @@ async def panel_gaps(session: AsyncSession) -> list[PanelGap]:
             sent=row.tg_message_id is not None,
             research_requested=row.research_requested_at is not None,
             research_message_id=row.research_message_id,
+            assist_kind=drafts[row.id][0] if row.id in drafts else None,
+            assist_status=drafts[row.id][1] if row.id in drafts else None,
+            assist_text=drafts[row.id][2] if row.id in drafts else None,
+            assist_error=drafts[row.id][3] if row.id in drafts else None,
         )
         for row, iso_week in rows
     ]
@@ -1903,6 +1965,513 @@ async def reopen_researched(session: AsyncSession, gap_id: int) -> bool:
         "lens research closed", extra={"event": "open" if reopened else "stale"}
     )
     return reopened is not None
+
+
+# --- L6a: the garden's «применить» (docs/decisions.md, L6a) ---------------------------
+
+# A gap kind -> the kind of draft the garden can make for it. Only
+# `link` has one so far: a line for the «## Связи» footer of its two
+# notes. (`note`, a drafted missing note, is the table's other kind.)
+DRAFT_KINDS = {"link": "link"}
+DRAFT_STATUSES = (
+    "queued", "ready", "writing", "written", "declined", "failed", "expired", "stale",
+)
+# The statuses `ux_lens_gap_draft_live` allows once per gap.
+DRAFT_LIVE = ("queued", "ready", "writing")
+# Draft outcomes reached before any model call: they spend nothing of
+# the day's quota (`drafts_made_today`).
+DRAFT_UNPAID_CODES = ("off", "cap", "sub_busy", "already_done", "gone")
+# A draft waiting for its confirm tap this long expires; a queued one
+# whose job never finished fails as `interrupted` after QUEUED_TTL.
+DRAFT_TTL_DAYS = 7
+DRAFT_QUEUED_TTL = datetime.timedelta(hours=2)
+# A done gap whose recheck FAILs this soon after it was marked waits
+# rather than reopening: the edit may not have reached Echo yet
+# (Obsidian Sync, or the next vault pass after «Да, записать»).
+RECHECK_GRACE = datetime.timedelta(minutes=10)
+# What a note's name may not hold to be written as a wikilink (vaultd's
+# lens_links.py refuses it as `title_unlinkable`).
+_UNLINKABLE = re.compile(r"[\[\]|#^]")
+
+
+@dataclass(frozen=True)
+class AssistSource:
+    """One lens note as the garden's assist model reads it: its title,
+    kind and body (`lens_note.body`: no frontmatter, asides, code or
+    secrets)."""
+
+    title: str
+    kind: str
+    body: str
+
+
+@dataclass(frozen=True)
+class AssistSources:
+    """Everything `lens_assist.run_job` may give the model for one draft:
+    the draft's kind and the lens notes it was made from, in the gap's
+    order. Nothing else is read."""
+
+    draft_id: int
+    gap_id: int
+    kind: str
+    notes: tuple[AssistSource, ...]
+
+
+@dataclass(frozen=True)
+class DraftCard:
+    """A finished draft not yet offered, for its Telegram card: the gap
+    line (kind, titles as raised, proposed title), the lens notes'
+    titles now, the draft's status, text (ready) or error code (failed),
+    and whether its gap is still open."""
+
+    draft_id: int
+    gap_id: int
+    kind: str
+    status: str
+    text: str | None
+    error_code: str | None
+    gap_kind: str
+    gap_titles: tuple[str, ...]
+    gap_title: str | None
+    note_titles: tuple[str, ...]
+    gap_open: bool
+
+
+@dataclass(frozen=True)
+class DraftTarget:
+    """What the confirm tap writes: the draft, its gap, and per lens
+    note its path, title and the hash Echo read (`note_shas`). Paths
+    stay in this process: never logged, never shown."""
+
+    draft_id: int
+    gap_id: int
+    kind: str
+    status: str
+    text: str
+    paths: tuple[str, ...]
+    titles: tuple[str, ...]
+    shas: tuple[str, ...]
+
+
+async def apply_recheck(
+    session: AsyncSession, gap_id: int, verdict: str, now: datetime.datetime
+) -> str:
+    """Act on one gap's recheck verdict (`pass`, `gone` or `fail`,
+    app/core/lens_graph.py's): `resolved` / `gone` -- an open, done or
+    researched gap is resolved, and its queued or ready draft goes
+    stale; `still_open` -- an open gap that FAILs; `pending` -- a done
+    gap that FAILs within RECHECK_GRACE of its decision; `reopened` -- a
+    done gap that FAILs later: open again, `reopened` + 1, in place (it
+    keeps its message, so its row comes back there); `researching` -- a
+    researched gap that FAILs; `stale` -- a gap that is gone or not
+    rechecked. Flushes, never commits."""
+    row = (
+        await session.execute(select(LensGap).where(LensGap.id == gap_id).with_for_update())
+    ).scalar_one_or_none()
+    if row is None or row.status not in RECHECKED_STATUSES:
+        return "stale"
+    if verdict in ("pass", "gone"):
+        row.status = "resolved"
+        row.resolved_at = now
+        await session.execute(
+            update(LensGapDraft)
+            .where(LensGapDraft.gap_id == gap_id, LensGapDraft.status.in_(("queued", "ready")))
+            .values(status="stale", text=None, decided_at=now)
+        )
+        await session.flush()
+        return "resolved" if verdict == "pass" else "gone"
+    if row.status == "open":
+        return "still_open"
+    if row.status == "researched":
+        return "researching"
+    if row.decided_at is not None and row.decided_at > now - RECHECK_GRACE:
+        return "pending"
+    row.status = "open"
+    row.reopened += 1
+    row.decided_at = None
+    await session.flush()
+    return "reopened"
+
+
+async def assist_states(session: AsyncSession) -> dict[int, tuple[str, str]]:
+    """Gap id -> (kind, status) of its newest draft, for the garden
+    message's marks and keyboard. Reads only."""
+    rows = await session.execute(
+        select(LensGapDraft.gap_id, LensGapDraft.kind, LensGapDraft.status)
+        .distinct(LensGapDraft.gap_id)
+        .order_by(LensGapDraft.gap_id, LensGapDraft.id.desc())
+    )
+    return {gap_id: (kind, status) for gap_id, kind, status in rows}
+
+
+async def create_draft(
+    session: AsyncSession,
+    gap_id: int,
+    kind: str,
+    epoch: str,
+    now: datetime.datetime,
+    *,
+    message_id: int | None = None,
+) -> tuple[int | None, str]:
+    """A tap on «применить»: a queued draft for an open gap, or why not.
+    `(draft id, "ok")`, or `(None, code)`: `stale` (the wrong epoch, a
+    gap that is not open or was never sent, a button on a message that
+    no longer carries it, a kind this gap has no draft for), `busy` (a
+    draft is already queued, ready or being written), `gone` (a note it
+    names has left the lens, or the vault pass has not seen it yet),
+    `unlinkable` (a note's name cannot be written as a link). Captures
+    the notes' `vault_file.disk_sha256`: the version Echo read. The gap
+    row is locked, so two taps cannot both pass the `busy` check.
+    Flushes, never commits."""
+    if epoch != await _epoch(session):
+        return None, "stale"
+    row = (
+        await session.execute(select(LensGap).where(LensGap.id == gap_id).with_for_update())
+    ).scalar_one_or_none()
+    if row is None or row.status != "open" or row.tg_message_id is None:
+        return None, "stale"
+    if message_id is not None and row.tg_message_id != message_id:
+        return None, "stale"
+    if DRAFT_KINDS.get(row.kind) != kind:
+        return None, "stale"
+    live = (
+        await session.execute(
+            select(LensGapDraft.id).where(
+                LensGapDraft.gap_id == gap_id, LensGapDraft.status.in_(DRAFT_LIVE)
+            )
+        )
+    ).first()
+    if live is not None:
+        return None, "busy"
+    ids = list(dict.fromkeys(int(i) for i in (row.note_ids or ())))
+    found = {
+        note_id: (title, sha)
+        for note_id, title, sha in await session.execute(
+            select(LensNote.id, LensNote.title, VaultFile.disk_sha256)
+            .join(VaultFile, VaultFile.id == LensNote.vault_file_id)
+            .where(LensNote.id.in_(ids))
+        )
+    } if ids else {}
+    if len(ids) != 2 or any(i not in found or found[i][1] is None for i in ids):
+        return None, "gone"
+    if any(_UNLINKABLE.search(found[i][0]) for i in ids):
+        return None, "unlinkable"
+    draft = LensGapDraft(
+        gap_id=gap_id,
+        kind=kind,
+        status="queued",
+        note_ids=ids,
+        note_shas=[found[i][1] for i in ids],
+        created_at=now,
+    )
+    session.add(draft)
+    await session.flush()
+    return draft.id, "ok"
+
+
+async def drafts_made_today(
+    session: AsyncSession, kind: str, day: datetime.date, timezone: str
+) -> int:
+    """How many drafts of `kind` were asked for on the user's local `day`,
+    leaving out those that ended before any model call
+    (DRAFT_UNPAID_CODES)."""
+    local_day = func.date(func.timezone(timezone, LensGapDraft.created_at))
+    return int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(LensGapDraft)
+                .where(
+                    LensGapDraft.kind == kind,
+                    local_day == day,
+                    or_(
+                        LensGapDraft.error_code.is_(None),
+                        LensGapDraft.error_code.not_in(DRAFT_UNPAID_CODES),
+                    ),
+                )
+            )
+        ).scalar_one()
+    )
+
+
+async def assist_sources(session: AsyncSession, draft_id: int) -> AssistSources | None:
+    """The only input the garden's assist model may see for this draft:
+    each lens note it was made from -- title, kind and body -- in the
+    gap's order. None when the draft is gone or no longer queued, or a
+    note has left the lens. The SELECTs name their columns one by one:
+    no dialog, memory, journal, personal or knowledge note has a way
+    in."""
+    row = (
+        await session.execute(
+            select(
+                LensGapDraft.gap_id, LensGapDraft.kind, LensGapDraft.status, LensGapDraft.note_ids
+            ).where(LensGapDraft.id == draft_id)
+        )
+    ).first()
+    if row is None or row[2] != "queued":
+        return None
+    gap_id, kind, _status, note_ids = row
+    ids = [int(i) for i in (note_ids or ())]
+    found = {
+        note_id: AssistSource(title=title, kind=note_kind, body=body)
+        for note_id, title, note_kind, body in await session.execute(
+            select(LensNote.id, LensNote.title, LensNote.kind, LensNote.body).where(
+                LensNote.id.in_(ids)
+            )
+        )
+    } if ids else {}
+    if not ids or any(i not in found for i in ids):
+        return None
+    return AssistSources(
+        draft_id=draft_id, gap_id=gap_id, kind=kind, notes=tuple(found[i] for i in ids)
+    )
+
+
+async def store_draft(
+    session: AsyncSession,
+    draft_id: int,
+    now: datetime.datetime,
+    *,
+    text: str | None = None,
+    code: str | None = None,
+    stale: bool = False,
+) -> bool:
+    """The job's result for a queued draft: `text` makes it `ready`;
+    otherwise it ends `failed` (or `stale`, with `stale=True`) with
+    `code`. False when the draft is gone or no longer queued. Flushes,
+    never commits."""
+    if text is not None:
+        values = {"status": "ready", "text": text}
+    else:
+        values = {"status": "stale" if stale else "failed", "error_code": code, "decided_at": now}
+    stored = (
+        await session.execute(
+            update(LensGapDraft)
+            .where(LensGapDraft.id == draft_id, LensGapDraft.status == "queued")
+            .values(**values)
+            .returning(LensGapDraft.id)
+        )
+    ).scalar_one_or_none()
+    await session.flush()
+    return stored is not None
+
+
+async def unsent_drafts(session: AsyncSession) -> list[DraftCard]:
+    """Every ready or failed draft whose card has not gone out, oldest
+    first, with what the card shows. Reads only."""
+    rows = (
+        await session.execute(
+            select(LensGapDraft, LensGap)
+            .join(LensGap, LensGap.id == LensGapDraft.gap_id)
+            .where(LensGapDraft.status.in_(("ready", "failed")), LensGapDraft.offered_at.is_(None))
+            .order_by(LensGapDraft.id)
+        )
+    ).all()
+    ids = {int(i) for draft, _gap in rows for i in (draft.note_ids or ())}
+    titles = dict(
+        (await session.execute(select(LensNote.id, LensNote.title).where(LensNote.id.in_(ids)))).all()
+    ) if ids else {}
+    return [
+        DraftCard(
+            draft_id=draft.id,
+            gap_id=gap.id,
+            kind=draft.kind,
+            status=draft.status,
+            text=draft.text,
+            error_code=draft.error_code,
+            gap_kind=gap.kind,
+            gap_titles=tuple(gap.titles or ()),
+            gap_title=gap.title,
+            note_titles=tuple(titles[i] for i in (draft.note_ids or ()) if i in titles),
+            gap_open=gap.status == "open",
+        )
+        for draft, gap in rows
+    ]
+
+
+async def mark_draft_sent(
+    session: AsyncSession, draft_id: int, message_id: int | None, now: datetime.datetime
+) -> None:
+    """Record the card a draft went out in (None: nothing was sent).
+    Its «Да, записать» acts only from this message in Telegram
+    (`draft_target`). Flushes, never commits."""
+    await session.execute(
+        update(LensGapDraft)
+        .where(LensGapDraft.id == draft_id)
+        .values(offered_at=now, message_id=message_id)
+    )
+    await session.flush()
+
+
+async def draft_target(
+    session: AsyncSession, gap_id: int, epoch: str, *, message_id: int | None = None
+) -> DraftTarget | None:
+    """The draft a confirm (or decline) tap acts on, or None when the tap
+    is stale: the wrong epoch, no ready or writing draft for an open
+    gap, a card that is not this draft's (when `message_id` is given).
+
+    A ready draft is also checked for freshness: every lens note it was
+    made from must still be in the lens, unchanged since the draft was
+    asked for (`lens_note.updated_at`) and still at the version Echo
+    read (`vault_file.disk_sha256`). Otherwise it goes `stale` here --
+    the line was written for text that is no longer there -- and the
+    tap is stale. A `writing` draft (claimed, its answer lost) is not:
+    vaultd's replay and compare-and-swap decide. Flushes, never
+    commits."""
+    if epoch != await _epoch(session):
+        return None
+    found = (
+        await session.execute(
+            select(LensGapDraft, LensGap.status)
+            .join(LensGap, LensGap.id == LensGapDraft.gap_id)
+            .where(LensGapDraft.gap_id == gap_id, LensGapDraft.status.in_(("ready", "writing")))
+        )
+    ).first()
+    if found is None:
+        return None
+    draft, gap_status = found
+    if gap_status != "open" or (message_id is not None and draft.message_id != message_id):
+        return None
+    ids = [int(i) for i in (draft.note_ids or ())]
+    notes = {
+        note_id: (title, updated_at, path, sha)
+        for note_id, title, updated_at, path, sha in await session.execute(
+            select(
+                LensNote.id, LensNote.title, LensNote.updated_at, VaultFile.path, VaultFile.disk_sha256
+            )
+            .join(VaultFile, VaultFile.id == LensNote.vault_file_id)
+            .where(LensNote.id.in_(ids))
+        )
+    } if ids else {}
+    shas = tuple(draft.note_shas or ())
+    fresh = bool(ids) and all(
+        i in notes and notes[i][1] <= draft.created_at and notes[i][3] == sha
+        for i, sha in zip(ids, shas)
+    )
+    if draft.status == "ready" and not fresh:
+        draft.status = "stale"
+        draft.text = None
+        draft.error_code = "changed"
+        draft.decided_at = func.now()
+        await session.flush()
+        logger.info("lens draft stale", extra={"lens_gap_draft_id": draft.id, "event": "changed"})
+        return None
+    if any(i not in notes for i in ids):
+        return None
+    return DraftTarget(
+        draft_id=draft.id,
+        gap_id=gap_id,
+        kind=draft.kind,
+        status=draft.status,
+        text=draft.text or "",
+        paths=tuple(notes[i][2] for i in ids),
+        titles=tuple(notes[i][0] for i in ids),
+        shas=shas,
+    )
+
+
+async def claim_draft(session: AsyncSession, draft_id: int) -> bool:
+    """The one-shot claim of a confirm tap, in Telegram or the Mini App:
+    ready -> writing. False when another tap claimed it first. Flushes,
+    never commits."""
+    claimed = (
+        await session.execute(
+            update(LensGapDraft)
+            .where(LensGapDraft.id == draft_id, LensGapDraft.status == "ready")
+            .values(status="writing")
+            .returning(LensGapDraft.id)
+        )
+    ).scalar_one_or_none()
+    await session.flush()
+    return claimed is not None
+
+
+async def finish_draft(
+    session: AsyncSession, draft_id: int, status: str, now: datetime.datetime
+) -> bool:
+    """End a live draft: `written`, `declined`, `stale` or `failed`. Its
+    text is cleared. False when it is gone or already ended. Flushes,
+    never commits."""
+    if status not in ("written", "declined", "stale", "failed"):
+        raise ValueError(f"not a final draft status: {status!r}")
+    ended = (
+        await session.execute(
+            update(LensGapDraft)
+            .where(LensGapDraft.id == draft_id, LensGapDraft.status.in_(DRAFT_LIVE))
+            .values(status=status, text=None, decided_at=now)
+            .returning(LensGapDraft.id)
+        )
+    ).scalar_one_or_none()
+    await session.flush()
+    return ended is not None
+
+
+async def draft_status(session: AsyncSession, draft_id: int) -> str | None:
+    """A draft's status, or None when it is gone. Reads only."""
+    return (
+        await session.execute(select(LensGapDraft.status).where(LensGapDraft.id == draft_id))
+    ).scalar_one_or_none()
+
+
+async def mark_gap_written(session: AsyncSession, gap_id: int, now: datetime.datetime) -> bool:
+    """The draft is in the vault: open -> done, as if the user had tapped
+    «сделал» (the link analogue of `mark_research_adopted`). A recheck
+    resolves it once the vault pass sees the new links. False when the
+    gap is gone or not open. Flushes, never commits."""
+    done = (
+        await session.execute(
+            update(LensGap)
+            .where(LensGap.id == gap_id, LensGap.status == "open")
+            .values(status="done", decided_at=now)
+            .returning(LensGap.id)
+        )
+    ).scalar_one_or_none()
+    await session.flush()
+    return done is not None
+
+
+async def expire_drafts(
+    session: AsyncSession, now: datetime.datetime, ttl_days: int = DRAFT_TTL_DAYS
+) -> list[tuple[int, int, int | None]]:
+    """A ready draft untapped for `ttl_days` expires (its text cleared);
+    a queued one whose job never finished within DRAFT_QUEUED_TTL fails
+    as `interrupted`, so the gap is not `busy` for good. Returns the
+    expired drafts' (id, gap id, card message id), for their keyboards
+    and garden items. Flushes, never commits."""
+    expired = list(
+        (
+            await session.execute(
+                update(LensGapDraft)
+                .where(
+                    LensGapDraft.status == "ready",
+                    LensGapDraft.created_at < now - datetime.timedelta(days=ttl_days),
+                )
+                .values(status="expired", text=None, decided_at=now)
+                .returning(LensGapDraft.id, LensGapDraft.gap_id, LensGapDraft.message_id)
+            )
+        ).all()
+    )
+    await session.execute(
+        update(LensGapDraft)
+        .where(LensGapDraft.status == "queued", LensGapDraft.created_at < now - DRAFT_QUEUED_TTL)
+        .values(status="failed", error_code="interrupted", decided_at=now)
+    )
+    await session.flush()
+    return [(draft_id, gap_id, message_id) for draft_id, gap_id, message_id in expired]
+
+
+async def draft_card_message(session: AsyncSession, gap_id: int) -> int | None:
+    """The Telegram card of the gap's newest draft, if one went out: the
+    Mini App drops its keyboard once it has decided the draft. Reads
+    only."""
+    return (
+        await session.execute(
+            select(LensGapDraft.message_id)
+            .where(LensGapDraft.gap_id == gap_id)
+            .order_by(LensGapDraft.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
 
 
 # --- reads -----------------------------------------------------------------------

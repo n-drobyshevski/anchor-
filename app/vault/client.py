@@ -107,6 +107,9 @@ class ServiceStatus:
     # CW1: vaultd's VAULT_CODE_ACCESS switch. A vaultd from before CW1
     # sends no key: off.
     code_access: bool = False
+    # L6a: vaultd's VAULT_LENS_LINKS switch (`POST /v1/echo/links`). An
+    # older vaultd sends no key: off.
+    lens_links: bool = False
 
 
 NOTE_CLASSES = ("personal", "knowledge", "lens")
@@ -268,6 +271,17 @@ class EchoPut:
 
     name: str
     sha256: str
+    replayed: bool
+
+
+@dataclass(frozen=True)
+class LensLinkPut:
+    """`POST /v1/echo/links`'s body (L6a): how many of the two lens notes
+    got the footer line (0 when both already linked each other, and
+    nothing was written), and whether this was a replay of a changeset
+    vaultd had already written."""
+
+    files: int
     replayed: bool
 
 
@@ -669,7 +683,7 @@ def _summary(raw: Any) -> NotesSummary:
 
 
 def _purpose(value: Any) -> str | None:
-    _require(value is None or value in ("prune", "streams", "boards"))
+    _require(value is None or value in ("prune", "streams", "boards", "lens_link"))
     return value
 
 
@@ -794,12 +808,15 @@ class VaultClient:
         _require(exit_code is None or (isinstance(exit_code, int) and not isinstance(exit_code, bool)))
         code_access = data.get("code_access", False)
         _require(isinstance(code_access, bool))
+        lens_links = data.get("lens_links", False)
+        _require(isinstance(lens_links, bool))
         return ServiceStatus(
             sync_running=running,
             restarts=restarts,
             last_exit_code=exit_code,
             running_since=_parse_time(data.get("running_since")),
             code_access=code_access,
+            lens_links=lens_links,
         )
 
     # -- CW1: the code window (anchor-code-window-plan.md section 3) -----------
@@ -1101,6 +1118,32 @@ class VaultClient:
         replayed = data.get("replayed")
         _require(isinstance(replayed, bool))
         return PruneApplied(files=_count(data.get("files")), removed=_count(data.get("removed")), replayed=replayed)
+
+    # -- L6a: Echo's footer line in two lens notes ------------------------------------
+
+    async def post_lens_link(
+        self, notes: list[tuple[str, str]], reason: str, changeset: str
+    ) -> LensLinkPut:
+        """Append `- [[Other]] — reason` to the «## Связи» footer of each
+        of two lens notes (`notes`: `(path, if_sha256)` twice, the hashes
+        the bot read), as one Echo changeset. CONFLICT (412) when either
+        note changed since; NOT_FOUND for a missing note, or a vaultd
+        whose VAULT_LENS_LINKS is off; REFUSED for every other refusal;
+        UNAVAILABLE for a transport failure, after which the same
+        `changeset` replays safely. Called by app/core/echo_write.py
+        only."""
+        data = await self._request(
+            "POST",
+            "/v1/echo/links",
+            body={
+                "notes": [{"path": path, "if_sha256": sha} for path, sha in notes],
+                "reason": reason,
+                "changeset": changeset,
+            },
+        )
+        replayed = data.get("replayed")
+        _require(isinstance(replayed, bool) and isinstance(data.get("written"), list))
+        return LensLinkPut(files=_count(data.get("files")), replayed=replayed)
 
     # -- L4: Echo's inbox writer ----------------------------------------------------
 

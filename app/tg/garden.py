@@ -42,8 +42,8 @@ the message fits (`render`); the report note has them whole.
 The epoch in every button is there for the reason it is in `v:`: /delete
 restarts identities, so a button from before it must never decide a
 gap of the new garden. A press that does not match
-`^lg:(d|n|r|a|x):[0-9]+:[a-z2-7]{6}$` exactly (at most 22 bytes) is
-stale.
+`^lg:(d|n|r|a|x|p|w|q):[0-9]+:[a-z2-7]{6}$` exactly (at most 22 bytes)
+is stale.
 
 **L4: lens research** (anchor-lens-plan.md section 9, the L4 spec
 section 1 with the owner's amendments). Below a live gap's row, a
@@ -80,6 +80,23 @@ reads the truth. `offered_at` on the job and the result message's id
 on the gap track the send; a job whose gap has gone (or was resolved
 meanwhile) is marked offered with nothing sent.
 
+**L6a: «применить»** (docs/decisions.md, L6a). A live `link` gap gets a
+row «N · применить» (`lg:p:`) while app/core/lens_assist.py's `apply_on`
+holds (LENS_APPLY_ENABLED on top of the garden's switches) and no draft
+of it is queued, ready or being written. The tap writes nothing to the
+vault: it queues a job that asks the garden's model for one line on why
+the two notes connect (the daily quota LENS_APPLY_PER_DAY, the budget,
+and vaultd's own VAULT_LENS_LINKS are checked first), and the item reads
+«— пишу строку связи…». `send_assist_results`, called after the job and
+after every vault pass under the same holds, sends the line as its own
+card: how it will read in each note's «## Связи», «Точно?», and «Да,
+записать» (`lg:w:`) / «Нет» (`lg:q:`). Only «Да, записать» writes,
+through app/core/echo_write.py's `write_gap_link` (vaultd's `POST
+/v1/echo/links`, compare-and-swap on the versions Echo read, one Echo
+changeset for both notes, `/lens undo` takes it back); the gap moves to
+done and the next garden rechecks it. A failed line says why, with the
+code when there is no plain phrase for it.
+
 Telegram only: the router's is_web_sink guard and app/web/ingress.py's
 BLOCKED_CALLBACK_PREFIX both refuse `lg:`; the message is never sent to
 the web chat.
@@ -104,14 +121,14 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.config import Settings
-from app.core import echo_write
+from app.core import echo_write, lens_assist
 from app.core.clock import Clock
 from app.core.report import may_report_now
 from app.core.state import get_state
 from app.research import jobs
 from app.tg import research as research_ui
-from app.tg.research import STUDY_REFUSALS
 from app.tg.research import DISABLED as RESEARCH_DISABLED
+from app.tg.research import STUDY_REFUSALS
 from app.tg.send import MESSAGE_LIMIT, answer_callback, edit_keyboard, send_keyboard
 from app.vault import lens
 from app.vault.client import VaultClient
@@ -121,17 +138,24 @@ logger = logging.getLogger(__name__)
 CALLBACK_PREFIX = "lg:"
 # The callback grammar: `lg:d:` done, `lg:n:` not needed (L3), `lg:r:`
 # research, and on a research's result message `lg:a:` into the inbox
-# and `lg:x:` not needed (L4). ASCII digits only (`\d` would take any
+# and `lg:x:` not needed (L4); `lg:p:` «применить», and on its card
+# `lg:w:` «Да, записать» and `lg:q:` «Нет» (L6a). ASCII digits only (`\d` would take any
 # Unicode digit) and matched whole, with fullmatch (`$` would allow a
 # trailing newline). The longest, `lg:r:2147483647:abcdef`, is 22 bytes,
 # well inside Telegram's 64.
-CALLBACK_RE = re.compile(r"lg:(d|n|r|a|x):([0-9]+):([a-z2-7]{6})")
+CALLBACK_RE = re.compile(r"lg:(d|n|r|a|x|p|w|q):([0-9]+):([a-z2-7]{6})")
 DONE = "done"
 DISMISSED = "dismissed"
 RESEARCH = "research"
 ADOPT = "adopt"
 DECLINE = "decline"
-_ACTIONS = {"d": DONE, "n": DISMISSED, "r": RESEARCH, "a": ADOPT, "x": DECLINE}
+APPLY = "apply"
+WRITE = "write"
+DISCARD = "discard"
+_ACTIONS = {
+    "d": DONE, "n": DISMISSED, "r": RESEARCH, "a": ADOPT, "x": DECLINE,
+    "p": APPLY, "w": WRITE, "q": DISCARD,
+}
 # A gap's id is a Postgres integer; a larger one is simply not a gap.
 _MAX_ID = 2**31 - 1
 
@@ -158,15 +182,31 @@ MARK_RESEARCHING = "— исследую, итог придёт отдельны
 MARK_RESEARCHED = "— исследовано, итог — в отдельном сообщении"
 MARK_ADOPTED = "— записано в Inbox (проверю в следующем саду)"
 MARK_RESEARCH_SPENT = "— исследовано, в Inbox ничего не записано"
+# L6a: «применить» on a link gap, as its garden item shows it.
+MARK_APPLYING = "— пишу строку связи…"
+MARK_APPLY_READY = "— строка готова, подтверждение — отдельным сообщением"
+MARK_APPLIED = "— строка дописана в обе заметки (проверю в следующем саду)"
 
 DONE_BUTTON = "{n} · сделал"
 DISMISS_BUTTON = "{n} · не нужно"
 RESEARCH_BUTTON = "{n} · исследовать"
+APPLY_BUTTON = "{n} · применить"
 
 DONE_ANSWER = "Отмечено: сделал."
 DISMISSED_ANSWER = "Отмечено: не нужно."
 RESEARCH_ANSWER = "Исследую."
 STALE_ANSWER = "Устарело"
+# L6a: «применить», and why not.
+APPLY_ANSWER = "Пишу строку связи — пришлю отдельным сообщением."
+APPLY_REFUSALS = {
+    lens_assist.OFF: "Это выключено.",
+    lens_assist.VAULT_OFF: "В хранилище это выключено (VAULT_LENS_LINKS).",
+    lens_assist.QUOTA: "На сегодня всё: {n} в день.",
+    lens_assist.CAP: STUDY_REFUSALS.get("cap", RESEARCH_DISABLED),
+    "busy": "Уже пишу — дождись сообщения.",
+    "unlinkable": "Эту связь не дописать автоматически: название заметки нельзя сделать ссылкой.",
+    "gone": "Одной из заметок уже нет в линзе.",
+}
 
 # L4, the owner's amendment (b): a finished research's own message.
 RESULT_HEADER = "Сад линзы: исследование."
@@ -196,6 +236,39 @@ ADOPTED_ANSWER = "Записано в Inbox."
 EMPTY_ANSWER = "Карточек не осталось."
 REFUSED_ANSWER = "Не получилось записать в Inbox."
 UNAVAILABLE_ANSWER = "Хранилище не ответило. Попробуй ещё раз."
+
+# L6a: the link card «применить» leads to, and its two buttons.
+LINK_HEADER = "Сад линзы: связь."
+LINK_INTRO = "Допишу в обе заметки, в раздел «## Связи»:"
+LINK_ITEM = "- [[{other}]] — {line} (в «{note}»)"
+LINK_CONFIRM = "Точно?"
+LINK_FAILED_LINE = "Не получилось написать строку: {error}. Пункт открыт — можно нажать «применить» ещё раз."
+WRITE_BUTTON = "Да, записать"
+DISCARD_BUTTON = "Нет"
+# What a tap on the link card appends to it (and the keyboard goes).
+LINK_WRITTEN = "— дописано в обе заметки. Отменить: /lens undo"
+LINK_DECLINED = "— не нужно"
+LINK_CHANGED = "— заметку меняли после чтения; нажми «применить» снова"
+LINK_EXISTS = "— связь уже есть"
+LINK_REFUSED = "— хранилище отказало; ничего не записано"
+WRITTEN_ANSWER = "Дописано."
+EXISTS_ANSWER = "Связь уже есть."
+CHANGED_ANSWER = "Заметку меняли после чтения."
+LINK_REFUSED_ANSWER = "Хранилище отказало."
+_LINK_CARD_OUTCOMES = (LINK_WRITTEN, LINK_DECLINED, LINK_CHANGED, LINK_EXISTS, LINK_REFUSED)
+# Why a line was not made (`lens_gap_draft.error_code`), in plain words;
+# any other code reads as research's error phrase, which carries the
+# code itself, so a report of it can be matched with the logs.
+ASSIST_ERRORS = {
+    lens_assist.SCREENED: "ответ модели не прошёл проверку",
+    lens_assist.EMPTY: "модель вернула пустую строку",
+    lens_assist.PARSE_FAIL: "модель ответила не по формату",
+    lens_assist.CAP: "дневной бюджет исчерпан",
+    lens_assist.OFF: "это выключили",
+    lens_assist.GONE: "одной из заметок уже нет в линзе",
+    lens_assist.SUB_BUSY: "подписка Claude на лимите — попробуй позже",
+    "interrupted": "задача не завершилась",
+}
 
 ELLIPSIS = "…"
 # Tried in order until the message fits: (detail cap, title cap), None
@@ -260,18 +333,28 @@ def _live(message: lens.GardenMessage, gap: lens.MessageGap) -> bool:
 
 
 def _mark(
-    message: lens.GardenMessage, gap: lens.MessageGap, research: Mapping[int, str]
+    message: lens.GardenMessage,
+    gap: lens.MessageGap,
+    research: Mapping[int, str],
+    assist: Mapping[int, tuple[str, str]],
 ) -> str | None:
     outcome = research.get(gap.id)
+    draft = assist.get(gap.id, (None, None))[1]
     if gap.status == "researched":
         return MARK_RESEARCHING if outcome in (None, jobs.RUNNING) else MARK_RESEARCHED
     if gap.status == "done":
+        if draft == "written":
+            return MARK_APPLIED
         return MARK_ADOPTED if outcome == jobs.ADOPTED else MARK_DONE
     if gap.status == "dismissed":
         return MARK_DISMISSED
     if gap.status == "open":
         if not _live(message, gap):
             return MARK_MOVED
+        if draft == "queued":
+            return MARK_APPLYING
+        if draft in ("ready", "writing"):
+            return MARK_APPLY_READY
         # Back from a research that found nothing, or whose cards were
         # declined: its row is live again, without «исследовать».
         return MARK_RESEARCH_SPENT if outcome == jobs.SPENT else None
@@ -283,6 +366,7 @@ def _item(
     message: lens.GardenMessage,
     gap: lens.MessageGap,
     research: Mapping[int, str],
+    assist: Mapping[int, tuple[str, str]],
     detail_cap: int | None,
     title_cap: int | None,
 ) -> list[str]:
@@ -292,7 +376,7 @@ def _item(
     lines = [head]
     if detail_cap != 0 and _one_line(gap.detail):
         lines.append(_cap(gap.detail, detail_cap))
-    mark = _mark(message, gap, research)
+    mark = _mark(message, gap, research, assist)
     if mark is not None:
         lines.append(mark)
     return lines
@@ -301,6 +385,7 @@ def _item(
 def _compose(
     message: lens.GardenMessage,
     research: Mapping[int, str],
+    assist: Mapping[int, tuple[str, str]],
     detail_cap: int | None,
     title_cap: int | None,
 ) -> str:
@@ -316,7 +401,7 @@ def _compose(
         lines.append(SHORTENED_LINE if message.report_path else SHORTENED_NO_REPORT_LINE)
     for number, gap in enumerate(message.gaps, start=1):
         lines.append("")
-        lines.extend(_item(number, message, gap, research, detail_cap, title_cap))
+        lines.extend(_item(number, message, gap, research, assist, detail_cap, title_cap))
     return "\n".join(lines)
 
 
@@ -324,13 +409,15 @@ def render(
     message: lens.GardenMessage,
     *,
     research: Mapping[int, str] | None = None,
+    assist: Mapping[int, tuple[str, str]] | None = None,
     limit: int = MESSAGE_LIMIT,
 ) -> str:
     """The message's text, at most `limit` characters.
 
     `research` is `jobs.lens_job_outcomes()` (gap id -> where its
     research stands), for the L4 marks; a gap absent from it was never
-    researched.
+    researched. `assist` is `lens.assist_states()` (gap id -> its newest
+    draft's kind and status), for the L6a marks.
 
     Whole when it fits; otherwise details are shortened, then left out,
     and titles shortened, in the steps `_SHORTENING` lists, with a line
@@ -339,16 +426,17 @@ def render(
     left unsent. Pure: the same state renders the same text, so a
     replayed tap's edit is a no-op (app/tg/send.py's `edit_keyboard`)."""
     research = research or {}
+    assist = assist or {}
     text = ""
     for detail_cap, title_cap in _SHORTENING:
-        text = _compose(message, research, detail_cap, title_cap)
+        text = _compose(message, research, assist, detail_cap, title_cap)
         if len(text) <= limit:
             return text
     return text[: limit - 1] + ELLIPSIS
 
 
 def callback_data(action: str, gap_id: int, epoch: str) -> str:
-    """`lg:<d|n|r|a|x>:<gap id>:<epoch>`."""
+    """`lg:<d|n|r|a|x|p|w|q>:<gap id>:<epoch>`."""
     return f"{CALLBACK_PREFIX}{action}:{gap_id}:{epoch}"
 
 
@@ -358,13 +446,18 @@ def keyboard(
     *,
     research_on: bool = False,
     research: Mapping[int, str] | None = None,
+    apply_on: bool = False,
+    assist: Mapping[int, tuple[str, str]] | None = None,
 ) -> InlineKeyboardMarkup | None:
     """One row per gap still live on this message, numbered as in the
     text, and (L4) below it a row «N · исследовать» when `research_on`,
     the gap's kind is researchable and it has never been researched (it
-    is not in `research`, `jobs.lens_job_outcomes()`). None when no row
-    is left, which removes the keyboard."""
+    is not in `research`, `jobs.lens_job_outcomes()`), and (L6a) «N ·
+    применить» for a `link` gap when `apply_on` and no draft of it is
+    queued, ready or being written (`assist`, `lens.assist_states()`).
+    None when no row is left, which removes the keyboard."""
     research = research or {}
+    assist = assist or {}
     rows: list[list[InlineKeyboardButton]] = []
     for number, gap in enumerate(message.gaps, start=1):
         if not _live(message, gap):
@@ -381,6 +474,19 @@ def keyboard(
                 ),
             ]
         )
+        if (
+            apply_on
+            and gap.kind in lens.DRAFT_KINDS
+            and assist.get(gap.id, (None, None))[1] not in lens.DRAFT_LIVE
+        ):
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text=APPLY_BUTTON.format(n=number),
+                        callback_data=callback_data("p", gap.id, epoch),
+                    )
+                ]
+            )
         if research_on and gap.kind in lens.RESEARCHABLE_KINDS and gap.id not in research:
             rows.append(
                 [
@@ -391,6 +497,24 @@ def keyboard(
                 ]
             )
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def _markup(
+    message: lens.GardenMessage,
+    epoch: str,
+    settings: Settings,
+    research: Mapping[int, str],
+    assist: Mapping[int, tuple[str, str]],
+) -> InlineKeyboardMarkup | None:
+    """`keyboard` with the switches read from `settings`."""
+    return keyboard(
+        message,
+        epoch,
+        research_on=research_on(settings),
+        research=research,
+        apply_on=lens_assist.apply_on(settings),
+        assist=assist,
+    )
 
 
 # --- L4: a research's result message -------------------------------------------------
@@ -470,13 +594,66 @@ def with_outcome(text: str, outcome: str | None) -> str:
     as the last line (replacing an earlier outcome line, so a replayed
     tap renders the same text)."""
     lines = (text or "").splitlines()
-    while lines and lines[-1] in _RESULT_OUTCOMES:
+    while lines and lines[-1] in (*_RESULT_OUTCOMES, *_LINK_CARD_OUTCOMES):
         lines.pop()
     body = "\n".join(lines)
     tail = "\n" + outcome if outcome else ""
     if len(body) + len(tail) > MESSAGE_LIMIT:
         body = body[: MESSAGE_LIMIT - 1 - len(tail)] + ELLIPSIS
     return body + tail
+
+
+# --- L6a: the link card ---------------------------------------------------------------
+
+
+def _link_compose(card: lens.DraftCard, title_cap: int | None) -> str:
+    lines = [LINK_HEADER, _gap_line(card.gap_kind, card.gap_titles, card.gap_title, title_cap)]
+    if card.status == "ready" and card.text and len(card.note_titles) == 2:
+        first, second = (_cap(t, title_cap) for t in card.note_titles)
+        lines.append(LINK_INTRO)
+        lines.append(LINK_ITEM.format(other=second, line=card.text, note=first))
+        lines.append(LINK_ITEM.format(other=first, line=card.text, note=second))
+        lines.append(LINK_CONFIRM)
+    else:
+        lines.append(LINK_FAILED_LINE.format(error=assist_error(card.error_code)))
+    return "\n".join(lines)
+
+
+def assist_error(code: str | None) -> str:
+    """Why a line was not made, in plain words (`ASSIST_ERRORS`, else
+    research's phrase), followed by its code, so a screenshot can be
+    matched with the logs (they carry the draft's id and the same code,
+    and a provider failure's exception type)."""
+    phrase = ASSIST_ERRORS.get(code or "") or research_ui.error_phrase(code)
+    if code and research_ui.CODE_SHAPE.fullmatch(code) and code not in phrase:
+        phrase += f" (код: {code})"
+    return phrase
+
+
+def render_link_card(card: lens.DraftCard, *, limit: int = MESSAGE_LIMIT) -> str:
+    """The card «применить» leads to (L6a): the gap line, then the line
+    as it will read in each note's «## Связи», and «Точно?»; or, for a
+    draft that failed, why. The line is the model's, already cleaned and
+    made inert (app/core/lens_assist.py); titles are shortened if the
+    card would not fit. Plain text, like every message this bot sends."""
+    text = ""
+    for title_cap in (None, 120, 60, 30):
+        text = _link_compose(card, title_cap)
+        if len(text) <= limit:
+            return text
+    return text[: limit - 1] + ELLIPSIS
+
+
+def link_keyboard(gap_id: int, epoch: str) -> InlineKeyboardMarkup:
+    """«Да, записать» (`lg:w:`) and «Нет» (`lg:q:`), one row."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=WRITE_BUTTON, callback_data=callback_data("w", gap_id, epoch)),
+                InlineKeyboardButton(text=DISCARD_BUTTON, callback_data=callback_data("q", gap_id, epoch)),
+            ]
+        ]
+    )
 
 
 # --- sending ---------------------------------------------------------------------
@@ -530,6 +707,7 @@ async def send_pending(sessionmaker, bot: Bot, settings: Settings, clock: Clock)
         reason = held(settings, clock, user_state)
         chat_id, epoch = user_state.chat_id, user_state.vault_epoch
         research = await jobs.lens_job_outcomes(session)
+        assist = await lens.assist_states(session)
     if reason is not None:
         # Logged only while a run is waiting, not on every idle pass.
         logger.info(
@@ -540,8 +718,8 @@ async def send_pending(sessionmaker, bot: Bot, settings: Settings, clock: Clock)
     message_id = await send_keyboard(
         bot,
         chat_id,
-        render(message, research=research),
-        keyboard(message, epoch, research_on=research_on(settings), research=research),
+        render(message, research=research, assist=assist),
+        _markup(message, epoch, settings, research, assist),
     )
     async with sessionmaker() as session:
         await lens.mark_run_sent(
@@ -662,16 +840,114 @@ async def send_research_results(
     return sent
 
 
+async def send_assist_results(
+    sessionmaker,
+    bot: Bot,
+    settings: Settings,
+    clock: Clock,
+    *,
+    client_factory: Callable[[Settings], VaultClient] | None = None,
+) -> int:
+    """Send every finished «применить» draft's card that nothing holds
+    (L6a); returns how many went out.
+
+    First drafts left untapped for `lens.DRAFT_TTL_DAYS` expire, and
+    their cards lose their keyboards; a queued draft whose job never
+    finished fails; Echo writes whose answer was lost and that no tap
+    reaches any more are settled with vaultd (`_settle_orphans`). Then
+    each ready or failed draft not yet offered (`lens.unsent_drafts`):
+
+    - its gap no longer open (marked done or not needed, or resolved by
+      a recheck meanwhile): the draft goes stale, nothing is sent;
+    - ready: the link card, with «Да, записать» / «Нет»; the draft records
+      the card's id, which is what makes those buttons live
+      (`lens.draft_target`);
+    - failed: one line saying why (`assist_error`), no keyboard.
+
+    The same holds as the garden message (`held`); a held card waits
+    for the next pass. The send comes first, then `offered_at`: a crash
+    between them sends the card twice, and the first copy's buttons are
+    then stale. Each card re-renders the garden message, so the item
+    reads the truth. A failed send propagates to the worker's hook."""
+    if not settings.LENS_GARDEN_ENABLED:
+        return 0
+    client_factory = client_factory or VaultClient.from_settings
+    now = clock.now_utc()
+    async with sessionmaker() as session:
+        expired = await lens.expire_drafts(session, now)
+        await session.commit()
+        chat_id = (await get_state(session)).chat_id if expired else None
+    for draft_id, gap_id, card_id in expired:
+        logger.info("lens draft expired", extra={"lens_gap_draft_id": draft_id, "event": "expired"})
+        if card_id is not None:
+            try:
+                await _drop_keyboard(bot, chat_id, card_id)
+            except Exception as exc:  # noqa: BLE001 - the draft is already expired
+                logger.warning(
+                    "lens draft keyboard not removed", extra={"event": type(exc).__name__}
+                )
+        await _refresh_garden(sessionmaker, bot, settings, gap_id)
+    await _settle_orphans(sessionmaker, settings, clock, client_factory)
+    async with sessionmaker() as session:
+        cards = await lens.unsent_drafts(session)
+        if not cards:
+            return 0
+        closed = [card for card in cards if not card.gap_open]
+        for card in closed:
+            await lens.finish_draft(session, card.draft_id, "stale", now)
+            await lens.mark_draft_sent(session, card.draft_id, None, now)
+        if closed:
+            await session.commit()
+            logger.info("lens draft dropped", extra={"count": len(closed), "event": "gap_closed"})
+        pending = [card for card in cards if card.gap_open]
+        if not pending:
+            return 0
+        user_state = await get_state(session)
+        reason = held(settings, clock, user_state)
+        chat_id, epoch = user_state.chat_id, user_state.vault_epoch
+    if reason is not None:
+        logger.info("lens draft held", extra={"count": len(pending), "event": reason})
+        return 0
+    sent = 0
+    for card in pending:
+        markup = link_keyboard(card.gap_id, epoch) if card.status == "ready" else None
+        message_id = await send_keyboard(bot, chat_id, render_link_card(card), markup)
+        async with sessionmaker() as session:
+            await lens.mark_draft_sent(session, card.draft_id, message_id, clock.now_utc())
+            await session.commit()
+        sent += 1
+        logger.info(
+            "lens draft sent",
+            extra={"lens_gap_draft_id": card.draft_id, "event": card.error_code or card.status},
+        )
+        await _refresh_garden(sessionmaker, bot, settings, card.gap_id)
+    return sent
+
+
+async def close_assist_card(sessionmaker, bot: Bot, gap_id: int) -> None:
+    """Drop the keyboard of the gap's newest link card, after the Mini
+    App decided its draft (Знания › Сад): its buttons could only answer
+    «Устарело». Best effort, as `refresh_garden`."""
+    try:
+        async with sessionmaker() as session:
+            card_id = await lens.draft_card_message(session, gap_id)
+            chat_id = (await get_state(session)).chat_id
+        if card_id is not None:
+            await _drop_keyboard(bot, chat_id, card_id)
+    except Exception as exc:  # noqa: BLE001 - the card is secondary
+        logger.warning("lens draft card not closed", extra={"event": type(exc).__name__})
+
+
 async def _settle_orphans(
     sessionmaker, settings: Settings, clock: Clock, client_factory
 ) -> int:
-    """Unconfirmed inbox writes no tap reaches any more (app/core/
-    echo_write.py's `settle_open`): each is confirmed if vaultd holds it
+    """Unconfirmed Echo writes (an inbox note, L6a's link line) no tap
+    reaches any more (app/core/echo_write.py's `settle_open`): each is confirmed if vaultd holds it
     -- so `/lens undo` can take it back -- or deleted if not. A vault
     that does not answer leaves them for the next pass. Returns how many
     were settled."""
     async with sessionmaker() as session:
-        rows = await echo_write.orphan_rows(session)
+        rows = await echo_write.orphan_rows(session, clock.now_utc())
         if not rows:
             return 0
         client = client_factory(settings)
@@ -742,8 +1018,8 @@ async def _close_spent_results(
 
 async def _refresh_garden(sessionmaker, bot: Bot, settings: Settings, gap_id: int) -> None:
     """Re-render the garden message that carries this gap, after its
-    research changed what the item should say (a result adopted,
-    declined or spent). The gap's run is the one whose message carries
+    research or its draft changed what the item should say (a result
+    adopted, declined or spent; a line ready, written or declined). The gap's run is the one whose message carries
     it: a researched gap is never moved to a later run. Best effort: a
     failed edit is logged by type and the next tap on that message
     re-renders it anyway."""
@@ -757,18 +1033,14 @@ async def _refresh_garden(sessionmaker, bot: Bot, settings: Settings, gap_id: in
             if state is None or state.tg_message_id is None:
                 return
             research = await jobs.lens_job_outcomes(session)
+            assist = await lens.assist_states(session)
             user_state = await get_state(session)
         await edit_keyboard(
             bot,
             user_state.chat_id,
             state.tg_message_id,
-            render(state, research=research),
-            keyboard(
-                state,
-                user_state.vault_epoch,
-                research_on=research_on(settings),
-                research=research,
-            ),
+            render(state, research=research, assist=assist),
+            _markup(state, user_state.vault_epoch, settings, research, assist),
         )
     except Exception as exc:  # noqa: BLE001 - the garden message is secondary
         logger.warning(
@@ -797,13 +1069,15 @@ def parse_callback(data: str | None) -> tuple[str, int, str] | None:
 
 
 async def _garden_view(session, message_id: int):
-    """This message's run as it reads now, the research outcomes, and the
-    current epoch; the state is None when the message is not a run's."""
+    """This message's run as it reads now, the research outcomes, the
+    drafts' states, and the current epoch; the state is None when the
+    message is not a run's."""
     run_id = await lens.message_run_id(session, message_id)
     state = await lens.run_message_state(session, run_id) if run_id is not None else None
     research = await jobs.lens_job_outcomes(session) if state is not None else {}
+    assist = await lens.assist_states(session) if state is not None else {}
     current_epoch = (await get_state(session)).vault_epoch
-    return state, research, current_epoch
+    return state, research, assist, current_epoch
 
 
 async def handle_callback(
@@ -844,6 +1118,19 @@ async def handle_callback(
             message_id=message_id, gap_id=gap_id, epoch=epoch,
         )
         return
+    if action == APPLY:
+        await _handle_apply(
+            sessionmaker, bot, clock, settings, client_factory, callback_id=callback_id,
+            chat_id=chat_id, message_id=message_id, gap_id=gap_id, epoch=epoch,
+        )
+        return
+    if action in (WRITE, DISCARD):
+        await _handle_link_card(
+            sessionmaker, bot, clock, settings, client_factory, action=action,
+            callback_id=callback_id, chat_id=chat_id, message_id=message_id,
+            gap_id=gap_id, epoch=epoch, message_text=message_text,
+        )
+        return
     if action in (ADOPT, DECLINE):
         await _handle_result(
             sessionmaker, bot, clock, settings, client_factory, action=action,
@@ -856,7 +1143,7 @@ async def handle_callback(
             session, gap_id, epoch, action, clock.now_utc(), message_id=message_id
         )
         await session.commit()
-        state, research, current_epoch = await _garden_view(session, message_id)
+        state, research, assist, current_epoch = await _garden_view(session, message_id)
     if outcome == "ok":
         await answer_callback(
             bot, callback_id, DONE_ANSWER if action == DONE else DISMISSED_ANSWER
@@ -869,8 +1156,8 @@ async def handle_callback(
         bot,
         chat_id,
         message_id,
-        render(state, research=research),
-        keyboard(state, current_epoch, research_on=research_on(settings), research=research),
+        render(state, research=research, assist=assist),
+        _markup(state, current_epoch, settings, research, assist),
     )
 
 
@@ -910,7 +1197,7 @@ async def _handle_research(
             await session.commit()
         else:
             await session.rollback()
-        state, research, current_epoch = await _garden_view(session, message_id)
+        state, research, assist, current_epoch = await _garden_view(session, message_id)
     if outcome != "ok":
         answer, event = STALE_ANSWER, "stale"
     elif code is not None:
@@ -925,9 +1212,116 @@ async def _handle_research(
         bot,
         chat_id,
         message_id,
-        render(state, research=research),
-        keyboard(state, current_epoch, research_on=research_on(settings), research=research),
+        render(state, research=research, assist=assist),
+        _markup(state, current_epoch, settings, research, assist),
     )
+
+
+async def _handle_apply(
+    sessionmaker,
+    bot: Bot,
+    clock: Clock,
+    settings: Settings,
+    client_factory: Callable[[Settings], VaultClient],
+    *,
+    callback_id: str,
+    chat_id: int,
+    message_id: int,
+    gap_id: int,
+    epoch: str,
+) -> None:
+    """«N · применить» (L6a): app/core/lens_assist.py's `request`, one
+    transaction -- the switches (and vaultd's VAULT_LENS_LINKS), today's
+    quota, the budget, then a queued draft for the open link gap this
+    message carries and its job. A refusal rolls both back and says why;
+    nothing is written to the vault here. The line comes as its own
+    card once the job has made it (`send_assist_results`), and the item
+    reads «— пишу строку связи…» meanwhile."""
+    async with sessionmaker() as session:
+        timezone = (await get_state(session)).timezone
+        code = await lens_assist.request(
+            session, settings, clock, gap_id, epoch=epoch, timezone=timezone,
+            message_id=message_id, client=client_factory(settings),
+        )
+        state, research, assist, current_epoch = await _garden_view(session, message_id)
+    if code == lens_assist.OK:
+        answer = APPLY_ANSWER
+    else:
+        answer = APPLY_REFUSALS.get(code, STALE_ANSWER).format(n=settings.LENS_APPLY_PER_DAY)
+    logger.info("lens garden press", extra={"event": "apply_" + code})
+    await answer_callback(bot, callback_id, answer)
+    if state is None:
+        return
+    await edit_keyboard(
+        bot,
+        chat_id,
+        message_id,
+        render(state, research=research, assist=assist),
+        _markup(state, current_epoch, settings, research, assist),
+    )
+
+
+# What a tap on the link card answers and appends, per echo_write outcome.
+_LINK_OUTCOMES = {
+    echo_write.OK: (WRITTEN_ANSWER, LINK_WRITTEN),
+    echo_write.EXISTS: (EXISTS_ANSWER, LINK_EXISTS),
+    echo_write.CHANGED_SINCE: (CHANGED_ANSWER, LINK_CHANGED),
+    echo_write.REFUSED: (LINK_REFUSED_ANSWER, LINK_REFUSED),
+    echo_write.DECLINED: (DISMISSED_ANSWER, LINK_DECLINED),
+    echo_write.ADOPTED_BEFORE: (WRITTEN_ANSWER, LINK_WRITTEN),
+    echo_write.UNAVAILABLE: (UNAVAILABLE_ANSWER, None),
+}
+
+
+async def _handle_link_card(
+    sessionmaker,
+    bot: Bot,
+    clock: Clock,
+    settings: Settings,
+    client_factory: Callable[[Settings], VaultClient],
+    *,
+    action: str,
+    callback_id: str,
+    chat_id: int,
+    message_id: int,
+    gap_id: int,
+    epoch: str,
+    message_text: str | None,
+) -> None:
+    """«Да, записать» or «Нет» on a link card (L6a), the confirm step.
+
+    «Да, записать» is app/core/echo_write.py's `write_gap_link`: the line
+    goes into both lens notes' «## Связи» through vaultd, under one Echo
+    changeset that `/lens undo` takes back, and the gap moves to done.
+    «Нет» declines the draft (after settling a write whose answer was
+    lost: written after all reads as written). Every definite outcome --
+    written, already linked, a note changed since Echo read it, refused,
+    declined -- edits this card with it and removes its keyboard, and
+    re-renders the garden message. A vault that did not answer keeps
+    the card as it is: the next «Да, записать» replays the same
+    changeset. A stale tap drops the dead keyboard only."""
+    client = client_factory(settings)
+    async with sessionmaker() as session:
+        if action == WRITE:
+            outcome = await echo_write.write_gap_link(
+                session, client, clock, gap_id=gap_id, epoch=epoch, message_id=message_id
+            )
+        else:
+            outcome = await echo_write.decline_gap_link(
+                session, client, clock, gap_id=gap_id, epoch=epoch, message_id=message_id
+            )
+    answer, line = _LINK_OUTCOMES.get(outcome, (STALE_ANSWER, None))
+    logger.info("lens garden press", extra={"event": f"{action}_{outcome}"})
+    await answer_callback(bot, callback_id, answer)
+    if outcome not in _LINK_OUTCOMES:
+        await _drop_keyboard(bot, chat_id, message_id)
+        await _refresh_garden(sessionmaker, bot, settings, gap_id)
+        return
+    if line is None:
+        return
+    base = message_text or LINK_HEADER
+    await edit_keyboard(bot, chat_id, message_id, with_outcome(base, line), None)
+    await _refresh_garden(sessionmaker, bot, settings, gap_id)
 
 
 async def _result_base(sessionmaker, gap_id: int, message_text: str | None) -> str:

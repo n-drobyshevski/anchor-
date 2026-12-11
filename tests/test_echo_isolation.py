@@ -21,6 +21,15 @@ every module in app/, eval/ and scripts/:
 - echo_write.py imports nothing that writes a memory: a lens card is
   material to read, never something Echo knows about the user.
 
+**L6a, «применить»** (docs/decisions.md): `post_lens_link`, the one
+write into an existing lens note, is named only by the client and
+echo_write.py; `write_gap_link` and `decline_gap_link` only by the garden's
+two taps (app/tg/garden.py, app/core/garden_panel.py). The job that
+makes the line, app/core/lens_assist.py, names no vault writer and no
+vault client method at all, and imports nothing that reads beyond the
+lens: no research, memory, journal, personal or knowledge note, recall
+or web search.
+
 **Board sync is the one write without a tap**, and it is named here as
 such (docs/decisions.md, "Board sync"): the user chose to have their
 task boards kept in step with the planner in the background. So:
@@ -64,6 +73,8 @@ GARDEN_CALLERS = ("app/tg/garden.py", "app/core/garden_panel.py")
 WRITER_CALLERS = {
     "adopt_research": GARDEN_CALLERS,
     "settle_open": GARDEN_CALLERS,
+    "write_gap_link": GARDEN_CALLERS,
+    "decline_gap_link": GARDEN_CALLERS,
     "orphan_rows": "app/tg/garden.py",
     "undo_last": "app/tg/lens.py",
     "write_stream_notes": "app/tg/planner.py",
@@ -156,6 +167,8 @@ def _violations(path: Path, rel: str) -> list[str]:
         found.append(f"{rel}: names graph_prune_apply")
     if "post_board" in words and rel not in (WRITER, CLIENT):
         found.append(f"{rel}: names post_board")
+    if "post_lens_link" in words and rel not in (WRITER, CLIENT):
+        found.append(f"{rel}: names post_lens_link")
     for name, callers in WRITER_CALLERS.items():
         if isinstance(callers, str):
             callers = (callers,)
@@ -183,6 +196,7 @@ def test_echo_write_does_both():
     """Not vacuous: the writer really is the one that writes and undoes."""
     tree = ast.parse((ROOT / WRITER).read_text(encoding="utf-8"))
     assert "put_echo_note" in _words(tree)
+    assert "post_lens_link" in _words(tree)
     assert _echo_undo_calls(tree) == 1
     assert "EchoChangeset" in _words(tree)
 
@@ -200,6 +214,49 @@ def test_the_board_exception_is_real_and_named():
     for name, callers in WRITER_CALLERS.items():
         for caller in (callers,) if isinstance(callers, str) else callers:
             assert name in _words(ast.parse((ROOT / caller).read_text(encoding="utf-8"))), (name, caller)
+
+
+ASSIST = "app/core/lens_assist.py"
+# What would let the «применить» job write: every echo_write writer, and
+# every vault client call that writes or undoes.
+ASSIST_FORBIDDEN_NAMES = (
+    "echo_write", "write_gap_link", "decline_gap_link", "adopt_research", "settle_open",
+    "put_echo_note", "post_lens_link", "put_knowledge", "put_file", "post_board",
+    "put_stream_note", "graph_prune_apply", "undo_changeset", "VaultClient",
+)
+# What would let it read beyond the gap's two lens notes.
+ASSIST_FORBIDDEN_MODULES = (
+    "app.research", "app.core.memory", "app.core.journal", "app.vault.notes_personal",
+    "app.vault.notes_knowledge", "app.core.recall", "app.core.echo_write",
+)
+
+
+def _imports(tree: ast.AST) -> set[str]:
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+            imported.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return imported
+
+
+def test_lens_assist_never_writes_the_vault():
+    """The «применить» job makes a line and stores it; only the confirm
+    tap writes it (echo_write.py)."""
+    words = _words(ast.parse((ROOT / ASSIST).read_text(encoding="utf-8")))
+    assert [name for name in ASSIST_FORBIDDEN_NAMES if name in words] == []
+
+
+def test_lens_assist_reads_lens_text_only():
+    imported = _imports(ast.parse((ROOT / ASSIST).read_text(encoding="utf-8")))
+    assert [
+        m for m in imported
+        if any(m == x or m.startswith(x + ".") for x in ASSIST_FORBIDDEN_MODULES)
+    ] == []
+    # Not vacuous: it does read the lens, through its one module.
+    assert "app.vault.lens" in imported or "app.vault" in imported
 
 
 def test_echo_write_never_writes_a_memory():
@@ -229,6 +286,9 @@ def test_echo_write_never_writes_a_memory():
         ("from app.core import echo_write\nx = echo_write.write_stream_notes\n", "app/planner/board_job.py"),
         ("from app.core import echo_write\nx = echo_write.adopt_research\n", "app/core/idle/lens_research.py"),
         ("from app.planner import board_job\n", "app/core/idle/reflect.py"),
+        ("async def f(c):\n    await c.post_lens_link([], 'x', 'echo_1')\n", "app/core/lens_assist.py"),
+        ("from app.core import echo_write\nx = echo_write.write_gap_link\n", "app/worker.py"),
+        ("from app.core.echo_write import decline_gap_link\n", "app/core/idle/lens_garden.py"),
         ("from app.planner import board_job\nboard_job.run_pass\n", "app/tg/boards.py"),
     ],
 )

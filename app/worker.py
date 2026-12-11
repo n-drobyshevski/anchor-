@@ -87,6 +87,7 @@ from app.core.extract import EXTRACT, ExtractOutcome, run_extract
 from app.core.idle import IDLE_RUN
 from app.core.idle.planner import plan_idle
 from app.core.idle.runner import run_idle
+from app.core import lens_assist
 from app.core.notebook import (
     NOTEBOOK_EXPIRY,
     NOTEBOOK_REFLECT,
@@ -396,6 +397,21 @@ async def _run_job(
             settings,
             clock,
             batch_id=payload["batch_id"],
+            timezone=user_state.timezone,
+        )
+        return ExtractOutcome()
+
+    if kind == lens_assist.LENS_ASSIST:
+        # L6a: «применить»'s line (app/core/lens_assist.py), one call on
+        # the garden's provider, stored as a ready (or failed) draft. It
+        # writes nothing to the vault: the card goes out from
+        # process_one_job once the job is marked done, and only its
+        # «Да, записать» tap writes.
+        await lens_assist.run_job(
+            session,
+            settings,
+            clock,
+            draft_id=payload["draft_id"],
             timezone=user_state.timezone,
         )
         return ExtractOutcome()
@@ -762,6 +778,12 @@ async def process_one_job(
             # result send never holds the garden message back, nor the
             # other way round.
             await _send_research_results(sessionmaker, bot, settings, clock)
+            # L6a: a «применить» card held by quiet hours goes out on a
+            # later pass; a sibling again.
+            await _send_assist_results(sessionmaker, bot, settings, clock)
+        if kind == lens_assist.LENS_ASSIST and bot is not None:
+            # L6a: the line's card, right after its job.
+            await _send_assist_results(sessionmaker, bot, settings, clock)
         # `/interests suggest` (anchor-interest-suggestions-plan.md
         # section 5, step 4): a manual batch's message, or the one line
         # a failed one sends instead, right after its job; and after
@@ -817,10 +839,11 @@ async def _send_subscription_notice(
 
 
 # Job kinds that may run for minutes on end (a research job's searches,
-# fetches and distills; an idle run's research): their queue lease is
+# fetches and distills; an idle run's research; a «применить» line on
+# the subscription's CLI): their queue lease is
 # kept fresh while they run, so `recover_stuck_jobs` does not hand them
 # to a second run at STUCK_AFTER (app/db/jobs.py's `touch_job_lock`).
-LEASED_KINDS = frozenset({RESEARCH, IDLE_RUN})
+LEASED_KINDS = frozenset({RESEARCH, IDLE_RUN, lens_assist.LENS_ASSIST})
 LEASE_TOUCH_S = 60.0
 
 
@@ -1000,6 +1023,22 @@ async def _send_research_results(
         await garden_ui.send_research_results(sessionmaker, bot, settings, clock)
     except Exception as exc:  # noqa: BLE001 - a failed send must not fail the job
         logger.warning("lens research send failed", extra={"event": type(exc).__name__})
+
+
+async def _send_assist_results(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    bot: Bot,
+    settings: Settings,
+    clock: Clock,
+) -> None:
+    """«Применить» cards (L6a, app/tg/garden.py's `send_assist_results`):
+    a ready line with «Да, записать» / «Нет», or why it failed, under the
+    garden message's holds. A failure is logged by type only and never
+    fails the job; an unsent card stays unsent for the next pass."""
+    try:
+        await garden_ui.send_assist_results(sessionmaker, bot, settings, clock)
+    except Exception as exc:  # noqa: BLE001 - a failed send must not fail the job
+        logger.warning("lens assist send failed", extra={"event": type(exc).__name__})
 
 
 async def _send_web_answers(

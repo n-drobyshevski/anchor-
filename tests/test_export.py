@@ -309,6 +309,29 @@ async def _seed_everything(sessionmaker, *extra_update_ids: int) -> None:
         )
         await session.commit()
 
+    # L6a: a declined «применить» draft (its gap, not exported, is seeded
+    # only for the foreign key; a declined draft keeps no text).
+    async with sessionmaker() as session:
+        version = models.LensVersion(hash="e" * 64, note_count=2)
+        session.add(version)
+        await session.flush()
+        garden = models.LensGardenRun(iso_week="2026-W40", lens_version_id=version.id, findings={})
+        session.add(garden)
+        await session.flush()
+        gap = models.LensGap(
+            garden_run_id=garden.id, kind="link", note_ids=[1, 2], titles=["A", "B"],
+            detail="", signature="1" * 64,
+        )
+        session.add(gap)
+        await session.flush()
+        session.add(
+            models.LensGapDraft(
+                gap_id=gap.id, kind="link", status="declined", note_ids=[1, 2],
+                note_shas=["a" * 64, "b" * 64], created_at=now, decided_at=now,
+            )
+        )
+        await session.commit()
+
     # Board sync: one tracked pair and one pass.
     async with sessionmaker() as session:
         session.add(
@@ -612,5 +635,7 @@ async def test_echo_changeset_export_has_no_text_path_or_hash_columns():
     assert names == {
         "id", "vault_ref", "lens_gap_id", "study_job_id", "card_ids",
         "created_at", "confirmed_at", "undone_at",
+        # L6a: what the write was, and the draft behind a link line.
+        "purpose", "lens_gap_draft_id",
     }
     assert not any(part in n for n in names for part in ("path", "text", "name", "sha", "url"))

@@ -23,6 +23,7 @@ from app.vault.client import (
     Graph,
     GraphEdge,
     GraphNode,
+    LensLinkPut,
     Manifest,
     ManifestEntry,
     NotesSummary,
@@ -103,6 +104,18 @@ class FakeVault:
         # undo (its answer lost).
         self.undo_calls: list[tuple[str, str]] = []
         self.echo_undo_crash_after: Exception | None = None
+        # L6a: Echo's footer line in two lens notes (`POST /v1/echo/links`).
+        # Whether vaultd's VAULT_LENS_LINKS is on (off: the route is
+        # absent, NOT_FOUND); each link changeset vaultd recorded,
+        # vault_ref -> {"entries": [(path, pre-image, sha after)],
+        # "undone"}; an error to raise once instead of writing, and one
+        # to raise once after writing (the answer lost). `link_posts`
+        # records every body's (notes, reason, changeset).
+        self.lens_links = True
+        self.link_changesets: dict[str, dict] = {}
+        self.link_error: Exception | None = None
+        self.link_crash_after: Exception | None = None
+        self.link_posts: list[tuple[list[tuple[str, str]], str, str]] = []
 
     # The factory the sync pass takes.
     def __call__(self, settings) -> "FakeVault":
@@ -120,6 +133,7 @@ class FakeVault:
             restarts=0,
             last_exit_code=None,
             running_since=datetime.datetime(2026, 9, 25, 8, 0, tzinfo=datetime.timezone.utc),
+            lens_links=self.lens_links,
         )
 
     async def get_limits(self) -> dict[str, int]:
@@ -285,12 +299,75 @@ class FakeVault:
             raise exc
         return EchoPut(candidate, sha(content), False)
 
+    async def post_lens_link(
+        self, notes: list[tuple[str, str]], reason: str, changeset: str
+    ) -> LensLinkPut:
+        """vaultd's `POST /v1/echo/links`, in the ways the bot can see: a
+        replayed changeset answers what it wrote, the route is absent
+        with VAULT_LENS_LINKS off, a missing note is NOT_FOUND, a note
+        that is not a lens note REFUSED, a stale hash CONFLICT (nothing
+        written), and a note that already links the other is skipped."""
+        self.calls.append(("lens_link", changeset))
+        self.link_posts.append((list(notes), reason, changeset))
+        self._check()
+        recorded = self.link_changesets.get(changeset)
+        if recorded is not None:
+            return LensLinkPut(files=len(recorded["entries"]), replayed=True)
+        if not self.lens_links:
+            raise VaultError(errors.NOT_FOUND)
+        if self.link_error is not None:
+            exc, self.link_error = self.link_error, None
+            raise exc
+        if len(notes) != 2 or notes[0][0] == notes[1][0]:
+            raise VaultError(errors.REFUSED)
+        for path, if_sha in notes:
+            current = self.notes.get(path)
+            if current is None:
+                raise VaultError(errors.NOT_FOUND)
+            if current[0] != "lens":
+                raise VaultError(errors.REFUSED)
+            if sha(current[1]) != if_sha:
+                raise VaultError(errors.CONFLICT)
+        entries = []
+        for (path, _), (other, _) in ((notes[0], notes[1]), (notes[1], notes[0])):
+            note_class, pre = self.notes[path]
+            stem = other.rsplit("/", 1)[-1].removesuffix(".md")
+            if f"[[{stem}]]" in pre:
+                continue
+            body = pre
+            if "\n## Связи\n" not in "\n" + body:
+                body = body.rstrip("\n") + "\n\n## Связи\n"
+            new = body + f"- [[{stem}]] — {reason}\n"
+            self.notes[path] = (note_class, new)
+            entries.append((path, pre, sha(new)))
+        if entries:
+            self.link_changesets[changeset] = {"entries": entries, "undone": False}
+        if self.link_crash_after is not None:
+            exc, self.link_crash_after = self.link_crash_after, None
+            raise exc
+        return LensLinkPut(files=len(entries), replayed=False)
+
     async def undo_changeset(self, vault_ref: str, *, writer: str = "claude") -> UndoResult:
         """vaultd's `POST /v1/undo` for Echo's changesets: NOT_FOUND for
         an unknown one, REFUSED for the wrong writer, and a note edited
         since (or already gone) refused by compare-and-swap."""
         self.undo_calls.append((vault_ref, writer))
         self._check()
+        link = self.link_changesets.get(vault_ref)
+        if link is not None:
+            if writer != "echo":
+                raise VaultError(errors.REFUSED)
+            restored = refused = 0
+            for path, pre, after in link["entries"]:
+                current = self.notes.get(path)
+                if current is None or sha(current[1]) != after:
+                    refused += 1
+                    continue
+                self.notes[path] = (current[0], pre)
+                restored += 1
+            # vaultd marks a changeset undone only when it restored a file.
+            link["undone"] = link["undone"] or restored > 0
+            return UndoResult(restored=restored, refused=refused)
         recorded = self.echo_changesets.get(vault_ref)
         if recorded is None:
             raise VaultError(errors.NOT_FOUND)
@@ -321,4 +398,15 @@ class FakeVault:
                 writer="echo",
             )
             for ref, recorded in self.echo_changesets.items()
+        ] + [
+            ChangeEntry(
+                id=ref,
+                kind="write",
+                time=datetime.datetime(2026, 9, 30, tzinfo=datetime.timezone.utc),
+                undone=recorded["undone"],
+                files=[ChangeFile(path=path, sha256=after) for path, _pre, after in recorded["entries"]],
+                writer="echo",
+                purpose="lens_link",
+            )
+            for ref, recorded in self.link_changesets.items()
         ]

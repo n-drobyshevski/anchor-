@@ -74,7 +74,7 @@ function Garden() {
       </div>
       ${open.length === 0
         ? html`<div class="list"><div class="empty">Открытых пробелов нет.</div></div>`
-        : html`<div class="list">${open.map((g) => html`<${Gap} key=${g.id} gap=${g} busy=${busy} run=${run} left=${garden.research_left} />`)}</div>`}
+        : html`<div class="list">${open.map((g) => html`<${Gap} key=${g.id} gap=${g} busy=${busy} run=${run} left=${garden.research_left} applyLeft=${garden.apply_left} />`)}</div>`}
       ${garden.last_run_at && html`<div class="note">Последний сад — <span class="mono">${ddmm(garden.last_run_at, garden.timezone)}</span>. Раз в неделю, итог приходит и в чат.</div>`}
     </section>
     ${decided.length > 0 &&
@@ -94,10 +94,23 @@ function GapHead({ gap }) {
   `;
 }
 
-function Gap({ gap, busy, run, left }) {
+// L6a: where a link gap's line stands.
+const ASSIST_MARK = {
+  queued: 'пишу строку связи…',
+  ready: 'строка готова',
+  writing: 'строка готова',
+  written: 'строка дописана в обе заметки',
+};
+
+function Gap({ gap, busy, run, left, applyLeft }) {
   const base = `/api/miniapp/garden/gaps/${gap.id}`;
+  // «Записать» asks «Точно?» here before anything reaches the vault.
+  const [confirming, setConfirming] = useState(false);
+  const assist = gap.assist;
   let state = null;
-  if (gap.status === 'done' || gap.status === 'dismissed') state = STATUS_MARK[gap.status];
+  if (gap.status === 'done' && assist && assist.status === 'written') state = ASSIST_MARK.written;
+  else if (gap.status === 'done' || gap.status === 'dismissed') state = STATUS_MARK[gap.status];
+  else if (assist && ASSIST_MARK[assist.status]) state = ASSIST_MARK[assist.status];
   else if (gap.research === 'running') state = 'исследую…';
   else if (gap.research === 'ready' && !gap.can_settle) state = 'исследовано · итог придёт в чат';
   else if (gap.research === 'spent') state = 'исследовано · ничего не записано';
@@ -117,12 +130,31 @@ function Gap({ gap, busy, run, left }) {
         <button class="btn ghost" disabled=${busy} onClick=${() => run(`${base}/reject`)}>Не нужно</button>
       </div>
     </div>`}
+    ${assist && assist.status === 'failed' && gap.status === 'open' &&
+    html`<span class="small muted">— строка не получилась: ${assist.error}</span>`}
+    ${assist && assist.can_write && assist.text &&
+    html`<div class="stack">
+      <div class="quote small">- [[${gap.titles[1]}]] — ${assist.text} <span class="muted">(в «${gap.titles[0]}»)</span></div>
+      <div class="quote small">- [[${gap.titles[0]}]] — ${assist.text} <span class="muted">(в «${gap.titles[1]}»)</span></div>
+      ${confirming
+        ? html`<span class="small">Точно? Допишу в «${gap.titles[0]}» и «${gap.titles[1]}».</span>
+            <div class="btns">
+              <button class="btn primary" disabled=${busy} onClick=${() => { setConfirming(false); run(`${base}/write`); }}>Да, записать</button>
+              <button class="btn ghost" disabled=${busy} onClick=${() => setConfirming(false)}>Нет</button>
+            </div>`
+        : html`<div class="btns">
+            <button class="btn primary" disabled=${busy} onClick=${() => setConfirming(true)}>Записать</button>
+            <button class="btn ghost" disabled=${busy} onClick=${() => run(`${base}/discard`)}>Не нужно</button>
+          </div>`}
+    </div>`}
     ${gap.can_decide &&
     html`<div class="btns">
       <button class="btn" disabled=${busy} onClick=${() => run(`${base}/done`)}>Сделал</button>
       <button class="btn ghost" disabled=${busy} onClick=${() => run(`${base}/dismiss`)}>Не нужно</button>
       ${gap.can_research &&
       html`<button class="btn ghost" disabled=${busy || left === 0} onClick=${() => run(`${base}/research`)}>Исследовать · ${left}</button>`}
+      ${gap.can_apply &&
+      html`<button class="btn ghost" disabled=${busy || applyLeft === 0} onClick=${() => run(`${base}/apply`)}>Применить · ${applyLeft}</button>`}
     </div>`}
   </div>`;
 }

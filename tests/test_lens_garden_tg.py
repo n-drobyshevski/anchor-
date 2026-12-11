@@ -389,7 +389,7 @@ async def test_research_on_a_link_gap_is_stale(sessionmaker):
         "lg:d:1:k3f7qa:x",
         "lg:d:1:K3F7QA",
         "lg:d:1:k3f9qa",  # 9 is not base32
-        "lg:q:1:k3f7qa",
+        "lg:z:1:k3f7qa",
         "lg:D:1:k3f7qa",
         "lg:d:-1:k3f7qa",
         "lg:d:0:k3f7qa",

@@ -317,3 +317,151 @@ async def test_research_is_off_without_its_flag(sessionmaker):
         assert resp.status == 404 and (await resp.json()) == {"error": "off"}
         resp = await client.post("/api/miniapp/research/run", headers=bearer, data="{}")
         assert resp.status == 404
+
+
+# --- L6a: «Применить» -------------------------------------------------------------
+
+APPLY = dict(LENS_APPLY_ENABLED=True, LENS_APPLY_PER_DAY=2)
+
+
+@pytest.fixture
+def fake_vault(monkeypatch):
+    from app.vault.client import VaultClient
+    from tests.vault_fake import FakeVault
+
+    fake = FakeVault()
+    monkeypatch.setattr(VaultClient, "from_settings", classmethod(lambda cls, settings: fake))
+    return fake
+
+
+async def _seed_link(sessionmaker, vault) -> dict:
+    """test_lens_assist's garden (two lens notes, a link gap, sent), for
+    this file's user."""
+    from sqlalchemy import update
+
+    from tests.test_lens_assist import seed
+
+    ids = await seed(sessionmaker, vault)
+    async with sessionmaker() as session:
+        await session.execute(update(UserState).values(chat_id=CHAT_ID))
+        await session.commit()
+    return ids
+
+
+async def _run_job(sessionmaker, settings, clock, gap_id: int) -> None:
+    from app.core import lens_assist
+    from app.db.models import LensGapDraft
+    from tests.test_lens_assist import provider
+
+    async with sessionmaker() as session:
+        draft_id = (
+            await session.execute(select(LensGapDraft.id).where(LensGapDraft.gap_id == gap_id))
+        ).scalar_one()
+        await lens_assist.run_job(
+            session, settings, clock, draft_id=draft_id, timezone="Europe/Paris", provider=provider()
+        )
+
+
+async def test_apply_asks_writes_and_closes_the_telegram_card(sessionmaker, fake_vault, monkeypatch):
+    from app.tg import garden as garden_ui
+    from tests.test_lens_assist import EPOCH as SEED_EPOCH, LINE
+
+    assert SEED_EPOCH == EPOCH
+    closed: list[int] = []
+
+    async def close(sessionmaker_, bot, gap_id):
+        closed.append(gap_id)
+
+    monkeypatch.setattr(garden_ui, "close_assist_card", close)
+    ids = await _seed_link(sessionmaker, fake_vault)
+    settings, clock = _settings(**GARDEN, **APPLY), FrozenClock(START)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        body = await (await client.get("/api/miniapp/garden", headers=bearer)).json()
+        assert body["apply_on"] is True and body["apply_left"] == 2
+        gaps = {g["id"]: g for g in body["gaps"]}
+        assert gaps[ids["link"]]["can_apply"] is True and gaps[ids["link"]]["assist"] is None
+        assert gaps[ids["missing"]]["can_apply"] is False
+
+        resp = await client.post(f"/api/miniapp/garden/gaps/{ids['link']}/apply", headers=bearer, data="{}")
+        assert resp.status == 200, await resp.text()
+        assert (await resp.json())["message"] == garden_ui.APPLY_ANSWER
+        gaps = {g["id"]: g for g in (await (await client.get("/api/miniapp/garden", headers=bearer)).json())["gaps"]}
+        gap = gaps[ids["link"]]
+        assert gap["can_apply"] is False and gap["assist"]["status"] == "queued"
+        resp = await client.post(f"/api/miniapp/garden/gaps/{ids['link']}/apply", headers=bearer, data="{}")
+        assert resp.status == 409 and (await resp.json())["message"] == garden_ui.APPLY_REFUSALS["busy"]
+
+        await _run_job(sessionmaker, settings, clock, ids["link"])
+        body = await (await client.get("/api/miniapp/garden", headers=bearer)).json()
+        assert body["apply_left"] == 1
+        gap = {g["id"]: g for g in body["gaps"]}[ids["link"]]
+        assert gap["assist"] == {
+            "kind": "link", "status": "ready", "text": LINE, "error": None, "can_write": True,
+        }
+
+        resp = await client.post(f"/api/miniapp/garden/gaps/{ids['link']}/write", headers=bearer, data="{}")
+        assert resp.status == 200, await resp.text()
+        assert (await resp.json())["message"] == garden_ui.WRITTEN_ANSWER
+        assert f"- [[Beer]] — {LINE}" in fake_vault.notes[ids["paths"][0]][1]
+        assert closed == [ids["link"]]
+        assert await _status(sessionmaker, ids["link"]) == "done"
+        resp = await client.post(f"/api/miniapp/garden/gaps/{ids['link']}/write", headers=bearer, data="{}")
+        assert resp.status == 409 and (await resp.json()) == {"error": "stale"}
+
+
+async def test_discard_and_a_changed_note(sessionmaker, fake_vault, monkeypatch):
+    from app.tg import garden as garden_ui
+
+    async def close(*_args):
+        return None
+
+    monkeypatch.setattr(garden_ui, "close_assist_card", close)
+    ids = await _seed_link(sessionmaker, fake_vault)
+    settings, clock = _settings(**GARDEN, **APPLY), FrozenClock(START)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        url = f"/api/miniapp/garden/gaps/{ids['link']}"
+        assert (await client.post(f"{url}/apply", headers=bearer, data="{}")).status == 200
+        await _run_job(sessionmaker, settings, clock, ids["link"])
+        resp = await client.post(f"{url}/discard", headers=bearer, data="{}")
+        assert resp.status == 200 and (await resp.json())["message"] == garden_ui.DISMISSED_ANSWER
+        assert fake_vault.link_posts == []
+
+        assert (await client.post(f"{url}/apply", headers=bearer, data="{}")).status == 200
+        async with sessionmaker() as session:
+            from app.db.models import LensGapDraft
+
+            await session.execute(
+                LensGapDraft.__table__.delete().where(LensGapDraft.status == "declined")
+            )
+            await session.commit()
+        await _run_job(sessionmaker, settings, clock, ids["link"])
+        fake_vault.notes[ids["paths"][1]] = ("lens", "Правка с телефона.\n")
+        resp = await client.post(f"{url}/write", headers=bearer, data="{}")
+        assert resp.status == 409
+        assert (await resp.json())["message"].startswith(garden_ui.CHANGED_ANSWER)
+
+
+async def test_apply_is_off_without_its_switch(sessionmaker, fake_vault):
+    ids = await _seed_link(sessionmaker, fake_vault)
+    settings, clock = _settings(**GARDEN), FrozenClock(START)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        body = await (await client.get("/api/miniapp/garden", headers=bearer)).json()
+        assert body["apply_on"] is False
+        assert all(g["can_apply"] is False for g in body["gaps"])
+        resp = await client.post(f"/api/miniapp/garden/gaps/{ids['link']}/apply", headers=bearer, data="{}")
+        assert resp.status == 404
+
+
+async def test_apply_refuses_a_browser_session(sessionmaker, fake_vault):
+    ids = await _seed_link(sessionmaker, fake_vault)
+    settings, clock = _settings(**GARDEN, **APPLY), FrozenClock(START)
+    token = await _browser_token(sessionmaker, clock, settings)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        for action in ("apply", "write", "discard"):
+            resp = await client.post(
+                f"/api/miniapp/garden/gaps/{ids['link']}/{action}", headers=_browser(token), data="{}"
+            )
+            assert resp.status == 403

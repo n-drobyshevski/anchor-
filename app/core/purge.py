@@ -13,7 +13,8 @@ vault_file -> memory, lens_round -> weekly_review / lens_version / idle_run,
 review_proposal -> lens_round, notebook_entry -> lens_round,
 lens_gap -> lens_garden_run -> idle_run / lens_version,
 interest_suggestion -> interest_suggest_batch / interest_topic,
-study_job -> lens_gap, study_card -> echo_changeset -> lens_gap / study_job,
+study_job -> lens_gap, study_card -> echo_changeset -> lens_gap / study_job /
+lens_gap_draft, lens_gap_draft -> lens_gap,
 vault_file -> vault_hold) or belongs
 to a table that is itself listed. So one TRUNCATE over the whole list succeeds. Leaving CASCADE
 off is deliberate: if a future table ever references a purged one and is
@@ -275,6 +276,11 @@ PURGED_TABLES = (
     # or promoted, and vaultd's undo store (which could take them back)
     # is wiped by the vault_purge job's POST /v1/purge.
     "echo_changeset",
+    # L6a: the garden's drafts behind «применить», with the line the
+    # model wrote. The lines Echo wrote stay in the two lens notes, as
+    # the inbox notes above do; vaultd's undo store goes with POST
+    # /v1/purge.
+    "lens_gap_draft",
     # Board sync: the card <-> task pairs (titles from both sides) and
     # the passes' outcomes per board. The boards and the planner keep
     # what the passes wrote: those are the user's own files and tasks,

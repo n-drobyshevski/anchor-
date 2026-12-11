@@ -3235,8 +3235,22 @@ class EchoChangeset(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     confirmed_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
     undone_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
+    # L6a (docs/decisions.md): what the write was. `research` -- an
+    # adopted research's inbox note (every row before L6a); `link` -- the
+    # footer line «применить» wrote into two lens notes; `note` -- a
+    # garden draft written into the inbox. A link or note row points at
+    # its draft (SET NULL: the ledger outlives the garden).
+    purpose: Mapped[str] = mapped_column(
+        String, nullable=False, default="research", server_default=sa_text("'research'")
+    )
+    lens_gap_draft_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("lens_gap_draft.id", ondelete="SET NULL")
+    )
 
     __table_args__ = (
+        CheckConstraint(
+            "purpose in ('research', 'link', 'note')", name="ck_echo_changeset_purpose"
+        ),
         UniqueConstraint("vault_ref", name="uq_echo_changeset_vault_ref"),
         # vaultd's own changeset id rule (vaultd/vaultd/api.py).
         CheckConstraint("vault_ref ~ '^[A-Za-z0-9_-]{1,64}$'", name="ck_echo_changeset_vault_ref"),
@@ -3251,6 +3265,76 @@ class EchoChangeset(Base):
         ),
     )
 
+
+class LensGapDraft(Base):
+    """What the garden made for one gap on a tap (L6a, docs/decisions.md):
+    the line «применить» would write into two lens notes (`kind='link'`),
+    or a note «набросать» drafted for a missing one (`kind='note'`).
+
+    **This holds model text made from lens notes.** `text` is the line or
+    the draft, kept only while it can still be written: from `ready`
+    (the job stored it) through `writing` (claimed by the confirm tap, so
+    a lost answer can be replayed with the same text), and cleared once
+    the draft is written, declined, expired or stale (a CHECK pins it).
+    `note_ids` are the `lens_note` rows the job read and `note_shas`
+    the `vault_file.disk_sha256` of each when the draft was made: the
+    version Echo read, which vaultd's compare-and-swap checks again at
+    the write. `message_id` is the Telegram card with «Да, записать».
+    `status`: queued -> ready | failed (with `error_code`) | stale; ready
+    -> writing -> written; ready -> declined | expired | stale. At most
+    one live (queued, ready or writing) draft per gap. CASCADE with the
+    gap: the garden dies with the lens. No debug view: it holds text.
+    `/export` carries it and `/delete` truncates it.
+    """
+
+    __tablename__ = "lens_gap_draft"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    gap_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("lens_gap.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String, nullable=False, default="queued", server_default=sa_text("'queued'")
+    )
+    text: Mapped[str | None] = mapped_column(String)
+    note_ids: Mapped[list[int]] = mapped_column(
+        ARRAY(Integer), nullable=False, default=list, server_default=sa_text("'{}'")
+    )
+    note_shas: Mapped[list[str]] = mapped_column(
+        ARRAY(String), nullable=False, default=list, server_default=sa_text("'{}'")
+    )
+    error_code: Mapped[str | None] = mapped_column(String)
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    offered_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("kind in ('link', 'note')", name="ck_lens_gap_draft_kind"),
+        CheckConstraint(
+            "status in ('queued', 'ready', 'writing', 'written', 'declined', 'failed', "
+            "'expired', 'stale')",
+            name="ck_lens_gap_draft_status",
+        ),
+        CheckConstraint(
+            "(status in ('ready', 'writing')) = (text is not null)", name="ck_lens_gap_draft_text"
+        ),
+        CheckConstraint("char_length(text) <= 6000", name="ck_lens_gap_draft_text_len"),
+        CheckConstraint(
+            "cardinality(note_ids) = cardinality(note_shas)", name="ck_lens_gap_draft_shas"
+        ),
+        CheckConstraint(
+            "error_code ~ '^[a-z][a-z_]{0,39}$'", name="ck_lens_gap_draft_error_code"
+        ),
+        Index("ix_lens_gap_draft_gap_id", "gap_id"),
+        Index(
+            "ux_lens_gap_draft_live",
+            "gap_id",
+            unique=True,
+            postgresql_where=sa_text("status in ('queued', 'ready', 'writing')"),
+        ),
+    )
 
 class BoardPair(Base):
     """One tracked pair between a card on one of the user's task boards

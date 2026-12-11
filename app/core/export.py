@@ -59,6 +59,7 @@ from app.db.models import (
     InterestSuggestion,
     InterestTopic,
     Journal,
+    LensGapDraft,
     LlmModelOverride,
     Memory,
     MemoryCandidate,
@@ -206,6 +207,11 @@ EXPORTED_MODELS = (
     # path, no name, no text. The lens gaps it points at stay out, as
     # above.
     EchoChangeset,
+    # L6a: the garden's drafts behind «применить» -- the line the model
+    # wrote (kept until written or declined), the lens notes it was
+    # made from (ids and the hashes read) and its status. The gap it
+    # points at stays out, as above.
+    LensGapDraft,
     # Board sync: the tracked card <-> task pairs, each with the title
     # last synced (the user's own words, from both the board and the
     # planner), and each pass's outcome and counts per board (the

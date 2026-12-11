@@ -73,6 +73,10 @@ FORBIDDEN_IMPORTS = {
     # exception).
     "app.core.echo_write": "Echo's vault writes happen on the user's tap or in the board-sync job, never in idle",
     "app.planner.board_job": "board sync is its own job kind, never an idle job",
+    # L6a (docs/decisions.md): «применить» reads two lens notes for the
+    # garden's model only after the user's tap, as its own job kind, and
+    # only the confirm tap writes. No idle job runs it.
+    "app.core.lens_assist": "«применить» runs on the user's tap as its own job kind, never in idle",
     # 8e (8e plan sections 7-8): vault notes reach only the persona's
     # turn. Personal note text never reaches an idle model, in any phase;
     # knowledge note text does not in 8e either.

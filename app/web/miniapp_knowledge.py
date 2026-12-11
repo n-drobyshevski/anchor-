@@ -12,7 +12,11 @@ message's own: сделал, не нужно, исследовать (spends /st
 the tap), and on a finished research «в Inbox» (a note written into the
 vault's inbox) or «не нужно». After each one the garden's Telegram
 message is re-rendered best-effort, so its buttons never contradict the
-screen. «Сад сейчас» is `/lens garden now`.
+screen. «Применить» (L6a) under a link gap asks for its line; the line
+then shows here with «Записать», which asks «Точно?» on the screen
+before anything is written into the two lens notes, and «Нет». A
+decision here also drops the keyboard of the line's Telegram card.
+«Сад сейчас» is `/lens garden now`.
 
 **Исследования** (`/api/miniapp/research...`, RESEARCH_ENABLED): topics
 (add, retire, search one or the next), «Предложить темы», /study by
@@ -78,8 +82,9 @@ def _domain(url: str | None) -> str:
 # --- Сад -------------------------------------------------------------------
 
 
-def _gap_dto(gap, panel, research_on: bool) -> dict:
+def _gap_dto(gap, panel, research_on: bool, apply_on: bool = False) -> dict:
     outcome = panel.research.get(gap.id)
+    live_draft = gap.assist_status in ("queued", "ready", "writing")
     return {
         "id": gap.id,
         "week": gap.iso_week,
@@ -107,6 +112,17 @@ def _gap_dto(gap, panel, research_on: bool) -> dict:
             for c in panel.cards.get(gap.id, ())
         ],
         "hidden": panel.hidden.get(gap.id, 0),
+        # L6a: «применить» on a link gap, and its line once made.
+        "can_apply": (
+            apply_on and gap.status == "open" and gap.sent and gap.kind == "link" and not live_draft
+        ),
+        "assist": None if gap.assist_status is None else {
+            "kind": gap.assist_kind,
+            "status": gap.assist_status,
+            "text": gap.assist_text if gap.assist_status in ("ready", "writing") else None,
+            "error": garden_ui.assist_error(gap.assist_error) if gap.assist_status == "failed" else None,
+            "can_write": gap.status == "open" and gap.assist_status in ("ready", "writing"),
+        },
     }
 
 
@@ -116,12 +132,14 @@ async def get_garden(request: web.Request) -> web.Response:
         return error
     settings, sessionmaker, clock, _bot = _cookie_settings(request)
     research_on = garden_panel.research_enabled(settings)
+    apply_on = garden_panel.apply_enabled(settings)
     async with sessionmaker() as session:
         panel = await garden_panel.panel(session)
         timezone = (await get_state(session)).timezone
         # «Исследовать» spends /study's quota at the tap: the screen says
         # how much is left instead of letting a tap find out.
         used = await research_jobs.used_today(session, clock_module.local_date(clock, timezone))
+        apply_left = await garden_panel.apply_left(session, settings, clock) if apply_on else 0
     return _json(
         200,
         {
@@ -131,7 +149,9 @@ async def get_garden(request: web.Request) -> web.Response:
             "timezone": timezone,
             "research_on": research_on,
             "research_left": max(0, settings.RESEARCH_JOBS_PER_DAY - used[research_jobs.STUDY]),
-            "gaps": [_gap_dto(gap, panel, research_on) for gap in panel.gaps],
+            "apply_on": apply_on,
+            "apply_left": apply_left,
+            "gaps": [_gap_dto(gap, panel, research_on, apply_on) for gap in panel.gaps],
         },
     )
 
@@ -146,7 +166,18 @@ async def post_garden_now(request: web.Request) -> web.Response:
     return _json(200, {"message": message})
 
 
-GAP_ACTIONS = ("done", "dismiss", "research", "adopt", "reject")
+GAP_ACTIONS = ("done", "dismiss", "research", "adopt", "reject", "apply", "write", "discard")
+
+# «Записать» / «Нет» on a line: echo_write's outcome -> (status, message).
+_LINK_MESSAGES = {
+    "ok": (200, garden_ui.WRITTEN_ANSWER),
+    "adopted_before": (200, garden_ui.WRITTEN_ANSWER),
+    "exists": (200, garden_ui.EXISTS_ANSWER),
+    "declined": (200, garden_ui.DISMISSED_ANSWER),
+    "changed_since": (409, garden_ui.CHANGED_ANSWER + " Нажми «Применить» снова."),
+    "refused": (409, garden_ui.LINK_REFUSED_ANSWER),
+    "unavailable": (409, garden_ui.UNAVAILABLE_ANSWER),
+}
 
 _SETTLE_MESSAGES = {
     "ok": garden_ui.ADOPTED_ANSWER,
@@ -191,6 +222,31 @@ async def post_gap(request: web.Request) -> web.Response:
                 }
             else:
                 body = {"message": garden_ui.RESEARCH_ANSWER}
+        elif action == "apply":
+            if not garden_panel.apply_enabled(settings):
+                return _json(404, {"error": "off"})
+            code = await garden_panel.request_apply(session, settings, clock, gap_id)
+            if code == "ok":
+                body = {"message": garden_ui.APPLY_ANSWER}
+            elif code in garden_ui.APPLY_REFUSALS:
+                status, body = 409, {
+                    "error": "refused",
+                    "message": garden_ui.APPLY_REFUSALS[code].format(n=settings.LENS_APPLY_PER_DAY),
+                }
+            else:
+                status, body = 409, {"error": "stale"}
+        elif action in ("write", "discard"):
+            link = garden_panel.write_link if action == "write" else garden_panel.discard_link
+            outcome = await link(session, settings, clock, gap_id)
+            if outcome not in _LINK_MESSAGES:
+                status, body = 409, {"error": "stale"}
+            else:
+                status, message = _LINK_MESSAGES[outcome]
+                body = {"message": message} if status == 200 else {"error": "refused", "message": message}
+            if outcome not in ("unavailable",):
+                # The line's Telegram card is decided (or dead): its
+                # buttons go, best effort.
+                await garden_ui.close_assist_card(sessionmaker, bot, gap_id)
         else:
             settle = garden_panel.adopt if action == "adopt" else garden_panel.decline
             outcome = await settle(session, settings, clock, gap_id)
@@ -200,9 +256,10 @@ async def post_gap(request: web.Request) -> web.Response:
                 status, body = 409, {"error": "refused", "message": _SETTLE_MESSAGES[outcome]}
             else:
                 body = {"message": _SETTLE_MESSAGES.get(outcome, garden_ui.DONE_ANSWER)}
-    if status == 200:
+    if status == 200 or action in ("write", "discard"):
         # The Telegram message carrying the gap, re-rendered so its
-        # buttons match (best effort; a failure is logged inside).
+        # buttons match (best effort; a failure is logged inside). A
+        # line's 409 changed it too: its draft went stale.
         await garden_ui.refresh_garden(sessionmaker, bot, settings, gap_id)
         _hub(request).publish_invalidate("settings")
     return _json(status, body)

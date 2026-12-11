@@ -380,6 +380,40 @@ the inbox.
 knowledge notes, yours) and forgets which ones Echo wrote, so
 `/lens undo` can no longer take them back.
 
+### «Применить»: a link line in two lens notes (L6a)
+
+Under a garden `link` gap, «применить» has the garden's model write one
+line on why the two notes connect, sends it as its own card, and «Да,
+записать» appends `- [[Other]] — line` to the footer section of both
+notes (`footer_heading` in `Anchor/graph.md`, section 11; default
+`## Связи`). Nothing is written before that tap; the line is written
+only if neither note changed since Echo read it.
+
+**Deploy the vault service first** and set its switch:
+
+| Variable | Value |
+|---|---|
+| `VAULT_LENS_LINKS` | `1`, `true`, `yes` or `on` turns it on; anything else, unset included, is off |
+
+On, the vault service answers `POST /v1/echo/links` (the same
+`VAULT_API_TOKEN`) and `/v1/status` reports `"lens_links": true`. Off,
+the route does not exist and the bot answers «В хранилище это выключено
+(VAULT_LENS_LINKS).». Then set
+`LENS_APPLY_ENABLED=true` on the bot (on top of `LENS_GARDEN_ENABLED`);
+`LENS_APPLY_PER_DAY` (5, 1–10) caps the lines a day.
+
+**What the vault service allows Echo** here: exactly two existing lens
+notes per write, one footer line each, compare-and-swap on the versions
+the bot read, `anchor_edited_by: echo` stamped, both notes or neither.
+A knowledge, personal or `never` note, anything under `Anchor/`, a
+symlink or a note whose name cannot be a link is refused. A note that
+already links the other is left alone. Its own limit: 10 such writes a
+day, apart from the inbox's 20.
+
+**Undo:** `/lens undo` takes the newest Echo write back, an inbox note
+or a link line; a note you edited since keeps its line, and the reply
+says so.
+
 ## 11. Footer link pruning: `/graph`
 
 Once a week (Sunday 11:00 local, `GRAPH_PRUNE_WEEKDAY` to move it)

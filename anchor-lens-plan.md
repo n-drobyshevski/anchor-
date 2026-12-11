@@ -3,7 +3,7 @@
 Version: 2026-09-29 (rev. 3, decisions settled) · Scope: a curated set of your knowledge notes on people and concepts (cybernetics, philosophy: Ashby, Beer, Fisher, Plant, Land, ...) becomes the **lens** Echo reasons with when it improves itself. Echo **chooses** which lens notes each round needs, **tends** the lens's structure (missing links, missing notes, gaps between clusters), and **researches online** to fill the gaps it finds. Claude Code reads the same notes, so it can intervene knowing what Echo was told.
 Parent docs: `anchor-phase8e-plan.md` (classes, §7 contract), `anchor-phase4-plan.md` (research pipeline), `anchor-phase6-plan.md` §6.5 (idle research), `anchor-claude-connector-plan.md` (C3 library), `anchor-claude-write-plan.md` (W2), `docs/claude-access.md`. For this feature, **this file wins**. Every other invariant stays in force.
 
-Milestones are **L1–L5** (§12); L6 is deferred. §14's decisions are settled (rev. 3); the plan below already follows them.
+Milestones are **L1–L5** (§12); L6 is deferred, except its apply button, which is now built (docs/decisions.md, "L6a"). §14's decisions are settled (rev. 3); the plan below already follows them.
 
 Rev. 2 added self-selection (§7), the lens garden (§8) and lens research (§9). Rev. 3 settles §14.
 
@@ -50,7 +50,7 @@ Rev. 2 added self-selection (§7), the lens garden (§8) and lens research (§9)
 ## 2. Out of scope (do not build)
 
 - Automatic lens **membership**: a model, a tag heuristic or the garden adding a note to the lens.
-- Echo **editing** your existing notes. The garden proposes links, and in L1–L5 you add them. §12's L6 is where an "apply" button may come, with W2's changesets and undo.
+- Echo **editing** your existing notes. The garden proposes links, and in L1–L5 you add them. §12's L6 is where an "apply" button may come, with W2's changesets and undo. *Update:* that button is built (docs/decisions.md, "L6a"): «применить», then «Да, записать», appends one line to both notes' «## Связи», and `/lens undo` takes it back.
 - A tool-calling or agent loop in the bot. Any web search in the same call as dialog context.
 - Lens text in ordinary chat replies (L6).
 - Embeddings or pgvector.
@@ -191,7 +191,7 @@ A small in-house implementation (a few hundred nodes) or `networkx` (pure Python
 - The same report as a note in `Anchor/Reports/Lens garden <YYYY-Www>.md`, so you can work through it in Obsidian with the links clickable.
 - A gap you mark «сделал» is checked again on the next run. If the graph agrees, it becomes `resolved`.
 
-**Echo never edits your notes here.** Adding the link or writing the note is yours in L1–L5.
+**Echo never edits your notes here.** Adding the link or writing the note is yours in L1–L5. *Since L6a* (docs/decisions.md) a `link` gap has «применить»: after a confirm tap Echo appends one line to both notes' «## Связи».
 
 ## 9. Lens research: filling gaps from the web
 
@@ -305,7 +305,7 @@ L5 built on its own branch, behind `LENS_REFLECT_ENABLED` (off by default), with
 - **L5: reflection and critique.** The selector feeds notebook and idle reflect; critique records lens ids.
 - **L6 (deferred, §14.6; not planned now):**
   - the lens in chat replies, behind its own switch;
-  - an «применить» (apply) button for garden `link` gaps, writing the link into both notes through vaultd with the `echo` provenance and undo;
+  - an «применить» (apply) button for garden `link` gaps, writing the link into both notes through vaultd with the `echo` provenance and undo — **built** as L6a (docs/decisions.md, "L6a"; vaultd's `POST /v1/echo/links`);
   - lens sub-folders as selector groups.
 
 ## 13. Threats
@@ -326,4 +326,4 @@ L5 built on its own branch, behind `LENS_REFLECT_ENABLED` (off by default), with
 3. **People vs concepts: by folder.** `lens_person_folders` (§3).
 4. **Research: on your tap only.** The garden report offers «исследовать» per gap; there is no automatic research switch.
 5. **Inbox: `Echo/Inbox` by default** (§3), overridable with `echo_inbox`. Echo's notes carry frontmatter `anchor: knowledge`, `anchor_edited_by: echo`, `source_urls`, `gap`, then one section per distilled point with its quote and URL.
-6. **L6: not now.** No lens in chat replies, no apply button for links.
+6. **L6: not now.** No lens in chat replies, no apply button for links. *Superseded for the apply button only* by docs/decisions.md, "L6a": it is built, behind `LENS_APPLY_ENABLED` and vaultd's `VAULT_LENS_LINKS`.

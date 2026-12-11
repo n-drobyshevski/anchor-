@@ -1262,6 +1262,19 @@ class Settings(BaseSettings):
     # other than the three priced ones is billed at the vendor-reported
     # cost, else at the main model's prices (app/core/spend.py).
     GARDEN_MODEL: str = ""
+    # --- L6a: the garden's «применить» (docs/decisions.md, L6a) ---
+    #
+    # Under an open `link` gap, «применить» has the garden's model write
+    # one line on why the two lens notes connect (app/core/lens_assist.py,
+    # on GARDEN_MODEL, with the two notes' text as its input), and «Да,
+    # записать» on the card that follows appends it to both notes'
+    # «## Связи» footer through the vault service (`POST /v1/echo/links`,
+    # which needs VAULT_LENS_LINKS on there). A fifth switch on top of
+    # LENS_GARDEN_ENABLED: it is the first time Echo edits a lens note,
+    # and the first time lens bodies go to the garden's model. At most
+    # LENS_APPLY_PER_DAY lines a day (the user's local day).
+    LENS_APPLY_ENABLED: bool = False
+    LENS_APPLY_PER_DAY: int = 5
     # --- L5: the lens in idle reflect (plan sections 7 and 10; the L5
     # spec section 3) ---
     #
@@ -1634,6 +1647,10 @@ ROUND_MAX_CHARS_RANGE = (2000, 100000)
 # L3: the garden's output cap. Under 1000 tokens ten gaps do not fit;
 # over 8000 is a runaway, not a report.
 GARDEN_MAX_TOKENS_RANGE = (1000, 8000)
+# L6a: «применить» a day. Ten is already a busy afternoon of lens
+# editing; vaultd's own cap on the route is LENS_LINK_CHANGESETS_PER_DAY
+# (10), so a higher value could only end in refusals.
+LENS_APPLY_PER_DAY_RANGE = (1, 10)
 # `/interests suggest`: at most 8 suggestions per batch (more is a menu,
 # not a handful of ideas), and a daily quota of 0 (manual batches off)
 # to 10. Under 2000 characters of lens catalog the call has nothing to
@@ -1930,6 +1947,7 @@ def check_vault_settings(settings: Settings) -> None:
         ("LENS_ROUND_MAX_NOTES", ROUND_MAX_NOTES_RANGE),
         ("LENS_ROUND_MAX_CHARS", ROUND_MAX_CHARS_RANGE),
         ("GARDEN_MAX_TOKENS", GARDEN_MAX_TOKENS_RANGE),
+        ("LENS_APPLY_PER_DAY", LENS_APPLY_PER_DAY_RANGE),
         ("RESEARCH_DISTILL_MAX_TOKENS", RESEARCH_DISTILL_MAX_TOKENS_RANGE),
         ("INTEREST_SUGGEST_PER_DAY", INTEREST_SUGGEST_PER_DAY_RANGE),
         ("WEB_SEARCH_PER_DAY", WEB_SEARCH_PER_DAY_RANGE),

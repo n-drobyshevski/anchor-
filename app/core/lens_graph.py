@@ -678,6 +678,22 @@ def analyse(view: ViewLike, now: datetime.datetime) -> Analysis:
     return Analysis(graph=graph, findings=findings, knowledge_keys=keys)
 
 
+def recheck_analysis(view: ViewLike) -> Analysis:
+    """Just enough of `analyse` for `recheck` on one gap (L6a: a draft's
+    job checks its gap before the model call): the graph and the
+    knowledge keys, with empty findings -- no betweenness, clusters or
+    holes, which a recheck never reads."""
+    graph = build_graph(view)
+    keys = frozenset(
+        key for key in (norm(title) for title in view.knowledge_titles.values()) if key
+    )
+    empty = Findings(
+        orphans=(), dead_ends=(), wanted=(), mentions=(), hubs=(), clusters=(), holes=(),
+        people_without_concepts=(), concepts_without_people=(), stale=(),
+    )
+    return Analysis(graph=graph, findings=empty, knowledge_keys=keys)
+
+
 # --- dedup and recheck (spec section 7) --------------------------------------
 
 

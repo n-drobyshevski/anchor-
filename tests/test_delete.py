@@ -80,6 +80,7 @@ from app.db.models import (
     NoteChunkPersonal,
     LensNote,
     LensGap,
+    LensGapDraft,
     LensGardenRun,
     LensRead,
     LensRound,
@@ -500,7 +501,20 @@ async def _seed_everything(sessionmaker, *update_ids: int) -> None:
         session.add(gap)
         await session.flush()
         # L4: one of Echo's inbox writes for that gap.
+        # L6a: a «применить» draft for it, and the link write it led to.
+        draft = LensGapDraft(
+            gap_id=gap.id, kind="link", status="written", note_ids=[1, 1],
+            note_shas=["a" * 64, "b" * 64], created_at=now, decided_at=now,
+        )
+        session.add(draft)
+        await session.flush()
         session.add(EchoChangeset(vault_ref="echo_delete_test", lens_gap_id=gap.id, created_at=now))
+        session.add(
+            EchoChangeset(
+                vault_ref="echo_delete_link", lens_gap_id=gap.id, purpose="link",
+                lens_gap_draft_id=draft.id, created_at=now, confirmed_at=now,
+            )
+        )
         session.add(VaultStatus(id=1, last_ok_at=now))
         # Board sync: one tracked pair and one pass.
         session.add(

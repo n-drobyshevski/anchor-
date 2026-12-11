@@ -784,3 +784,17 @@ def test_files_per_window_is_bounded(value, ok):
     else:
         with pytest.raises(SystemExit, match="CODE_FILES_PER_WINDOW"):
             check_runtime_settings(_settings(CODE_FILES_PER_WINDOW=value))
+
+
+@pytest.mark.parametrize("value", [0, 11])
+def test_lens_apply_per_day_out_of_range(value):
+    """L6a: «применить» is one to ten lines a day (vaultd's own cap for
+    the route is ten changesets a day, replays aside)."""
+    with pytest.raises(SystemExit, match="LENS_APPLY_PER_DAY"):
+        check_runtime_settings(_settings(LENS_APPLY_PER_DAY=value))
+
+
+def test_lens_apply_defaults_off_at_five_a_day():
+    settings = Settings(_env_file=None)
+    assert settings.LENS_APPLY_ENABLED is False
+    assert settings.LENS_APPLY_PER_DAY == 5
