@@ -120,7 +120,7 @@ LINK = "link"
 NOTE = "note"
 
 # `request`'s outcomes besides lens.create_draft's codes (stale, busy,
-# gone, unlinkable).
+# gone, ambiguous, unlinkable).
 OK = "ok"
 OFF = "off"
 VAULT_OFF = "vault_off"
@@ -129,6 +129,8 @@ CAP = "cap"
 # The job's failure codes (`lens_gap_draft.error_code`).
 ALREADY_DONE = "already_done"
 GONE = "gone"
+# lens.create_draft's: a note's stored title is more than one note's now.
+AMBIGUOUS = "ambiguous"
 SCREENED = "screened"
 EMPTY = "empty"
 PARSE_FAIL = "parse_fail"
@@ -198,14 +200,19 @@ def _log(
 async def _recheck(session: AsyncSession, gap: lens.KnownGap) -> str:
     """The gap's recheck on the lens graph now, by its notes as they are
     now (`lens_graph.recheck_gap`: by id, else by the title the gap
-    stored). A note found under a new id is stored on the gap while it
-    stays live. Flushes, never commits."""
+    stored, among notes made after the gap). A note found under a new id
+    is stored on the gap while it stays live, unless the gap's ids moved
+    on since `gap` was read. Flushes, never commits."""
     analysis = lens_graph.recheck_analysis(await lens.garden_view(session))
     verdict, match = lens_graph.recheck_gap(
-        gap.kind, gap.recheck, gap.note_ids, gap.titles, analysis
+        gap.kind, gap.recheck, gap.note_ids, gap.titles, analysis, raised_at=gap.created_at
     )
     if match.remapped and verdict == lens_graph.FAIL:
-        await lens.remap_gap_notes(session, gap.id, match.note_ids(gap.note_ids))
+        await lens.remap_gap_notes(
+            session,
+            gap.id,
+            lens.Remap(tuple(gap.note_ids), tuple(match.note_ids(gap.note_ids))),
+        )
     return verdict
 
 
@@ -253,7 +260,7 @@ async def request(
     docstring. Returns OK when the draft and its job were committed;
     otherwise a refusal code -- OFF, VAULT_OFF (a link only: vaultd's
     VAULT_LENS_LINKS is off, `client.status()`), QUOTA, CAP, or
-    lens.create_draft's `stale`, `busy`, `gone`, `unlinkable` -- and
+    lens.create_draft's `stale`, `busy`, `gone`, `ambiguous`, `unlinkable` -- and
     nothing was written. A vault that does not answer the status
     question does not refuse: the write checks again."""
     if kind not in (LINK, NOTE):
@@ -281,7 +288,7 @@ async def request(
     )
     if draft_id is None:
         await session.rollback()
-        _log(code, counts=notes.log_extra() if code == GONE else None)
+        _log(code, counts=notes.log_extra() if code in (GONE, AMBIGUOUS) else None)
         return code
     await enqueue_job(
         session, LENS_ASSIST, {"draft_id": draft_id}, dedup_key=f"lens_assist:{draft_id}", commit=False

@@ -89,13 +89,18 @@ def _sig(*parts: str) -> str:
     return hashlib.sha256("|".join(("v1",) + parts).encode("utf-8")).hexdigest()
 
 
-async def _lens_note(session, path: str, title: str, body: str) -> LensNote:
+async def _lens_note(
+    session, path: str, title: str, body: str, *, created_at: datetime.datetime | None = None
+) -> LensNote:
+    """A lens note made a day before NOW (before `seed`'s gaps), unless
+    `created_at` says when."""
     file = VaultFile(path=path, role="note", note_class="knowledge", disk_sha256=sha(body))
     session.add(file)
     await session.flush()
+    made = created_at or NOW - datetime.timedelta(days=1)
     note = LensNote(
         vault_file_id=file.id, kind="concept", title=title, body=body,
-        body_hash=sha(body), chars=len(body), updated_at=NOW - datetime.timedelta(days=1),
+        body_hash=sha(body), chars=len(body), updated_at=made, created_at=made,
     )
     session.add(note)
     await session.flush()

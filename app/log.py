@@ -167,11 +167,13 @@ SAFE_EXTRA_KEYS: tuple[str, ...] = (
     # `DraftNotes`, logged by app/core/lens_assist.py): the ids the gap
     # stored, how many are still lens notes, how many found ones the
     # vault pass has not hashed, how many were found by title under a
-    # new id. Counts only; never a title, an alias or a path.
+    # new id, how many titles more than one note could be. Counts only;
+    # never a title, an alias or a path.
     "ids_stored",
     "ids_found",
     "ids_without_sha",
     "remapped",
+    "ids_unsure",
 )
 
 

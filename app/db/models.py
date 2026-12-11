@@ -2905,6 +2905,13 @@ class LensNote(Base):
     updated_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    # When this row -- and its id -- was made (migration f3a8c1d6b2e4).
+    # A row is made anew whenever its note's file is, so a garden gap
+    # takes as its note under a new id only a row made after the gap
+    # was raised (app/core/lens_graph.py's `match_gap_notes`).
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
 
     __table_args__ = (
         CheckConstraint("kind in ('person', 'concept')", name="ck_lens_note_kind"),
@@ -3113,9 +3120,10 @@ class LensGap(Base):
     `note_ids` are `lens_note` ids, and `titles` their titles when the gap
     was raised. A `lens_note` id changes whenever its note's file does
     (moved, renamed, out of the lens and back), so a gap's notes are
-    found by id, else by the stored title (app/core/lens_graph.py's
-    `match_gap_notes`), and `note_ids` follow them in place; `titles`
-    never change. `title` is the proposed note's title (missing_note) and
+    found by id, else by the stored title among notes made after the gap
+    (app/core/lens_graph.py's `match_gap_notes`; `created_at` is the
+    run's clock before it read the lens), and `note_ids` follow them in
+    place; `titles` never change. `title` is the proposed note's title (missing_note) and
     `detail` the model's one sentence. All of it is lens-derived: the
     model saw lens titles, summaries and links only (L3 spec section 6),
     which is why `lens.gaps()` may show it to Claude Code.

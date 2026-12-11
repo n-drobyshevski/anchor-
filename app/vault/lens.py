@@ -113,8 +113,9 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from sqlalchemy import delete, func, insert, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -176,6 +177,7 @@ __all__ = [
     "MessageGap",
     "NewGap",
     "NotesConsentOff",
+    "Remap",
     "ReportData",
     "ReportGap",
     "ResearchGap",
@@ -352,6 +354,7 @@ async def store(
                 body_hash=body_hash,
                 chars=len(body),
                 updated_at=now,
+                created_at=now,
             )
         )
         await session.flush()
@@ -869,6 +872,9 @@ class GardenNote:
     summary: str | None
     body: str
     updated_at: datetime.datetime
+    # When the row (and its id) was made: a gap takes only a note made
+    # after it as its note under a new id (`lens_graph.match_gap_notes`).
+    created_at: datetime.datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -915,6 +921,20 @@ class KnownGap:
     signature: str
     recheck: dict
     reopened: int
+    # When the garden raised it (its run's clock before reading the
+    # lens): a note made at or before it cannot be its note under a new
+    # id (`lens_graph.match_gap_notes`).
+    created_at: datetime.datetime | None = None
+
+
+class Remap(NamedTuple):
+    """A live gap's `note_ids` as read (`before`) and as its notes were
+    found under new ids (`after`, `lens_graph.match_gap_notes`). Stored
+    only while the row still holds `before`: a tap may have moved them
+    on since they were read."""
+
+    before: tuple[int, ...]
+    after: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -1077,8 +1097,11 @@ async def garden_view(session: AsyncSession) -> GardenView:
             summary=summary,
             body=body,
             updated_at=updated_at,
+            created_at=created_at,
         )
-        for note_id, file_id, kind, title, aliases, summary, body, updated_at in await session.execute(
+        for (
+            note_id, file_id, kind, title, aliases, summary, body, updated_at, created_at
+        ) in await session.execute(
             select(
                 LensNote.id,
                 LensNote.vault_file_id,
@@ -1088,6 +1111,7 @@ async def garden_view(session: AsyncSession) -> GardenView:
                 LensNote.summary,
                 LensNote.body,
                 LensNote.updated_at,
+                LensNote.created_at,
             ).order_by(LensNote.title, LensNote.id)
         )
     )
@@ -1149,6 +1173,7 @@ def _known(row: LensGap) -> KnownGap:
         signature=row.signature,
         recheck=dict(row.recheck or {}),
         reopened=row.reopened,
+        created_at=row.created_at,
     )
 
 
@@ -1184,7 +1209,7 @@ async def record_garden(
     reopened_ids: Iterable[int],
     new: Iterable[NewGap],
     now: datetime.datetime | None = None,
-    remapped: Mapping[int, Sequence[int]] | None = None,
+    remapped: Mapping[int, Remap] | None = None,
 ) -> GardenRecord:
     """Write one garden run, all of it or nothing (the caller's one
     transaction; flushes, never commits):
@@ -1208,14 +1233,19 @@ async def record_garden(
        index, so a signature that is open, done, dismissed or researched
        -- including one earlier in `new` -- is dropped and counted as
        deduped. Only a resolved signature may recur;
-    6. `remapped`: gap id -> its `note_ids` now, for live gaps whose
-       notes the recheck found by title under new `lens_note` ids
+    6. `remapped`: gap id -> `Remap`, for live gaps whose notes the
+       recheck found by title under new `lens_note` ids
        (`lens_graph.recheck_gap`): a note moved, renamed with its old
-       name as an alias, or out of the lens and back.
+       name as an alias, or out of the lens and back. Stored only where
+       the gap still holds the ids the run read: the run read them
+       before its model call, and a tap («набросать», «проверить») may
+       have stored newer ones since.
 
     Raises ValueError on an unknown kind, a malformed signature or week,
     or text over the columns' limits: step 2's validation should already
-    have caught them. `now` stamps `resolved_at` (the database's clock
+    have caught them. `now` stamps `resolved_at` and the new gaps'
+    `created_at` -- the run's clock from before it read the lens, which
+    `match_gap_notes` compares notes' birth with (the database's clock
     when None)."""
     if not _ISO_WEEK_RE.match(iso_week):
         raise ValueError("iso_week must look like 2026-W40")
@@ -1280,12 +1310,19 @@ async def record_garden(
         .values(sent_at=stamp)
     )
 
-    for gap_id, note_ids in sorted((remapped or {}).items()):
-        await session.execute(
-            update(LensGap)
-            .where(LensGap.id == int(gap_id), LensGap.status != "resolved")
-            .values(note_ids=[int(i) for i in note_ids])
-        )
+    stored_remaps = 0
+    for gap_id, remap in sorted((remapped or {}).items()):
+        stored_remaps += (
+            await session.execute(
+                update(LensGap)
+                .where(
+                    LensGap.id == int(gap_id),
+                    LensGap.status != "resolved",
+                    LensGap.note_ids == [int(i) for i in remap.before],
+                )
+                .values(note_ids=[int(i) for i in remap.after])
+            )
+        ).rowcount or 0
 
     new_ids: list[int] = []
     for gap in gaps:
@@ -1300,6 +1337,7 @@ async def record_garden(
                 detail=gap.detail,
                 signature=gap.signature,
                 recheck=dict(gap.recheck),
+                created_at=stamp,
             )
             .on_conflict_do_nothing(
                 # A literal, not a bound parameter: Postgres infers the
@@ -1328,7 +1366,7 @@ async def record_garden(
             "dropped": record.deduped,
             "closed": resolved,
             "updated": reopened,
-            "remapped": len(remapped or {}),
+            "remapped": stored_remaps,
         },
     )
     return record
@@ -2090,13 +2128,14 @@ class DraftNotes:
     """How `create_draft` found a gap's notes, as counts for the log
     (never which notes): the ids the gap stored, how many of them are
     still lens notes, how many found notes the vault pass has not hashed
-    yet, and how many were found by title under a new id
-    (`lens_graph.match_gap_notes`)."""
+    yet, how many were found by title under a new id, and how many
+    titles more than one note could be (`lens_graph.match_gap_notes`)."""
 
     stored: int = 0
     found: int = 0
     without_sha: int = 0
     remapped: int = 0
+    unsure: int = 0
 
     def log_extra(self) -> dict[str, int]:
         return {
@@ -2104,29 +2143,38 @@ class DraftNotes:
             "ids_found": self.found,
             "ids_without_sha": self.without_sha,
             "remapped": self.remapped,
+            "ids_unsure": self.unsure,
         }
 
 
-async def _lens_index(session: AsyncSession) -> dict[int, tuple[str, tuple[str, ...]]]:
-    """Every lens note now: id -> (title, aliases), for
+async def _lens_index(
+    session: AsyncSession,
+) -> dict[int, tuple[str, tuple[str, ...], datetime.datetime]]:
+    """Every lens note now: id -> (title, aliases, created_at), for
     `lens_graph.match_gap_notes`."""
     return {
-        note_id: (title, tuple(aliases or ()))
-        for note_id, title, aliases in await session.execute(
-            select(LensNote.id, LensNote.title, LensNote.aliases)
+        note_id: (title, tuple(aliases or ()), created_at)
+        for note_id, title, aliases, created_at in await session.execute(
+            select(LensNote.id, LensNote.title, LensNote.aliases, LensNote.created_at)
         )
     }
 
 
-async def remap_gap_notes(session: AsyncSession, gap_id: int, note_ids: Sequence[int]) -> bool:
+async def remap_gap_notes(session: AsyncSession, gap_id: int, remap: Remap) -> bool:
     """Store a live gap's `note_ids` as `lens_graph.recheck_gap` found
-    them now (a note found by title under a new id). False when the gap
-    is gone or resolved. Flushes, never commits."""
+    them now (a note found by title under a new id), only while the gap
+    still holds the ids that were read (`remap.before`). False when the
+    gap is gone or resolved, or its ids moved on meanwhile. Flushes,
+    never commits."""
     updated = (
         await session.execute(
             update(LensGap)
-            .where(LensGap.id == gap_id, LensGap.status != "resolved")
-            .values(note_ids=[int(i) for i in note_ids])
+            .where(
+                LensGap.id == gap_id,
+                LensGap.status != "resolved",
+                LensGap.note_ids == [int(i) for i in remap.before],
+            )
+            .values(note_ids=[int(i) for i in remap.after])
             .returning(LensGap.id)
         )
     ).scalar_one_or_none()
@@ -2227,16 +2275,19 @@ async def create_draft(
     it, a kind this gap has no draft for), `busy` (a draft is already
     queued, ready or being written), `gone` (a link's note is not in the
     lens, or the vault pass has not seen it yet; for a note, none of the
-    notes that raised it is), `unlinkable` (a link note's name cannot be
-    written as a link). `counts` (`DraftNotes`) say how the notes were
-    found, for the log.
+    notes that raised it is), `ambiguous` (not gone, but a note's stored
+    title is now more than one note's that may be it, so it is not
+    guessed), `unlinkable` (a link note's name cannot be written as a
+    link). `counts` (`DraftNotes`) say how the notes were found, for the
+    log.
 
     The gap's notes are found by id, else by the title the gap stored
-    (`lens_graph.match_gap_notes`: one note, by title or alias), since a
-    `lens_note` id changes whenever its file does -- a note moved or
-    renamed, or out of the lens and back, after the garden raised the
-    gap. Found that way, the gap's `note_ids` are updated in place. A
-    note draft is made from the raising notes found. Captures the notes'
+    (`lens_graph.match_gap_notes`: one note, by title or alias, made
+    after the gap was raised), since a `lens_note` id changes whenever
+    its file does -- a note moved or renamed, or out of the lens and
+    back, after the garden raised the gap. Found that way, the gap's
+    `note_ids` are updated in place. A note draft is made from the
+    raising notes found. Captures the notes'
     `vault_file.disk_sha256`: the version Echo read. The gap row is
     locked, so two taps cannot both pass the `busy` check. Flushes,
     never commits."""
@@ -2262,7 +2313,7 @@ async def create_draft(
         return None, "busy", DraftNotes()
     stored_ids = [int(i) for i in (row.note_ids or ())]
     match = lens_graph.match_gap_notes(
-        stored_ids, tuple(row.titles or ()), await _lens_index(session)
+        stored_ids, tuple(row.titles or ()), await _lens_index(session), raised_at=row.created_at
     )
     if match.remapped:
         row.note_ids = match.note_ids(stored_ids)
@@ -2280,8 +2331,15 @@ async def create_draft(
         found=match.found,
         without_sha=sum(1 for i in ids if i in found and found[i][1] is None),
         remapped=match.remapped,
+        unsure=len(match.unsure),
     )
     if kind == "link":
+        if (
+            len(match.ids) == 2
+            and match.unsure
+            and all(i is not None or p in match.unsure for p, i in enumerate(match.ids))
+        ):
+            return None, "ambiguous", counts
         if (
             len(match.ids) != 2
             or len(ids) != 2
@@ -2293,7 +2351,7 @@ async def create_draft(
     else:
         ids = [i for i in ids if i in found and found[i][1] is not None]
         if not ids:
-            return None, "gone", counts
+            return None, ("ambiguous" if match.unsure else "gone"), counts
     draft = LensGapDraft(
         gap_id=gap_id,
         kind=kind,

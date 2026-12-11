@@ -829,7 +829,9 @@ class GapNotes:
     file name, so the row -- and its id -- is made anew whenever the
     note's file is: moved or renamed (a new path is a new `vault_file`),
     out of the lens and back (a class or folder rule edited), or missing
-    from one vault pass's manifest. `stored`, `found` (stored ids still
+    from one vault pass's manifest. `unsure` are the positions whose
+    stored title more than one note could be: not guessed, and checked
+    by title as `recheck` does. `stored`, `found` (stored ids still
     there), `remapped` (positions matched by title instead) are counts
     for the log, never which notes."""
 
@@ -837,6 +839,7 @@ class GapNotes:
     stored: int
     found: int
     remapped: int
+    unsure: tuple[int, ...] = ()
 
     @property
     def current(self) -> tuple[int, ...]:
@@ -853,23 +856,40 @@ class GapNotes:
 def match_gap_notes(
     note_ids: Sequence[int],
     titles: Sequence[str],
-    notes: Mapping[int, tuple[str, Sequence[str]]],
+    notes: Mapping[int, tuple],
+    *,
+    raised_at: datetime.datetime | None = None,
 ) -> GapNotes:
     """Match a gap's stored note ids to the lens now. `notes` is every
-    lens note now: id -> (title, aliases). A stored id still there is
-    kept. Otherwise the gap's stored title at that position (the gap's
-    `titles` are its notes' titles when it was raised, in `note_ids`'
-    order) finds the note whose title or alias is the same under
-    `norm` -- only when exactly one note matches, and only one the gap
-    does not already name. Positions are not matched by title when the
-    two lists differ in length. Nothing else is guessed."""
+    lens note now: id -> (title, aliases[, created_at]). A stored id
+    still there is kept. Otherwise the gap's stored title at that
+    position (the gap's `titles` are its notes' titles when it was
+    raised, in `note_ids`' order) is looked for among lens titles and
+    aliases under `norm`, leaving out the notes that cannot be the gap's:
+
+    - one the gap already names at another position;
+    - one whose row was made at or before `raised_at`: it was a lens
+      note, under the id it has now, when the gap was raised, so had it
+      been the gap's note the gap would have stored that id. (A note the
+      user deleted does not hand its gap to an older namesake, nor to a
+      note that holds its name as an alias.)
+
+    One candidate left is the note, re-keyed. Two or more are `unsure`:
+    not guessed. None is a note that is gone. Without `raised_at` (or a
+    row's `created_at`) no note is left out for its age. Positions are
+    not matched by title when the two lists differ in length."""
     stored = [int(i) for i in note_ids]
     out: list[int | None] = [i if i in notes else None for i in stored]
     found = sum(1 for i in out if i is not None)
     remapped = 0
+    unsure: list[int] = []
     if found < len(stored) and len(titles) == len(stored):
         by_key: dict[str, set[int]] = collections.defaultdict(set)
-        for note_id, (title, aliases) in notes.items():
+        older: set[int] = set()
+        for note_id, (title, aliases, *rest) in notes.items():
+            born = rest[0] if rest else None
+            if raised_at is not None and born is not None and born <= raised_at:
+                older.add(note_id)
             for term in (title, *aliases):
                 key = norm(term) if isinstance(term, str) else ""
                 if key:
@@ -878,16 +898,19 @@ def match_gap_notes(
         for position, title in enumerate(titles):
             if out[position] is not None or not isinstance(title, str) or not norm(title):
                 continue
-            candidates = by_key.get(norm(title), set())
-            if len(candidates) != 1:
+            candidates = by_key.get(norm(title), set()) - used - older
+            if len(candidates) > 1:
+                unsure.append(position)
+                continue
+            if not candidates:
                 continue
             (note_id,) = candidates
-            if note_id in used:
-                continue
             out[position] = note_id
             used.add(note_id)
             remapped += 1
-    return GapNotes(ids=tuple(out), stored=len(stored), found=found, remapped=remapped)
+    return GapNotes(
+        ids=tuple(out), stored=len(stored), found=found, remapped=remapped, unsure=tuple(unsure)
+    )
 
 
 def recheck_gap(
@@ -896,15 +919,19 @@ def recheck_gap(
     note_ids: Sequence[int],
     titles: Sequence[str],
     analysis: Analysis,
+    *,
+    raised_at: datetime.datetime | None = None,
 ) -> tuple[str, GapNotes]:
     """`recheck` for a stored gap, by its notes as they are now: each of
-    the gap's notes is found by its id, else by its title
-    (`match_gap_notes`), and the check runs on their titles now -- so a
-    note moved, renamed with its old name kept as an alias, or out of
-    the lens and back is still the gap's note, and a gap is GONE only
-    when its notes truly are:
+    the gap's notes is found by its id, else by its title among notes
+    made after `raised_at` (`match_gap_notes`), and the check runs on
+    their titles now -- so a note moved, renamed with its old name kept
+    as an alias, or out of the lens and back is still the gap's note,
+    and a gap is GONE only when its notes truly are. A note whose title
+    more than one note could be (`unsure`) is checked by its stored
+    title, as `recheck` does: every note with that title counts.
 
-    - link, tension: GONE unless both notes are found;
+    - link, tension: GONE unless both notes are found (or unsure);
     - missing_note: PASS when the proposed title exists, else GONE when
       none of the notes that raised it is found, else FAIL;
     - bridge: its clusters by title, as `recheck`, with its two anchors'
@@ -915,24 +942,34 @@ def recheck_gap(
     the match (whose `remapped` the caller may store)."""
     graph = analysis.graph
     notes = {
-        note_id: (note.title, tuple(getattr(note, "aliases", ()) or ()))
+        note_id: (
+            note.title,
+            tuple(getattr(note, "aliases", ()) or ()),
+            getattr(note, "created_at", None),
+        )
         for note_id, note in graph.notes.items()
     }
-    match = match_gap_notes(note_ids, titles, notes)
+    match = match_gap_notes(note_ids, titles, notes, raised_at=raised_at)
     readable = isinstance(payload, Mapping) and payload.get("v") == RECHECK_VERSION
     if not readable or not match.ids or len(titles) != len(match.ids):
         return recheck(kind, payload, analysis), match
-    now = [graph.notes[i].title if i is not None else None for i in match.ids]
+    now = [
+        graph.notes[i].title if i is not None else (titles[p] if p in match.unsure else None)
+        for p, i in enumerate(match.ids)
+    ]
+    # An unsure note matched by alias alone has no note with its stored
+    # title, so `recheck` finds none: it is there, just not told apart.
     if kind in (LINK, TENSION):
         if len(now) != 2 or None in now:
             return GONE, match
-        return recheck(kind, {**payload, "titles": now}, analysis), match
+        verdict = recheck(kind, {**payload, "titles": now}, analysis)
+        return (FAIL if verdict == GONE and match.unsure else verdict), match
     if kind == MISSING_NOTE:
         sources = [title for title in now if title is not None]
         verdict = recheck(kind, {**payload, "sources": sources}, analysis)
         if verdict == FAIL and not sources:
             return GONE, match
-        return verdict, match
+        return (FAIL if verdict == GONE and match.unsure else verdict), match
     if kind == BRIDGE:
         groups = payload.get("clusters")
         if (

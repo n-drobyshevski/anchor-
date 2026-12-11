@@ -232,12 +232,21 @@ CHECK_ANSWERS = {
 }
 # A tap whose gap's notes are not in the lens now, by id or by the title
 # the gap stored (app/vault/lens.py's `create_draft`): what to do next.
-# «Проверить» closes the gap if they truly are gone, or finds them
-# (app/core/lens_graph.py's `recheck_gap`). Telegram and the Mini App
-# both answer with it.
+# A note can be away for one vault pass and back in the next (or not
+# hashed yet), and «Проверить» closes a gap whose notes are gone for
+# good, so the answer says to wait first. Telegram and the Mini App both
+# answer with it.
 GONE_REFUSAL = (
-    "Заметки из этого пункта переименованы или ушли из линзы после сада. "
-    "Нажми «Проверить» — пункт закроется или обновится."
+    "Не вижу заметок этого пункта в линзе: их убрали, переименовали "
+    "или хранилище ещё не синхронизировалось. Попробуй позже. "
+    "Если они ушли насовсем, «Проверить» закроет пункт."
+)
+# A tap whose note's stored title is now more than one note's
+# (`create_draft`'s `ambiguous`): not guessed. Renaming one of them
+# makes the gap's note the only one again.
+AMBIGUOUS_REFUSAL = (
+    "В линзе теперь несколько заметок с названием из этого пункта — "
+    "не угадываю, какая нужна. Переименуй лишнюю и попробуй снова."
 )
 # L6a: «применить» / «набросать», and why not.
 APPLY_ANSWER = "Пишу строку связи — пришлю отдельным сообщением."
@@ -250,6 +259,7 @@ APPLY_REFUSALS = {
     "busy": "Уже пишу — дождись сообщения.",
     "unlinkable": "Эту связь не дописать автоматически: название заметки нельзя сделать ссылкой.",
     "gone": GONE_REFUSAL,
+    lens_assist.AMBIGUOUS: AMBIGUOUS_REFUSAL,
 }
 # «Набросать»'s own words where they differ (none, for now).
 DRAFT_REFUSALS = {**APPLY_REFUSALS}

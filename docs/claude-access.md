@@ -355,7 +355,8 @@ in Telegram. L3 adds `debug.lens_gap` (ids, kind, note ids, status with
 decision times, whether it was sent, and the detail's length; never
 its titles, title, detail, recheck payload or signature, since a hash
 of a few short titles can be guessed) and `debug.lens_garden_run`
-(every column but `findings`); `debug.lens_note` gains `alias_count`.
+(every column but `findings`); `debug.lens_note` gains `alias_count`,
+and later `created_at` (when the row, and so its id, was made).
 The gaps' text is read through `lens.gaps(n)`, logged like the rest.
 
 ### Lens research (L4): no new view, no text

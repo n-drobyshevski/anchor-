@@ -237,8 +237,8 @@ class Prepared:
     already_proposed: int
     version_id: int | None
     # Live gaps whose notes the recheck found by title under new ids:
-    # gap id -> its note_ids now, for `lens.record_garden`.
-    remapped: dict[int, tuple[int, ...]] = dataclasses.field(default_factory=dict)
+    # gap id -> its note_ids as read and now, for `lens.record_garden`.
+    remapped: dict[int, lens.Remap] = dataclasses.field(default_factory=dict)
 
 
 def _involved(analysis: lens_graph.Analysis, known: Sequence[lens.KnownGap]) -> list[int]:
@@ -377,17 +377,18 @@ def recheck_known(
     still live after this run).
 
     The recheck is `lens_graph.recheck_gap`: each gap's notes by id,
-    else by the title it stored, so a note moved, renamed with its old
-    name as an alias, or out of the lens and back is not GONE. A live
-    gap whose notes were found under new ids comes back with them in
-    `note_ids` (`prepare` hands them to `lens.record_garden`)."""
+    else by the title it stored among notes made after the gap, so a
+    note moved, renamed with its old name as an alias, or out of the
+    lens and back is not GONE. A live gap whose notes were found under
+    new ids comes back with them in `note_ids` (`prepare` hands them,
+    with the ids it read, to `lens.record_garden`)."""
     resolved: list[int] = []
     reopened: list[int] = []
     live: list[lens.KnownGap] = []
     for gap in known:
         if gap.status in lens.RECHECKED_STATUSES:
             verdict, match = lens_graph.recheck_gap(
-                gap.kind, gap.recheck, gap.note_ids, gap.titles, analysis
+                gap.kind, gap.recheck, gap.note_ids, gap.titles, analysis, raised_at=gap.created_at
             )
             if verdict in (lens_graph.PASS, lens_graph.GONE):
                 resolved.append(gap.id)
@@ -406,7 +407,11 @@ def prepare(view, known: Sequence[lens.KnownGap], *, now: datetime.datetime) -> 
     analysis = lens_graph.analyse(view, now)
     resolved, reopened, live = recheck_known(known, analysis)
     before = {gap.id: gap.note_ids for gap in known}
-    remapped = {gap.id: gap.note_ids for gap in live if gap.note_ids != before.get(gap.id)}
+    remapped = {
+        gap.id: lens.Remap(before[gap.id], gap.note_ids)
+        for gap in live
+        if gap.note_ids != before.get(gap.id)
+    }
     input_json, input_ids, proposed = build_input(analysis, live)
     return Prepared(
         analysis=analysis,

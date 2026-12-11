@@ -11,10 +11,17 @@ the gap keeps the ids and titles it was raised with. So:
   its old name -- is the gap's note: «набросать» and «применить» go
   ahead and the gap's `note_ids` are updated in place; «проверить» and
   the weekly garden do not close the gap as gone, and store the new ids;
-- a title two lens notes now share is not guessed;
+- only a note made after the gap was raised can be its note under a new
+  id: an older namesake (or a note holding the name as an alias) is a
+  different note, so it neither takes the gap over when the gap's note
+  is gone nor makes the moved note's title ambiguous;
+- a title two newer notes share is not guessed: the gap stays open,
+  checked by title, and «набросать» says why;
 - notes that are truly gone: «набросать» refuses with what to do
   next, logging counts only, and «проверить» closes the gap as gone;
-- a note the vault pass has not hashed is counted on the refusal.
+- a note the vault pass has not hashed is counted on the refusal;
+- new ids are stored only over the ids that were read: a tap's newer
+  ones are not overwritten by the garden's older look.
 
 All notes are synthetic.
 """
@@ -25,7 +32,7 @@ import datetime
 import logging
 
 import pytest
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 
 from app.core import lens_assist, lens_graph
 from app.core.idle import lens_garden
@@ -51,18 +58,22 @@ def live_loggers(monkeypatch):
         monkeypatch.setattr(logging.getLogger(name), "disabled", False)
 
 
+LATER = NOW + datetime.timedelta(hours=1)
+
+
 async def rekey(
     sessionmaker, note_id: int, *, path: str, title: str | None = None, aliases=()
 ) -> int:
-    """The note's file moved (or was renamed): its `vault_file` row and
-    `lens_note` row are gone, and the vault pass made new ones -- a new
-    id, the same body, the title its new file name gives."""
+    """The note's file moved (or was renamed) after the garden raised its
+    gaps: its `vault_file` row and `lens_note` row are gone, and the
+    vault pass made new ones -- a new id, the same body, the title its
+    new file name gives."""
     async with sessionmaker() as session:
         old = await session.get(LensNote, note_id)
         body, file_id, title = old.body, old.vault_file_id, title or old.title
         await session.execute(delete(VaultFile).where(VaultFile.id == file_id))
         session.expunge_all()
-        new = await _lens_note(session, path, title, body)
+        new = await _lens_note(session, path, title, body, created_at=LATER)
         new.aliases = list(aliases)
         await session.commit()
         return new.id
@@ -80,10 +91,18 @@ def _lines(caplog) -> str:
     )
 
 
-def _gone_record(caplog):
+def _gone_record(caplog, event: str = "gone"):
     return next(
-        r for r in caplog.records if r.name == "app.core.lens_assist" and getattr(r, "event", None) == "gone"
+        r for r in caplog.records if r.name == "app.core.lens_assist" and getattr(r, "event", None) == event
     )
+
+
+async def add_note(sessionmaker, path: str, title: str, *, created_at=None, aliases=()) -> int:
+    async with sessionmaker() as session:
+        note = await _lens_note(session, path, title, "Другой синтетический текст.", created_at=created_at)
+        note.aliases = list(aliases)
+        await session.commit()
+        return note.id
 
 
 # --- match_gap_notes, recheck_gap: pure ----------------------------------------------------
@@ -107,9 +126,49 @@ def test_a_renamed_note_is_found_by_an_alias_holding_its_old_name():
 
 def test_an_ambiguous_title_is_not_guessed():
     two_titles = {7: ("Ashby", ()), 8: ("Ashby", ())}
-    assert lens_graph.match_gap_notes([2], ["Ashby"], two_titles).ids == (None,)
+    match = lens_graph.match_gap_notes([2], ["Ashby"], two_titles)
+    assert (match.ids, match.unsure, match.remapped) == ((None,), (0,), 0)
     title_and_alias = {7: ("Ashby", ()), 8: ("Эшби", ("ashby",))}
-    assert lens_graph.match_gap_notes([2], ["Ashby"], title_and_alias).ids == (None,)
+    assert lens_graph.match_gap_notes([2], ["Ashby"], title_and_alias).unsure == (0,)
+
+
+RAISED = NOW
+BEFORE, AFTER = NOW - datetime.timedelta(days=3), NOW + datetime.timedelta(days=3)
+
+
+def test_an_older_namesake_is_not_the_gaps_note_so_the_moved_one_is():
+    # A/Feedback.md moved to C/ (a new row, after the gap); B/Feedback.md
+    # was there all along under its id, so the gap would have stored it.
+    notes = {7: ("Feedback", (), AFTER), 8: ("Feedback", (), BEFORE)}
+    match = lens_graph.match_gap_notes([2], ["Feedback"], notes, raised_at=RAISED)
+    assert (match.ids, match.unsure, match.remapped) == ((7,), (), 1)
+    # The same when the older note only holds the name as an alias.
+    notes = {7: ("Feedback", (), AFTER), 8: ("Отзывы", ("Feedback",), BEFORE)}
+    assert lens_graph.match_gap_notes([2], ["Feedback"], notes, raised_at=RAISED).ids == (7,)
+
+
+def test_a_deleted_note_is_not_handed_to_an_older_note():
+    # A/Index.md deleted: B/Index.md is the only "Index" now, but an older one.
+    notes = {8: ("Index", (), BEFORE)}
+    match = lens_graph.match_gap_notes([2], ["Index"], notes, raised_at=RAISED)
+    assert (match.ids, match.unsure, match.remapped) == ((None,), (), 0)
+    # Nor to an unrelated older note holding the name as an alias.
+    notes = {9: ("Thermodynamics", ("Entropy",), BEFORE)}
+    assert lens_graph.match_gap_notes([2], ["Entropy"], notes, raised_at=RAISED).ids == (None,)
+    # A row made exactly when the gap was raised was in its view too.
+    assert lens_graph.match_gap_notes([2], ["Index"], {8: ("Index", (), RAISED)}, raised_at=RAISED).ids == (None,)
+
+
+def test_two_newer_namesakes_are_unsure_and_an_older_one_does_not_count():
+    notes = {7: ("Ashby", (), AFTER), 8: ("Ashby", (), AFTER), 9: ("Ashby", (), BEFORE)}
+    match = lens_graph.match_gap_notes([2], ["Ashby"], notes, raised_at=RAISED)
+    assert (match.ids, match.unsure) == ((None,), (0,))
+
+
+def test_without_times_a_unique_name_is_still_taken():
+    # A gap or a note with no time (hand-built) leaves no note out for its age.
+    assert lens_graph.match_gap_notes([2], ["Index"], {8: ("Index", (), BEFORE)}).ids == (8,)
+    assert lens_graph.match_gap_notes([2], ["Index"], {8: ("Index", ())}, raised_at=RAISED).ids == (8,)
 
 
 def test_a_note_the_gap_already_names_is_not_taken_twice():
@@ -128,8 +187,9 @@ def test_ids_and_titles_of_different_lengths_match_by_id_only():
         ({5: "Ashby", 6: "Beer"}, lens_graph.FAIL, (5, 6)),
         # One of them truly gone.
         ({5: "Ashby"}, lens_graph.GONE, (5, None)),
-        # Two notes now share one of the titles: not guessed.
-        ({5: "Ashby", 6: "Beer", 7: "Beer"}, lens_graph.GONE, (5, None)),
+        # Two notes now share one of the titles: not guessed, and not
+        # gone -- checked by title, as the recheck always did.
+        ({5: "Ashby", 6: "Beer", 7: "Beer"}, lens_graph.FAIL, (5, None)),
     ],
 )
 def test_recheck_gap_finds_a_links_notes_now(notes, verdict, ids):
@@ -138,6 +198,43 @@ def test_recheck_gap_finds_a_links_notes_now(notes, verdict, ids):
     payload = lens_graph.recheck_payload("link", titles=("Ashby", "Beer"))
     got, match = lens_graph.recheck_gap("link", payload, (1, 2), ("Ashby", "Beer"), analysis)
     assert (got, match.ids) == (verdict, ids)
+
+
+def test_recheck_gap_on_an_unsure_title_goes_by_title():
+    payload = lens_graph.recheck_payload("link", titles=("Ashby", "Beer"))
+    notes = (_Note(5, 50, "Ashby", born=AFTER), _Note(6, 60, "Beer", born=AFTER), _Note(7, 70, "Beer", born=AFTER))
+    analysis = lens_graph.recheck_analysis(_View(notes, edges=((50, 70),)))
+    verdict, match = lens_graph.recheck_gap("link", payload, (1, 2), ("Ashby", "Beer"), analysis, raised_at=RAISED)
+    # Ashby links one of the two Beers: done, by title.
+    assert (verdict, match.ids, match.unsure) == (lens_graph.PASS, (5, None), (1,))
+    missing = lens_graph.recheck_payload("missing_note", titles=("Beer",), title="Разнообразие")
+    verdict, match = lens_graph.recheck_gap("missing_note", missing, (2,), ("Beer",), analysis, raised_at=RAISED)
+    assert (verdict, match.unsure) == (lens_graph.FAIL, (0,))
+
+
+def test_recheck_gap_on_an_unsure_alias_is_not_gone():
+    # Two newer notes both hold the gap's old name, as an alias only.
+    notes = (
+        _Note(5, 50, "W. Ross Ashby", ("Ashby",), born=AFTER),
+        _Note(7, 70, "Эшби", ("Ashby",), born=AFTER),
+        _Note(6, 60, "Beer", born=BEFORE),
+    )
+    analysis = lens_graph.recheck_analysis(_View(notes))
+    payload = lens_graph.recheck_payload("link", titles=("Ashby", "Beer"))
+    verdict, match = lens_graph.recheck_gap("link", payload, (1, 6), ("Ashby", "Beer"), analysis, raised_at=RAISED)
+    assert (verdict, match.unsure) == (lens_graph.FAIL, (0,))
+    missing = lens_graph.recheck_payload("missing_note", titles=("Ashby",), title="Разнообразие")
+    verdict, _ = lens_graph.recheck_gap("missing_note", missing, (1,), ("Ashby",), analysis, raised_at=RAISED)
+    assert verdict == lens_graph.FAIL
+
+
+def test_recheck_gap_does_not_take_over_an_older_namesake():
+    payload = lens_graph.recheck_payload("link", titles=("Index", "Beer"))
+    notes = (_Note(5, 50, "Index", born=BEFORE), _Note(6, 60, "Beer", born=BEFORE))
+    analysis = lens_graph.recheck_analysis(_View(notes, edges=((50, 60),)))
+    # The gap's own Index (id 1) is gone; the other Index already links Beer.
+    verdict, match = lens_graph.recheck_gap("link", payload, (1, 6), ("Index", "Beer"), analysis, raised_at=RAISED)
+    assert (verdict, match.ids, match.remapped) == (lens_graph.GONE, (None, 6), 0)
 
 
 def test_recheck_gap_on_a_missing_note():
@@ -160,15 +257,16 @@ def test_recheck_gap_on_a_missing_note():
 
 
 class _Note:
-    def __init__(self, note_id, file_id, title, aliases=()):
+    def __init__(self, note_id, file_id, title, aliases=(), born=None):
         self.id, self.file_id, self.title, self.aliases = note_id, file_id, title, aliases
         self.kind, self.summary, self.body = "concept", None, ""
         self.updated_at = NOW
+        self.created_at = born
 
 
 class _View:
-    def __init__(self, notes):
-        self.notes, self.edges, self.outside, self.unresolved, self.knowledge_titles = notes, (), {}, (), {}
+    def __init__(self, notes, edges=()):
+        self.notes, self.edges, self.outside, self.unresolved, self.knowledge_titles = notes, edges, {}, (), {}
 
 
 # --- «набросать» / «применить» --------------------------------------------------------------
@@ -198,13 +296,41 @@ async def test_an_ambiguous_title_is_not_remapped(sessionmaker, caplog, live_log
     caplog.set_level(logging.INFO)
     ids = await seed(sessionmaker)
     await rekey(sessionmaker, ids["a"], path="Lens/Люди/Ashby.md")
-    async with sessionmaker() as session:
-        await _lens_note(session, "Lens/Понятия/Ashby.md", "Ashby", "Другой текст.")
-        await session.commit()
-    assert await ask(sessionmaker, ids["missing"]) == "gone"
+    await add_note(sessionmaker, "Lens/Понятия/Ashby.md", "Ashby", created_at=LATER)
+    assert await ask(sessionmaker, ids["missing"]) == lens_assist.AMBIGUOUS
+    assert await ask(sessionmaker, ids["link"], kind=lens_assist.LINK) == lens_assist.AMBIGUOUS
     assert (await gap_row(sessionmaker, ids["missing"])).note_ids == [ids["a"]]
-    record = _gone_record(caplog)
-    assert (record.ids_stored, record.ids_found, record.ids_without_sha, record.remapped) == (1, 0, 0, 0)
+    record = _gone_record(caplog, lens_assist.AMBIGUOUS)
+    assert (record.ids_stored, record.ids_found, record.remapped, record.ids_unsure) == (1, 0, 0, 1)
+    assert "Ashby" not in _lines(caplog)
+    # Not gone: «проверить» keeps it open, by title, and stores nothing.
+    assert await check(sessionmaker, ids["missing"]) == "still_open"
+    assert await check(sessionmaker, ids["link"]) == "still_open"
+    assert (await gap_row(sessionmaker, ids["link"])).note_ids == [ids["a"], ids["b"]]
+
+
+async def test_a_moved_note_with_an_older_namesake_is_still_found(sessionmaker):
+    ids = await seed(sessionmaker)
+    # Another "Ashby" was in the lens when the gap was raised (made with
+    # the seeded notes, a day before NOW), and one holds it as an alias.
+    other = await add_note(sessionmaker, "Lens/Понятия/Ashby.md", "Ashby")
+    await add_note(sessionmaker, "Lens/Эшби.md", "Эшби", aliases=("Ashby",))
+    new_a = await rekey(sessionmaker, ids["a"], path="Lens/Люди/Ashby.md")
+    assert await check(sessionmaker, ids["link"]) == "still_open"
+    assert (await gap_row(sessionmaker, ids["link"])).note_ids == [new_a, ids["b"]]
+    assert await ask(sessionmaker, ids["missing"]) == lens_assist.OK
+    assert (await draft(sessionmaker, ids["missing"])).note_ids == [new_a]
+    assert other != new_a
+
+
+async def test_a_deleted_note_is_not_handed_to_an_older_namesake(sessionmaker):
+    ids = await seed(sessionmaker)
+    await add_note(sessionmaker, "Lens/Архив/Ashby.md", "Ashby")
+    await remove(sessionmaker, ids["a"])
+    assert await ask(sessionmaker, ids["link"], kind=lens_assist.LINK) == "gone"
+    assert await ask(sessionmaker, ids["missing"]) == "gone"
+    assert (await gap_row(sessionmaker, ids["link"])).note_ids == [ids["a"], ids["b"]]
+    assert await check(sessionmaker, ids["link"]) == "gone"
 
 
 async def test_notes_truly_gone_refuse_with_what_to_do_and_check_closes_the_gap(
@@ -242,9 +368,14 @@ async def test_a_note_without_a_hash_is_counted(sessionmaker, caplog, live_logge
 def test_the_gone_answer_says_what_to_do_in_telegram_and_the_mini_app():
     for refusals in (garden_ui.APPLY_REFUSALS, garden_ui.DRAFT_REFUSALS):
         assert refusals["gone"] == garden_ui.GONE_REFUSAL
-    assert "«Проверить»" in garden_ui.GONE_REFUSAL
-    # A callback answer holds 200 characters.
-    assert len(garden_ui.GONE_REFUSAL) <= 200
+        assert refusals[lens_assist.AMBIGUOUS] == garden_ui.AMBIGUOUS_REFUSAL
+    # A note may be back after the next vault pass: wait first, and
+    # «Проверить» only for notes gone for good, since it closes the gap.
+    assert "позже" in garden_ui.GONE_REFUSAL
+    assert "насовсем, «Проверить» закроет" in garden_ui.GONE_REFUSAL
+    for text in (garden_ui.GONE_REFUSAL, garden_ui.AMBIGUOUS_REFUSAL):
+        # A callback answer holds 200 characters; `.format(n=...)` is applied.
+        assert len(text) <= 200 and "{" not in text
 
 
 # --- «проверить» ---------------------------------------------------------------------------
@@ -280,7 +411,7 @@ async def test_the_garden_recheck_remaps_a_renamed_note_and_resolves_a_gone_one(
     prepared = lens_garden.prepare(view, known, now=NOW + datetime.timedelta(days=7))
     # The link lost Beer for good: GONE. The missing note's source was renamed: still open.
     assert prepared.resolved_ids == (ids["link"],)
-    assert prepared.remapped == {ids["missing"]: (new_a,)}
+    assert prepared.remapped == {ids["missing"]: lens.Remap((ids["a"],), (new_a,))}
     async with sessionmaker() as session:
         await lens.record_garden(
             session, idle_run_id=None, iso_week="2026-W41", version_id=None, findings={},
@@ -303,7 +434,8 @@ async def test_record_garden_leaves_a_resolved_gap_alone(sessionmaker):
         )
         await lens.record_garden(
             session, idle_run_id=None, iso_week="2026-W41", version_id=None, findings={},
-            resolved_ids=(), reopened_ids=(), new=(), now=NOW, remapped={ids["link"]: (999, 998)},
+            resolved_ids=(), reopened_ids=(), new=(), now=NOW,
+            remapped={ids["link"]: lens.Remap((ids["a"], ids["b"]), (999, 998))},
         )
         await session.commit()
     assert (await gap_row(sessionmaker, ids["link"])).note_ids == [ids["a"], ids["b"]]
@@ -315,3 +447,57 @@ async def test_epoch_and_message_checks_come_first(sessionmaker):
     assert await ask(sessionmaker, ids["missing"], epoch="zzzzzz") == "stale"
     assert await ask(sessionmaker, ids["missing"], message_id=MESSAGE + 1) == "stale"
     assert await ask(sessionmaker, ids["missing"], epoch=EPOCH) == "gone"
+
+
+async def test_the_garden_does_not_overwrite_ids_a_tap_stored_meanwhile(sessionmaker):
+    ids = await seed(sessionmaker)
+    first = await rekey(sessionmaker, ids["a"], path="Lens/Люди/Ashby.md")
+    # The garden reads the lens and finds Ashby under `first` ...
+    async with sessionmaker() as session:
+        view = await lens.garden_view(session)
+        known = await lens.known_gaps(session)
+    prepared = lens_garden.prepare(view, known, now=NOW + datetime.timedelta(days=7))
+    assert prepared.remapped[ids["missing"]] == lens.Remap((ids["a"],), (first,))
+    # ... then, during its model call, a vault pass re-keys it again and
+    # a «набросать» tap stores the newer id.
+    second = await rekey(sessionmaker, first, path="Lens/Кибернетика/Ashby.md")
+    assert await ask(sessionmaker, ids["missing"]) == lens_assist.OK
+    async with sessionmaker() as session:
+        await lens.record_garden(
+            session, idle_run_id=None, iso_week="2026-W41", version_id=None, findings={},
+            resolved_ids=(), reopened_ids=(), new=(), now=NOW, remapped=prepared.remapped,
+        )
+        await session.commit()
+    assert (await gap_row(sessionmaker, ids["missing"])).note_ids == [second]
+
+
+async def test_check_does_not_overwrite_ids_stored_since_it_read_the_gap(sessionmaker):
+    ids = await seed(sessionmaker)
+    async with sessionmaker() as session:
+        stale = lens.Remap((ids["a"], ids["b"]), (ids["a"], 999))
+        await session.execute(update(LensGap).where(LensGap.id == ids["link"]).values(note_ids=[ids["a"], 998]))
+        assert await lens.remap_gap_notes(session, ids["link"], stale) is False
+        await session.commit()
+    assert (await gap_row(sessionmaker, ids["link"])).note_ids == [ids["a"], 998]
+
+
+async def test_a_gap_is_stamped_with_its_runs_clock_and_a_note_with_its_birth(sessionmaker):
+    ids = await seed(sessionmaker)
+    gap = await gap_row(sessionmaker, ids["link"])
+    assert gap.created_at == NOW
+    async with sessionmaker() as session:
+        assert next(g for g in await lens.known_gaps(session) if g.id == ids["link"]).created_at == NOW
+        file = VaultFile(path="Lens/Новая.md", role="note", note_class="knowledge")
+        session.add(file)
+        await session.flush()
+        assert await lens.store(session, file.id, kind="concept", title="Новая", summary=None, body="Текст.", now=LATER)
+        await session.commit()
+        note = (await session.execute(select(LensNote).where(LensNote.vault_file_id == file.id))).scalar_one()
+        assert note.created_at == LATER
+        # An edit moves `updated_at`, never the birth.
+        assert await lens.store(
+            session, file.id, kind="concept", title="Новая", summary=None, body="Другой.", now=LATER + datetime.timedelta(days=1)
+        )
+        await session.commit()
+        await session.refresh(note)
+        assert note.created_at == LATER and note.updated_at > LATER
