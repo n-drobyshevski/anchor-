@@ -179,6 +179,77 @@ def test_every_error_constant_is_in_the_closed_set():
     assert declared == set(errors.FETCH_ERROR_CODES)
 
 
+def _code_names(node: ast.expr) -> list[ast.expr]:
+    """The parts of an `error_code=` value that name a code: both sides
+    of an `a or B` fallback, the value itself otherwise."""
+    if isinstance(node, ast.BoolOp):
+        return [part for value in node.values for part in _code_names(value)]
+    return [node]
+
+
+def test_every_job_failure_uses_a_declared_code():
+    """jobs.JOB_ERROR_CODES is the set app/tg/research.py words, one
+    phrase each: a job may end only with one of its members, never with
+    a literal or a provider's own text (plan 12)."""
+    from app.research import jobs, search
+
+    tree = ast.parse(_code_without_docstrings(pathlib.Path("app/research/jobs.py")))
+    modules = {"search": search, "errors": errors}
+    checked: set[str] = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "_finish"):
+            continue
+        for keyword in node.keywords:
+            if keyword.arg != "error_code":
+                continue
+            for part in _code_names(keyword.value):
+                if isinstance(part, ast.Constant):
+                    assert part.value is None, f"_finish with a literal code: {part.value!r}"
+                elif isinstance(part, ast.Name) and part.id.isupper():
+                    checked.add(getattr(jobs, part.id))
+                elif isinstance(part, ast.Attribute) and getattr(part.value, "id", "") in modules:
+                    checked.add(getattr(modules[part.value.id], part.attr))
+                # Anything else is a variable: a fetch's code (closed,
+                # test above), a search outcome's (search.SEARCH_ERROR_CODES)
+                # or provider_code's (below).
+    assert len(checked) > 5, "no _finish sites found -- the scanner is broken"
+    unknown = checked - jobs.JOB_ERROR_CODES
+    assert not unknown, f"codes not in JOB_ERROR_CODES: {sorted(unknown)}"
+
+
+def test_a_provider_failure_is_always_a_declared_code():
+    """A model call's error carries whatever the provider put in it (an
+    exception's class name on OpenRouter); the job keeps it only if it
+    is one of ours."""
+    from app.llm.provider import LLMError, LLMRetryableError
+    from app.research import jobs
+
+    assert jobs.provider_code(LLMError("sub_timeout")) == "sub_timeout"
+    assert jobs.provider_code(LLMError("billing_source")) == "billing_source"
+    assert jobs.provider_code(LLMRetryableError()) == jobs.PROVIDER_RETRY
+    for raw in ("HTTPStatusError", "openrouter body error code=403", "", "the page said x"):
+        assert jobs.provider_code(LLMError(raw)) == jobs.PROVIDER_ERROR
+    assert jobs.provider_code(LLMError()) == jobs.PROVIDER_ERROR
+    assert {jobs.PROVIDER_ERROR, jobs.PROVIDER_RETRY} | jobs.PROVIDER_CODES <= jobs.JOB_ERROR_CODES
+
+
+def test_every_search_failure_is_a_declared_job_code():
+    from app.research import jobs, search
+
+    assert search.SEARCH_ERROR_CODES <= jobs.JOB_ERROR_CODES
+    assert errors.FETCH_ERROR_CODES <= jobs.JOB_ERROR_CODES
+
+
+def test_every_job_code_looks_like_a_code():
+    """The fallback shows a code only when it has this shape
+    (app/tg/research.py's CODE_SHAPE): every one of ours must."""
+    from app.research import jobs
+    from app.tg import research as research_ui
+
+    for code in jobs.JOB_ERROR_CODES:
+        assert research_ui.CODE_SHAPE.fullmatch(code), code
+
+
 # The modules in this package allowed to log, and why each one is here.
 #
 # 4b: jobs.py, because it is the module that writes the database and

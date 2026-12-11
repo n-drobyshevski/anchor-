@@ -43,6 +43,7 @@ attach it to.
 
 from __future__ import annotations
 
+import re
 import urllib.parse
 
 from aiogram import Bot
@@ -52,7 +53,7 @@ from app.config import Settings
 from app.core import cards
 from app.core.clock import Clock, SystemClock
 from app.db.models import StudyCard
-from app.research import errors
+from app.research import errors, search
 from app.research import jobs as research_jobs
 from app.tg.send import answer_callback, edit_keyboard, send_keyboard
 
@@ -183,10 +184,11 @@ NOTHING_FOUND_TEXT = "Ничего полезного не нашлось."
 FAILED_TEXT = "Не получилось: {error}."
 
 # A human-readable (lowercase, no trailing period -- FAILED_TEXT adds
-# one) phrase per app/research/errors.py code, plus "cap" for a job the
-# spend cap stopped mid-run. Never the raw code and never anything from
-# the page itself (plan section 12): these are our own words about our
-# own closed set of reasons, not text that touched the web.
+# one) phrase per code in research_jobs.JOB_ERROR_CODES, the closed set
+# a job can end with. Never the raw code (bar the fallback's, below) and
+# never anything from the page itself (plan section 12): these are our
+# own words about our own closed set of reasons, not text that touched
+# the web.
 ERROR_RU = {
     errors.BLOCKED_SCHEME: "недопустимый протокол ссылки",
     errors.BLOCKED_USERINFO: "ссылка содержит логин и пароль",
@@ -212,7 +214,56 @@ ERROR_RU = {
     # The Claude subscription (app/llm/claude_sub.py) stayed at its
     # limit longer than the job may wait, or hit it after cards were made.
     research_jobs.SUB_BUSY: "подписка Claude на лимите",
+    research_jobs.BAD_URL: "у задания нет ссылки",
+    research_jobs.EMPTY_PACKET: "в наборе сайтов пусто",
+    research_jobs.NOT_FOUND: "задание удалено",
+    # Lens research only (app/tg/garden.py's result message).
+    research_jobs.GAP_GONE: "пункт сада закрыт раньше, чем дошла очередь",
+    research_jobs.QUERY_REFUSED: "поисковый запрос не прошёл проверку",
+    research_jobs.STALE: "задание слишком долго ждало очереди",
+    # No URL to read (app/research/search.py). Without a packet (/web,
+    # the open web); PACKET_ERROR_RU says the same with its sites.
+    search.NO_RESULTS: "поиск не нашёл подходящих страниц",
+    search.NO_RESULTS_PROVIDER: "поиск не вернул ни одной страницы",
+    search.NO_RESULTS_FILTERED: "поиск вернул только страницы, которые нельзя читать",
+    search.NO_RESULTS_RECENT: "нашлись только страницы, которые уже читались за последние 30 дней",
+    # A model call failed (research_jobs.provider_code).
+    research_jobs.PROVIDER_ERROR: "модель ответила ошибкой",
+    research_jobs.PROVIDER_RETRY: "сервис модели временно не ответил",
+    "claude_sub_off": "подписка Claude не подключена (нет CLAUDE_CODE_OAUTH_TOKEN)",
+    "sub_timeout": "подписка Claude не ответила вовремя",
+    "sub_cli": "на сервере не нашёлся Claude CLI",
+    "sub_error": "подписка Claude ответила ошибкой",
+    "refusal": "модель отказалась отвечать",
+    "empty_completion": "модель вернула пустой ответ",
+    "no_messages": "запрос к модели вышел пустым",
+    "unknown_claude_sub_model": "этой модели подписки нет в таблице моделей",
+    "error_max_turns": "Claude CLI не уложился в отведённые ходы",
+    "error_during_execution": "Claude CLI упал во время работы",
+    "error_max_budget_usd": "Claude CLI упёрся в свой лимит бюджета",
 }
+
+# The search codes again, for a job that searched a packet: which one
+# and its sites (config, never web text), so «ничего не нашлось» says
+# where. NO_RESULTS_PROVIDER also says what can be done about it: on
+# the Claude subscription route reddit.com often returns nothing at all
+# (README, PACKET_FORUMS).
+PACKET_ERROR_RU = {
+    search.NO_RESULTS: "поиск не нашёл страниц на сайтах набора ({where})",
+    search.NO_RESULTS_PROVIDER: (
+        "поиск не вернул ни одной страницы с сайтов набора ({where}); "
+        "можно добавить другие сайты в {setting}"
+    ),
+    search.NO_RESULTS_FILTERED: (
+        "поиск вернул страницы только с других сайтов, не из набора ({where})"
+    ),
+    search.NO_RESULTS_RECENT: (
+        "на сайтах набора ({where}) нашлись только страницы, "
+        "которые уже читались за последние 30 дней"
+    ),
+}
+# Sites a «({where})» names before it says how many more there are.
+WHERE_MAX_DOMAINS = 5
 
 # The Claude subscription refused for a reason waiting will not mend
 # (app/llm/claude_sub.py's UNAVAILABLE): said once per outage, as the
@@ -227,16 +278,65 @@ SUBSCRIPTION_RU = {
 
 def subscription_notice(code: str) -> str:
     """«Подписка недоступна: …» for one of SUBSCRIPTION_RU's codes."""
-    return SUBSCRIPTION_TEXT.format(reason=SUBSCRIPTION_RU.get(code, ERROR_RU_FALLBACK))
+    return SUBSCRIPTION_TEXT.format(reason=SUBSCRIPTION_RU.get(code) or fallback(code))
+
+
 # A safe fallback for a code this mapping does not carry. Codes are a
 # closed, reviewed set (tests/test_research_isolation.py pins it), so
 # this should never actually fire -- it exists so an unmapped code fails
-# soft, as a vague-but-honest message, rather than raising or leaking a
-# raw internal string to the chat.
+# soft, as a vague-but-honest message, rather than raising. It carries
+# the code itself, so the owner can report what failed: always one of
+# our own identifiers (study_job.error_code is only ever written from
+# the closed set), and shown only if it looks like one (CODE_SHAPE) --
+# a second line, so free text can never reach the chat this way.
 ERROR_RU_FALLBACK = "техническая проблема"
+FALLBACK_WITH_CODE = "техническая проблема (код: {code})"
+CODE_SHAPE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,47}")
 
 
-def completion_text(*, status: str, error_code: str | None, visible_cards: int) -> str:
+def fallback(code: str | None) -> str:
+    """«техническая проблема (код: …)», or without the code when there is
+    none or it does not look like one of ours."""
+    if code and CODE_SHAPE.fullmatch(code):
+        return FALLBACK_WITH_CODE.format(code=code)
+    return ERROR_RU_FALLBACK
+
+
+def where(packet: str, domains) -> str:
+    """«forums: reddit.com» -- a packet and its sites, at most
+    WHERE_MAX_DOMAINS of them named."""
+    domains = list(domains or ())
+    if not domains:
+        return packet
+    shown = ", ".join(domains[:WHERE_MAX_DOMAINS])
+    if len(domains) > WHERE_MAX_DOMAINS:
+        shown += f" и ещё {len(domains) - WHERE_MAX_DOMAINS}"
+    return f"{packet}: {shown}"
+
+
+def error_phrase(code: str | None, *, packet: str | None = None, domains=()) -> str:
+    """The phrase for a failed job's code: with its packet's sites for a
+    search that found nothing, ERROR_RU's otherwise, the fallback (with
+    the code) for one neither knows."""
+    if packet and code in PACKET_ERROR_RU:
+        return PACKET_ERROR_RU[code].format(
+            where=where(packet, domains), setting=f"PACKET_{packet.upper()}"
+        )
+    phrase = ERROR_RU.get(code or "")
+    return phrase if phrase is not None else fallback(code)
+
+
+CANCELLED_TEXT = "Задание отменено."
+
+
+def completion_text(
+    *,
+    status: str,
+    error_code: str | None,
+    visible_cards: int,
+    packet: str | None = None,
+    domains=(),
+) -> str:
     """The one message a finished job earns (plan section 9).
 
     Takes the outcome's own fields rather than a `ResearchOutcome`
@@ -244,15 +344,20 @@ def completion_text(*, status: str, error_code: str | None, visible_cards: int) 
     dataclass -- it already imports the module for the refusal-code
     constants above, but keeping the completion path duck-typed means
     it is exercised by a plain dict in tests without constructing one.
+    `packet` and `domains` (its sites, from config) let a search that
+    found nothing say where it looked.
     """
     if status == "done":
         if visible_cards > 0:
             return DONE_TEXT.format(n=visible_cards, noun=card_noun(visible_cards))
         # plan section 7: zero surviving cards is `done`, not `failed`.
         return NOTHING_FOUND_TEXT
+    if status == research_jobs.CANCELLED:
+        # /delete took the job mid-run: nothing failed.
+        return CANCELLED_TEXT
     if error_code in SUBSCRIPTION_RU:
         return subscription_notice(error_code)
-    return FAILED_TEXT.format(error=ERROR_RU.get(error_code, ERROR_RU_FALLBACK))
+    return FAILED_TEXT.format(error=error_phrase(error_code, packet=packet, domains=domains))
 
 
 # --- rendering ---

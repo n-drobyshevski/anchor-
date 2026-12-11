@@ -62,6 +62,7 @@ from app.core.idle.planner import plan_manual_garden, plan_manual_lens_research
 from app.core.state import get_state
 from app.llm import claude_sub
 from app.research import jobs
+from app.tg import research as research_ui
 from app.tg.vault import _ru_plural
 from app.vault import lens
 from app.vault.client import VaultClient
@@ -136,7 +137,10 @@ GARDEN_NOW_REPLIES = {
     idle_gate.SUB_BUSY: "Подписка Claude на лимите — сад подождёт. Попробуй позже.",
 }
 GARDEN_NOW_SUB_BUSY = "Подписка Claude на лимите до {time} — сад можно будет запустить тогда."
-GARDEN_NOW_FAILED = "Не вышло запустить сад. Попробуй ещё раз."
+# A reason neither table words (a race on the run's key, "dedup", or a
+# gate reason added later): said with its code (app/tg/research.py's
+# `fallback`), so the owner can report it.
+GARDEN_NOW_FAILED = "Не вышло запустить сад: {error}. Попробуй ещё раз."
 
 # `/lens research now`: one reply per `manual_lens_research_gate` reason.
 # The result message then follows from app/tg/garden.py, under its holds.
@@ -160,7 +164,7 @@ RESEARCH_NOW_REPLIES = {
 RESEARCH_NOW_SUB_BUSY = (
     "Подписка Claude на лимите до {time} — исследование можно будет запустить тогда."
 )
-RESEARCH_NOW_FAILED = "Не вышло запустить исследование. Попробуй ещё раз."
+RESEARCH_NOW_FAILED = "Не вышло запустить исследование: {error}. Попробуй ещё раз."
 
 # L4: `/lens undo`, one reply per echo_write.undo_last outcome.
 UNDO_REPLIES = {
@@ -366,7 +370,9 @@ async def garden_now(sessionmaker, settings: Settings, clock: Clock) -> str:
         return await _sub_busy_reply(
             sessionmaker, settings, clock, GARDEN_NOW_SUB_BUSY, GARDEN_NOW_REPLIES[reason]
         )
-    return GARDEN_NOW_REPLIES.get(reason, GARDEN_NOW_FAILED)
+    return GARDEN_NOW_REPLIES.get(reason) or GARDEN_NOW_FAILED.format(
+        error=research_ui.fallback(reason)
+    )
 
 
 async def research_now(sessionmaker, settings: Settings, clock: Clock) -> str:
@@ -382,7 +388,9 @@ async def research_now(sessionmaker, settings: Settings, clock: Clock) -> str:
         return await _sub_busy_reply(
             sessionmaker, settings, clock, RESEARCH_NOW_SUB_BUSY, RESEARCH_NOW_REPLIES[reason]
         )
-    return RESEARCH_NOW_REPLIES.get(reason, RESEARCH_NOW_FAILED)
+    return RESEARCH_NOW_REPLIES.get(reason) or RESEARCH_NOW_FAILED.format(
+        error=research_ui.fallback(reason)
+    )
 
 
 async def _sub_busy_reply(

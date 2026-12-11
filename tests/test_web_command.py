@@ -362,7 +362,7 @@ async def test_nothing_found_fails_the_job(sessionmaker):
     settings = _settings()
     run = await _enqueue(sessionmaker, settings)
     outcome = await _run(sessionmaker, settings, run.job_id, WebProvider(citations=()))
-    assert (outcome.status, outcome.error_code) == ("failed", search.NO_RESULTS)
+    assert (outcome.status, outcome.error_code) == ("failed", search.NO_RESULTS_PROVIDER)
 
 
 async def test_the_open_web_still_refuses_what_the_fetcher_would():
@@ -625,9 +625,8 @@ async def test_a_failed_job_says_why(sessionmaker):
     await _done_job(sessionmaker, provider=WebProvider(citations=()))
     bot, fake = make_bot()
     await web_ui.send_web_answers(sessionmaker, bot, _settings(), _clock())
-    assert fake.sent[-1].text == "🔎 " + research_ui.FAILED_TEXT.format(
-        error=research_ui.ERROR_RU_FALLBACK
-    )
+    # What failed, in words: not «техническая проблема».
+    assert fake.sent[-1].text == "🔎 Не получилось: поиск не вернул ни одной страницы."
     assert fake.sent[-1].reply_markup is None
 
 

@@ -39,7 +39,7 @@ from app.db.models import (
 )
 from app import worker
 from app.core import report
-from app.llm.provider import LLMResponse, LLMUsage
+from app.llm.provider import LLMError, LLMResponse, LLMRetryableError, LLMUsage
 from app.research import distill, errors, jobs, search
 from app.research.fetch import Clip, FetchFailure
 from conftest import FakeLLMProvider
@@ -1095,6 +1095,45 @@ async def test_a_search_that_finds_nothing_fails_the_job(sessionmaker, clock):
     async with sessionmaker() as session:
         job = await session.get(StudyJob, job_id)
     assert job.searches_used == 2
+
+
+async def test_an_empty_search_names_its_packet(sessionmaker, clock):
+    """The outcome carries the packet, so the completion line can say
+    which sites were searched."""
+    settings = _study_settings()
+    job_id, _ = await _enqueue_study(sessionmaker, clock, settings)
+    outcome = await _run_study(
+        sessionmaker, clock, settings, job_id,
+        search_fn=_Search(error_code=search.NO_RESULTS_PROVIDER, calls=2),
+        fetch_fn=_fetch_by_url({}), provider=FakeLLMProvider(),
+    )
+    assert (outcome.error_code, outcome.packet) == (search.NO_RESULTS_PROVIDER, "forums")
+
+
+@pytest.mark.parametrize(
+    "raised,code",
+    [
+        (LLMError("sub_timeout"), "sub_timeout"),
+        (LLMError("refusal"), "refusal"),
+        (LLMError("HTTPStatusError"), jobs.PROVIDER_ERROR),
+        (LLMRetryableError(), jobs.PROVIDER_RETRY),
+    ],
+)
+async def test_a_failed_model_call_ends_the_job_with_its_code(sessionmaker, clock, raised, code):
+    """Before, the error escaped, the job stayed `distilling`, and its
+    redelivery called it `interrupted` -- hiding what had failed."""
+    settings = _settings()
+    job_id = await _enqueue(sessionmaker, clock, settings)
+    async with sessionmaker() as session:
+        outcome = await jobs.run_research_job(
+            session, settings, FakeLLMProvider(raises=[raised]), job_id=job_id, url=URL,
+            clock=clock, timezone=TIMEZONE, fetch_fn=_fetch_ok(_clip()),
+        )
+    assert (outcome.status, outcome.error_code) == ("failed", code)
+    async with sessionmaker() as session:
+        row = await session.get(StudyJob, job_id)
+    assert (row.status, row.error_code) == ("failed", code)
+    assert row.finished_at is not None
 
 
 async def test_every_search_call_is_ledgered_even_a_fruitless_one(sessionmaker, clock):

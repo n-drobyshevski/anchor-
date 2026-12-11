@@ -49,6 +49,7 @@ from app.core import echo_write
 from app.core.clock import FrozenClock
 from app.db.models import Job, LensNote, SpendLedger, StudyCard, StudyClip, StudyJob, UserState, VaultFile
 from app.research import jobs
+from app.research import search as research_search
 from app.tg import data as data_ui
 from app.tg import garden
 from app.tg import lens as lens_ui
@@ -200,7 +201,10 @@ async def _tap_research(sessionmaker, gap_id: int, settings=None, *, epoch=EPOCH
     return fake
 
 
-async def _finish(sessionmaker, job_id: int, *, cards=(("pending", CARD_TEXT),), status: str = "done") -> list[int]:
+async def _finish(
+    sessionmaker, job_id: int, *, cards=(("pending", CARD_TEXT),), status: str = "done",
+    error_code: str = research_search.NO_RESULTS_PROVIDER,
+) -> list[int]:
     """Play the pipeline: one clip, these cards, the job finished."""
     async with sessionmaker() as session:
         job = await session.get(StudyJob, job_id)
@@ -208,7 +212,7 @@ async def _finish(sessionmaker, job_id: int, *, cards=(("pending", CARD_TEXT),),
         job.status = status
         job.finished_at = NOW
         if status == "failed":
-            job.error_code = "search_failed"
+            job.error_code = error_code
         clip = StudyClip(job_id=job_id, url=URL, domain=DOMAIN, text=CARD_QUOTE, fetched_at=NOW)
         session.add(clip)
         await session.flush()
@@ -226,13 +230,15 @@ async def _finish(sessionmaker, job_id: int, *, cards=(("pending", CARD_TEXT),),
         return ids
 
 
-async def _researched(sessionmaker, kind: str = "missing", *, cards=(("pending", CARD_TEXT),), status="done"):
+async def _researched(
+    sessionmaker, kind: str = "missing", *, cards=(("pending", CARD_TEXT),), status="done", **finish
+):
     """A garden, a research tapped on the `kind` gap, and its job finished."""
     g = await _garden(sessionmaker)
     fake = await _tap_research(sessionmaker, g[kind])
     assert fake.answered[-1].text == "Исследую."
     (job,) = await _jobs(sessionmaker)
-    card_ids = await _finish(sessionmaker, job.id, cards=cards, status=status)
+    card_ids = await _finish(sessionmaker, job.id, cards=cards, status=status, **finish)
     return g, job.id, card_ids
 
 
@@ -475,19 +481,33 @@ async def test_each_hold_keeps_the_result_unsent(sessionmaker, settings, state, 
     assert (await _gap(sessionmaker, g["missing"]))["status"] == "researched"
 
 
+_LENS_SITES = ("plato.stanford.edu", "en.wikipedia.org")
+
+
 @pytest.mark.parametrize(
-    "cards,status",
-    [((), "done"), ((("hidden", "x"),), "done"), ((), "failed")],
+    "cards,status,last",
+    [
+        ((), "done", "Ничего не нашлось. Пункт снова открыт в сообщении сада."),
+        ((("hidden", "x"),), "done", "Ничего не нашлось. Пункт снова открыт в сообщении сада."),
+        # A failed one says why, with the sites it searched (config).
+        (
+            (),
+            "failed",
+            "Не получилось: поиск не вернул ни одной страницы с сайтов набора "
+            "(lens: plato.stanford.edu, en.wikipedia.org); можно добавить другие сайты "
+            "в PACKET_LENS. Пункт снова открыт в сообщении сада.",
+        ),
+    ],
     ids=["nothing-found", "all-hidden", "failed"],
 )
-async def test_a_spent_research_says_nothing_found_and_reopens_the_gap(sessionmaker, cards, status):
+async def test_a_spent_research_says_nothing_found_and_reopens_the_gap(sessionmaker, cards, status, last):
     g, job_id, _ids = await _researched(sessionmaker, "tension", cards=cards, status=status)
-    sent, fake = await _deliver(sessionmaker)
+    sent, fake = await _deliver(sessionmaker, _settings(PACKET_LENS=",".join(_LENS_SITES)))
     assert sent == 1
     assert fake.sent[0].text.splitlines() == [
         "Сад линзы: исследование.",
         "Противоречие: «Ashby» — «Beer»",
-        "Ничего не нашлось. Пункт снова открыт в сообщении сада.",
+        last,
     ]
     assert fake.sent[0].reply_markup is None
     gap = await _gap(sessionmaker, g["tension"])
@@ -508,7 +528,18 @@ async def test_a_spent_research_says_nothing_found_and_reopens_the_gap(sessionma
     assert len(await _jobs(sessionmaker)) == 1
 
 
-async def test_a_job_unfinished_after_three_days_goes_out_as_nothing_found(sessionmaker):
+async def test_a_failed_research_with_an_unworded_code_says_the_code(sessionmaker):
+    """The fallback carries the code, so the owner can report it; a code
+    that does not look like one of ours is never shown."""
+    await _researched(sessionmaker, "tension", cards=(), status="failed", error_code="new_code_1")
+    _sent, fake = await _deliver(sessionmaker)
+    assert fake.sent[0].text.splitlines()[-1] == (
+        "Не получилось: техническая проблема (код: new_code_1). "
+        "Пункт снова открыт в сообщении сада."
+    )
+
+
+async def test_a_job_unfinished_after_three_days_goes_out_as_stale(sessionmaker):
     g = await _garden(sessionmaker)
     await _tap_research(sessionmaker, g["bridge"])
     (job,) = await _jobs(sessionmaker)
@@ -520,7 +551,7 @@ async def test_a_job_unfinished_after_three_days_goes_out_as_nothing_found(sessi
         await session.commit()
     sent, fake = await _deliver(sessionmaker)
     assert sent == 1
-    assert "Ничего не нашлось." in fake.sent[0].text
+    assert "Не получилось: задание слишком долго ждало очереди." in fake.sent[0].text
     async with sessionmaker() as session:
         row = await session.get(StudyJob, job.id)
         assert (row.status, row.error_code) == ("failed", jobs.STALE)

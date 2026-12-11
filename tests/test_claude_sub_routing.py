@@ -11,7 +11,9 @@ call reaches it, and what a job does when it is busy or refuses.
   the safety model by default.
 - The worker's research job: busy defers the queue row (no failed
   attempt) up to MAX_DEFER, then drops the job as `sub_busy`; a lasting
-  refusal fails it with its code and one «Подписка недоступна» line.
+  refusal fails it with its code and one «Подписка недоступна» line;
+  any other failed call ends it with its code, and a packet search that
+  came back empty says which sites it searched.
 - The idle gate holds a kind whose role runs on the subscription while
   it is busy, and the runner records such a run as skipped:sub_busy.
 
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -46,11 +49,14 @@ from app.llm.provider import (
     for_role,
 )
 from app.research import jobs as research_jobs
+from app.research import search
 from app.tg import menu
 from app.tg import research as research_ui
 from app.worker import process_one_job
 from conftest import make_bot
-from fake_claude_sdk import FakeLimits, FakeQuery, init, plain, result
+from fake_claude_sdk import (
+    HANG, FakeLimits, FakeQuery, init, plain, result, search_result, search_use,
+)
 
 SONNET = "claude-sub/claude-sonnet-5-5"
 PARIS = "Europe/Paris"
@@ -332,6 +338,70 @@ async def test_a_lasting_refusal_fails_the_job_with_its_code_and_says_so_once(se
     assert fake.sent[0].text.startswith("Подписка недоступна: ")
     # The job's own line was the notice: nothing is left to say.
     assert claude_sub.take_notice() is None
+
+
+async def test_a_packet_the_subscriptions_search_has_nothing_on_says_so(
+    sessionmaker, caplog, monkeypatch
+):
+    """The production case: a forums (reddit.com) job on the subscription,
+    whose web search returns no reddit.com page -- nothing on the
+    site-restricted attempt, only other sites on the topic-only one. The
+    job fails `no_results_provider`, the line says which sites, and the
+    log carries counts and codes only."""
+    settings, clock = _study_settings(), _noon()
+    job_id = await _seed(sessionmaker, settings, clock)
+    query = FakeQuery(
+        [init(), search_use(), search_result(hits=[]), result("prose")],
+        [
+            init(), search_use(),
+            search_result(hits=[{"title": "T", "url": "https://elsewhere.example.com/sleep"}]),
+            result("prose"),
+        ],
+    )
+    safety = _sub_provider(query)
+    bot, fake = make_bot()
+    # Alembic's fileConfig disables loggers that exist before it runs.
+    monkeypatch.setattr(logging.getLogger("app.research.jobs"), "disabled", False)
+    caplog.set_level(logging.INFO, logger="app.research.jobs")
+
+    assert await process_one_job(sessionmaker, settings, safety, clock, bot, None, safety)
+
+    async with sessionmaker() as session:
+        study = await session.get(StudyJob, job_id)
+    assert (study.status, study.error_code, study.searches_used) == (
+        "failed", search.NO_RESULTS_PROVIDER, 2,
+    )
+    assert [m.text for m in fake.sent] == [
+        "Не получилось: поиск не вернул ни одной страницы с сайтов набора "
+        "(forums: reddit.com); можно добавить другие сайты в PACKET_FORUMS."
+    ]
+    (line,) = [r for r in caplog.records if r.getMessage() == "research search found nothing"]
+    assert (line.attempts, line.count, line.domain, line.error_code) == (
+        2, 1, "reddit.com", search.NO_RESULTS_PROVIDER,
+    )
+    assert "elsewhere" not in caplog.text and "sleep" not in caplog.text
+
+
+async def test_a_subscription_call_that_fails_ends_the_job_with_its_code(sessionmaker):
+    """Not left `searching` for a redelivery to call `interrupted`: the
+    job fails with the subscription's own code, and the line says it."""
+    settings, clock = _study_settings(), _noon()
+    job_id = await _seed(sessionmaker, settings, clock)
+    claude_sub.install(claude_sub.ClaudeSubBackend(
+        "t", limits=None, query_fn=FakeQuery([init(), HANG]), bundled=claude_sub.WRAPPER,
+        timeout_s=0.05,
+    ))
+    safety = _provider()
+    bot, fake = make_bot()
+
+    assert await process_one_job(sessionmaker, settings, safety, clock, bot, None, safety)
+
+    async with sessionmaker() as session:
+        study = await session.get(StudyJob, job_id)
+        queued = (await session.execute(select(Job).where(Job.kind == research_jobs.RESEARCH))).scalar_one()
+    assert (study.status, study.error_code) == ("failed", "sub_timeout")
+    assert queued.status == "done"
+    assert [m.text for m in fake.sent] == ["Не получилось: подписка Claude не ответила вовремя."]
 
 
 async def test_the_notice_after_an_idle_failure_goes_out_once():

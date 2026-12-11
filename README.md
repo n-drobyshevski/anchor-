@@ -1649,6 +1649,36 @@ Nothing is sent to OpenRouter instead. A wrong token, plan or billing
 source is not waited out: the work fails with its code, and you get
 one «Подписка недоступна: …» message per outage.
 
+Any other failed call (a timeout, a refusal, a CLI error) ends the job
+at once with the subscription's own code, «Не получилось: подписка
+Claude не ответила вовремя.», rather than being retried into
+«задание прервалось на полпути».
+
+### reddit.com and the subscription's search
+
+The research role's searches on the subscription use the CLI's
+WebSearch tool, restricted to the packet's domains. Anthropic's search
+returns nothing from **reddit.com** for many topics, so the default
+`forums` packet (`PACKET_FORUMS=reddit.com`) can come back empty. The
+job then says so: «Не получилось: поиск не вернул ни одной страницы с
+сайтов набора (forums: reddit.com); можно добавить другие сайты в
+PACKET_FORUMS.» (`no_results_provider`). Add other forum domains to
+`PACKET_FORUMS`; nothing falls back to OpenRouter's search. A search
+whose pages were all off the packet says «…только с других сайтов…»
+(`no_results_filtered`), and one whose pages were all read in the last
+30 days says that (`no_results_recent`). The job's log line «research
+search found nothing» carries the attempts, the citations returned and
+the packet's domains, never a URL.
+
+### When a research job fails
+
+Every code a job can end with (`JOB_ERROR_CODES` in
+app/research/jobs.py) has its own Russian phrase in app/tg/research.py,
+pinned by tests. A code without one would read «техническая проблема
+(код: …)», with the code, so it can be reported; the same goes for the
+lens garden's and lens research's replies and `/interests suggest`'s
+failure line.
+
 A subscription call is ledgered at $0 (`cost_source='subscription'`),
 so the dollar caps no longer limit it; the quotas, the daily call cap
 and the guard do. `/state` has a «Подписка» line, and the Mini App's

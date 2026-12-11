@@ -151,14 +151,24 @@ rows. A subscription call is ledgered with `cost_source =
 count. Work that waits shows as a job with a later `run_after`; work
 that gave up shows its code in `debug.study_job.error_code` (`sub_busy`
 past the 24-hour cap, or `sub_auth`, `sub_model`, `billing_source` for a
-route that refuses). Idle kinds held by a busy subscription are
-`skipped:sub_busy` in `/digest`.
+route that refuses; `sub_timeout`, `refusal`, `sub_error`,
+`error_max_turns` and the rest of `claude_sub.CALL_CODES` for a call
+that failed, `provider_error` / `provider_retry` off the subscription).
+A packet search that left nothing to read is `no_results_provider` (the
+search returned no page from the packet's sites: reddit.com on the
+subscription, typically), `no_results_filtered` (pages, none on the
+packet) or `no_results_recent` (all read in the last 30 days); the
+Railway log line «research search found nothing» has its `attempts`,
+`count` (citations returned) and `domain`. Every code a job can end
+with is `JOB_ERROR_CODES` in app/research/jobs.py. Idle kinds held by a
+busy subscription are `skipped:sub_busy` in `/digest`.
 
 ```sh
 psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select * from debug.subscription_rate_limit order by rate_limit_type"
 psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select local_date, category, model, count(*), sum(tokens_in), sum(tokens_out) from debug.spend_ledger where cost_source = 'subscription' group by 1, 2, 3 order by 1 desc limit 30"
 psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select id, kind, status, error, run_after, attempts from debug.job where kind in ('research', 'idle_run', 'send_outbound') order by id desc limit 20"
 psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select id, kind, status, error_code, created_at, finished_at from debug.study_job where error_code like 'sub_%' or error_code = 'billing_source' order by id desc limit 20"
+psql "$ANCHOR_DEBUG_DATABASE_URL" -c "select error_code, count(*) from debug.study_job where status = 'failed' group by 1 order by 2 desc"
 ```
 
 ## Lens notes (L1)

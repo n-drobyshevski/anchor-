@@ -133,7 +133,7 @@ from app.llm.provider import (
     for_role,
     with_max_tokens,
 )
-from app.research import crosscheck, distill, search, sources
+from app.research import crosscheck, distill, errors, search, sources
 from app.research.addresses import parse_target
 from app.research.fetch import Clip, FetchFailure, fetch as default_fetch, make_robots_cache
 
@@ -220,6 +220,39 @@ INTERRUPTED = "interrupted"
 SUB_BUSY = SubscriptionBusy.CODE
 MAX_DEFER = datetime.timedelta(hours=24)
 
+# A model call (a search, a distill) failed for a reason other than the
+# subscription's limits or a lasting refusal (`claude_sub.UNAVAILABLE`).
+# The job fails with the provider's own code when it is one of
+# PROVIDER_CODES -- the subscription route's closed set, plus the
+# OpenRouter seam's refusal to run a `claude-sub/` model without a
+# backend -- and with PROVIDER_ERROR otherwise: an OpenRouter or
+# Anthropic error carries an exception's class name, which is ours to
+# log but not a code we promise to word. PROVIDER_RETRY is a transient
+# failure (5xx, a dropped connection). Failed, not retried: the job is
+# already past `queued`, so a redelivery could only end `interrupted`
+# (run_research_job), and that would hide what happened.
+PROVIDER_ERROR = "provider_error"
+PROVIDER_RETRY = "provider_retry"
+PROVIDER_CODES = claude_sub.CALL_CODES | frozenset({"claude_sub_off"})
+
+# The outcome of a job id with no row: /delete took it.
+NOT_FOUND = "not_found"
+
+# Every `error_code` a research job can end with -- what `study_job`
+# stores and what app/tg/research.py words, one phrase each
+# (tests/test_research_isolation.py pins both). Our own identifiers,
+# never text from a page, a provider or a model.
+JOB_ERROR_CODES: frozenset[str] = (
+    errors.FETCH_ERROR_CODES
+    | search.SEARCH_ERROR_CODES
+    | claude_sub.UNAVAILABLE
+    | PROVIDER_CODES
+    | frozenset({
+        DISABLED, CAP, BAD_URL, EMPTY_PACKET, GAP_GONE, QUERY_REFUSED, STALE,
+        INTERRUPTED, SUB_BUSY, PROVIDER_ERROR, PROVIDER_RETRY, NOT_FOUND,
+    })
+)
+
 # The three packet names /study accepts (plan section 9). Not a config
 # value: the names are the command's vocabulary, and only the domains
 # behind each one are the user's to set.
@@ -242,11 +275,12 @@ UNTITLED_TOPIC = "содержимое страницы"
 class ResearchOutcome:
     """What a /read job produced, for the caller to report on.
 
-    `error_code` is a fetch-failure code from app/research/errors.py,
-    `"cap"`, or None -- never free text. A job that finished with zero
-    surviving cards is `status="done"` with `error_code=None`: that is
-    not a failure, and the wording for "nothing useful turned up" is
-    the caller's to choose (Worker B), not this module's.
+    `error_code` is one of JOB_ERROR_CODES, or None -- never free text.
+    A job that finished with zero surviving cards is `status="done"`
+    with `error_code=None`: that is not a failure, and the wording for
+    "nothing useful turned up" is the caller's to choose (Worker B), not
+    this module's. `packet` is the job's packet name (None for /read and
+    /web), so the report can say which sites were searched.
     """
 
     job_id: int
@@ -254,6 +288,7 @@ class ResearchOutcome:
     error_code: str | None
     visible_cards: int
     hidden_cards: int
+    packet: str | None = None
 
 
 def packet_domains(settings: Settings, packet: str | None) -> tuple[str, ...] | None:
@@ -1157,6 +1192,7 @@ async def _finish(
         error_code=error_code,
         visible_cards=visible,
         hidden_cards=hidden,
+        packet=job.packet,
     )
 
 
@@ -1198,7 +1234,7 @@ async def run_research_job(
     job = await session.get(StudyJob, job_id)
     if job is None:
         return ResearchOutcome(
-            job_id=job_id, status="failed", error_code="not_found",
+            job_id=job_id, status="failed", error_code=NOT_FOUND,
             visible_cards=0, hidden_cards=0,
         )
     if job.status in TERMINAL_STATUSES:
@@ -1208,7 +1244,7 @@ async def run_research_job(
         visible, hidden = await _card_counts(session, job.id)
         return ResearchOutcome(
             job_id=job.id, status=job.status, error_code=job.error_code,
-            visible_cards=visible, hidden_cards=hidden,
+            visible_cards=visible, hidden_cards=hidden, packet=job.packet,
         )
     if job.status != "queued":
         # searching/fetching/distilling: this job was mid-run when its
@@ -1246,7 +1282,7 @@ async def run_research_job(
         )
         return ResearchOutcome(
             job_id=job.id, status="failed", error_code=INTERRUPTED,
-            visible_cards=visible, hidden_cards=hidden,
+            visible_cards=visible, hidden_cards=hidden, packet=job.packet,
         )
 
     # The flag was on when this job was queued and may be off now. A job
@@ -1287,13 +1323,12 @@ async def run_research_job(
         if outcome is None:
             raise
         return outcome
-    except LLMError as exc:
+    except (LLMError, LLMRetryableError) as exc:
         # The subscription refused for a reason waiting will not mend
-        # (its token, its plan, its billing source): the job fails with
-        # that code, keeping any cards made. Nothing retries it elsewhere.
-        code = exc.args[0] if exc.args else ""
-        if code not in claude_sub.UNAVAILABLE:
-            raise
+        # (its token, its plan, its billing source), or a model call
+        # failed some other way (PROVIDER_CODES): the job fails with the
+        # code, keeping any cards made. Nothing retries it elsewhere.
+        code = provider_code(exc)
         await session.rollback()
         job = await session.get(StudyJob, job_id)
         if job is None or job.status in TERMINAL_STATUSES:
@@ -1303,6 +1338,38 @@ async def run_research_job(
             session, clock, job, status="failed", error_code=code,
             visible=visible, hidden=hidden,
         )
+
+
+def _log_empty_search(
+    job: StudyJob, outcome: search.SearchOutcome, domains: tuple[str, ...] | None
+) -> None:
+    """Why a search left nothing to read, in counts and codes: the calls
+    made (`attempts`), the citations they returned (`count`), the
+    packet's domains from config (`domain`; empty for /web's open web)
+    and search.py's code."""
+    logger.info(
+        "research search found nothing",
+        extra={
+            "job_id": job.id,
+            "kind": job.kind,
+            "domain": ",".join(domains or ()),
+            "attempts": outcome.calls,
+            "count": outcome.cited,
+            "error_code": outcome.error_code or search.NO_RESULTS,
+        },
+    )
+
+
+def provider_code(exc: Exception) -> str:
+    """A failed model call's code for `study_job.error_code`: one of
+    `claude_sub.UNAVAILABLE` or PROVIDER_CODES as raised, PROVIDER_RETRY
+    for a transient failure, PROVIDER_ERROR for anything else."""
+    if isinstance(exc, LLMRetryableError):
+        return PROVIDER_RETRY
+    code = exc.args[0] if exc.args else ""
+    if code in claude_sub.UNAVAILABLE or code in PROVIDER_CODES:
+        return code
+    return PROVIDER_ERROR
 
 
 def build_research_provider(settings: Settings, base: LLMProvider) -> LLMProvider:
@@ -1351,7 +1418,7 @@ async def drop_busy_job(session: AsyncSession, clock: Clock, job_id: int) -> Res
     job = await session.get(StudyJob, job_id)
     if job is None:
         return ResearchOutcome(
-            job_id=job_id, status="failed", error_code="not_found",
+            job_id=job_id, status="failed", error_code=NOT_FOUND,
             visible_cards=0, hidden_cards=0,
         )
     visible, hidden = await _card_counts(session, job_id)
@@ -1484,6 +1551,7 @@ async def _run_study(
     await session.commit()
 
     if outcome.error_code is not None or not outcome.urls:
+        _log_empty_search(job, outcome, allowed)
         return await _finish(
             session, clock, job,
             status="failed", error_code=outcome.error_code or search.NO_RESULTS,
@@ -1598,6 +1666,7 @@ async def _run_web(
     await session.commit()
 
     if outcome.error_code is not None or not outcome.urls:
+        _log_empty_search(job, outcome, None)
         return await _finish(
             session, clock, job,
             status="failed", error_code=outcome.error_code or search.NO_RESULTS,
@@ -1866,13 +1935,16 @@ class LensResult:
     """A finished lens research whose result message has not gone out:
     `READY` with at least one visible pending card, else `SPENT` (it
     failed, found nothing, or every card was hidden). `gap_id` is None
-    when the garden went away meanwhile: nothing to send, only to mark."""
+    when the garden went away meanwhile: nothing to send, only to mark.
+    `error_code` is the job's own when it failed (JOB_ERROR_CODES), so
+    the message can say why."""
 
     job_id: int
     gap_id: int | None
     outcome: str
     cards: tuple[LensCard, ...]
     hidden: int
+    error_code: str | None = None
 
 
 def lens_research_enabled(settings: Settings) -> bool:
@@ -2138,7 +2210,7 @@ async def unsent_lens_results(session: AsyncSession) -> list[LensResult]:
     gap is gone or no longer researched."""
     jobs = (
         await session.execute(
-            select(StudyJob.id, StudyJob.lens_gap_id)
+            select(StudyJob.id, StudyJob.lens_gap_id, StudyJob.status, StudyJob.error_code)
             .where(
                 StudyJob.packet == LENS,
                 StudyJob.status.in_(("done", "failed")),
@@ -2155,8 +2227,9 @@ async def unsent_lens_results(session: AsyncSession) -> list[LensResult]:
             outcome=READY if visible[job_id] else SPENT,
             cards=tuple(visible[job_id]),
             hidden=hidden[job_id],
+            error_code=error_code if status == "failed" else None,
         )
-        for job_id, gap_id in jobs
+        for job_id, gap_id, status, error_code in jobs
     ]
 
 

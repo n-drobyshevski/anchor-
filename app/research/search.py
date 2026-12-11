@@ -56,7 +56,32 @@ from app.research.addresses import Target, domain_matches, parse_target
 MAX_RESULTS = 5
 
 # Failure codes, the same closed-set convention as app/research/errors.py.
+# All four mean "no URL to read"; the last three say why, so the owner
+# can tell a search engine that has nothing on the packet's sites from
+# our own filter throwing its answer away (app/tg/research.py words
+# each). Counts, never URLs, decide which.
 NO_RESULTS = "no_results"
+"""No search was made (the job's search budget was spent), or a row
+from before the three below existed."""
+
+NO_RESULTS_PROVIDER = "no_results_provider"
+"""The provider returned no page at all on the site-restricted first
+attempt (/web: its only one). On the Claude subscription route
+(app/llm/claude_sub.py) this is what a packet of sites Anthropic's web
+search does not return looks like -- reddit.com, for many topics."""
+
+NO_RESULTS_FILTERED = "no_results_filtered"
+"""The provider returned pages, and the code filter refused every one:
+off the packet's allowlist (the hint ignored), or -- /web -- not a URL
+the fetcher would read."""
+
+NO_RESULTS_RECENT = "no_results_recent"
+"""Pages on the packet's sites came back, and every one had been tried
+in the last 30 days (`recent_urls`)."""
+
+SEARCH_ERROR_CODES: frozenset[str] = frozenset(
+    {NO_RESULTS, NO_RESULTS_PROVIDER, NO_RESULTS_FILTERED, NO_RESULTS_RECENT}
+)
 
 # Plan section 6, verbatim.
 PROMPT_WITH_SITES = "Найди страницы по теме «{topic}» на сайтах: {domains}."
@@ -83,6 +108,12 @@ class SearchOutcome:
     @property
     def calls(self) -> int:
         return len(self.responses)
+
+    @property
+    def cited(self) -> int:
+        """How many citations the provider returned, every call summed:
+        a count for the job's log line, never a URL."""
+        return sum(len(response.citations) for response in self.responses)
 
 
 def build_prompt(topic: str, domains: Sequence[str] | None) -> str:
@@ -156,6 +187,48 @@ def filter_citations(
     return kept
 
 
+def _recent_only(
+    citations: Sequence[Citation],
+    *,
+    allowed_domains: Sequence[str] | None,
+    recent_urls: Collection[str],
+) -> bool:
+    """Whether some citation was admissible and dropped only as recent."""
+    for citation in citations:
+        target = _admissible(citation, allowed_domains)
+        if target is not None and target.url in recent_urls:
+            return True
+    return False
+
+
+def why_nothing(
+    responses: Sequence[LLMResponse],
+    *,
+    allowed_domains: Sequence[str] | None,
+    recent_urls: Collection[str] = (),
+) -> str:
+    """The code for a search that left no URL to read (module constants).
+
+    Most specific first: pages on the packet's sites that were all tried
+    recently (`NO_RESULTS_RECENT`); a provider that returned nothing on
+    its first, site-restricted attempt -- /web's only one
+    (`NO_RESULTS_PROVIDER`: the topic-only second attempt finds pages
+    elsewhere almost always, so it cannot be what decides); else pages
+    the filter refused (`NO_RESULTS_FILTERED`). No call at all is the
+    plain `NO_RESULTS`.
+    """
+    if not responses:
+        return NO_RESULTS
+    if any(
+        _recent_only(r.citations, allowed_domains=allowed_domains, recent_urls=recent_urls)
+        for r in responses
+    ):
+        return NO_RESULTS_RECENT
+    if not responses[0].citations:
+        return NO_RESULTS_PROVIDER
+    return NO_RESULTS_FILTERED
+
+
 async def find_urls(
     provider: LLMProvider,
     *,
@@ -170,8 +243,8 @@ async def find_urls(
     The first asks for the packet's sites by name. If nothing survives
     the code filter -- the provider found nothing, or found only pages
     outside the allowlist -- it reformulates once without the site hint
-    and filters again (plan section 6). Still nothing is
-    `failed:no_results`.
+    and filters again (plan section 6). Still nothing fails with one of
+    the `no_results` codes (`why_nothing` says which).
 
     `max_calls` is what is left of `RESEARCH_MAX_SEARCHES` for this
     job, so a job that has already searched cannot get two more tries
@@ -210,4 +283,9 @@ async def find_urls(
         if urls:
             return SearchOutcome(urls=tuple(urls), responses=tuple(responses))
 
-    return SearchOutcome(error_code=NO_RESULTS, responses=tuple(responses))
+    return SearchOutcome(
+        error_code=why_nothing(
+            responses, allowed_domains=allowed_domains, recent_urls=recent_urls
+        ),
+        responses=tuple(responses),
+    )

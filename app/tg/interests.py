@@ -326,8 +326,10 @@ SUGGEST_BUSY = "Уже подбираю."
 # the send, the heartbeat's own pass sent the same batch.
 SUGGEST_ALREADY_SENT = "Темы — в сообщении выше."
 # A manual batch that failed after «Пришлю, когда будут.»
-# (`send_batch_failed`): a provider error or a reply that did not parse.
-SUGGEST_FAILED = "Не получилось подобрать темы. Попробуй позже."
+# (`send_batch_failed`): a provider error or a reply that did not parse,
+# said with its code (suggest.PROVIDER_ERROR, suggest.PARSE_FAIL) so the
+# owner can tell which and report it.
+SUGGEST_FAILED = "Не получилось подобрать темы (код: {code}). Попробуй позже."
 
 # app/research/suggest.enqueue_suggest's refusal codes, a closed set.
 # DISABLED and CAP are /study's own replies, as in RUN_REFUSALS.
@@ -350,8 +352,8 @@ FAILED_LINES = {
     suggest.NOTHING: SUGGEST_NOTHING,
     suggest.NO_PACKET: SUGGEST_NO_PACKET,
     suggest.CAP: research_ui.STUDY_REFUSALS[research_jobs.CAP],
-    suggest.PROVIDER_ERROR: SUGGEST_FAILED,
-    suggest.PARSE_FAIL: SUGGEST_FAILED,
+    suggest.PROVIDER_ERROR: SUGGEST_FAILED.format(code=suggest.PROVIDER_ERROR),
+    suggest.PARSE_FAIL: SUGGEST_FAILED.format(code=suggest.PARSE_FAIL),
 }
 
 SUGGESTIONS_HEADER = "Можно поискать:"

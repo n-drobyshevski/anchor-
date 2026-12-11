@@ -127,7 +127,8 @@ async def test_an_inadmissible_citation_is_dropped(url, why):
         provider, topic="сон", allowed_domains=PACKET, job_id=1, max_calls=4
     )
     assert outcome.urls == (), why
-    assert outcome.error_code == search.NO_RESULTS
+    # Pages came back and our filter refused them all.
+    assert outcome.error_code == search.NO_RESULTS_FILTERED
 
 
 async def test_a_subdomain_of_an_allowlisted_domain_is_kept():
@@ -233,7 +234,7 @@ async def test_the_second_attempt_is_still_allowlist_filtered():
         provider, topic="сон", allowed_domains=PACKET, job_id=1, max_calls=4
     )
     assert outcome.urls == ()
-    assert outcome.error_code == search.NO_RESULTS
+    assert outcome.error_code == search.NO_RESULTS_FILTERED
 
 
 async def test_it_reformulates_at_most_once():
@@ -263,7 +264,7 @@ async def test_the_remaining_budget_bounds_the_attempts():
         provider, topic="сон", allowed_domains=PACKET, job_id=1, max_calls=1
     )
     assert outcome.calls == 1
-    assert outcome.error_code == search.NO_RESULTS
+    assert outcome.error_code == search.NO_RESULTS_FILTERED
 
 
 async def test_a_zero_budget_makes_no_call_at_all():
@@ -272,6 +273,7 @@ async def test_a_zero_budget_makes_no_call_at_all():
         provider, topic="сон", allowed_domains=PACKET, job_id=1, max_calls=0
     )
     assert provider.calls == []
+    # No search made: nothing to say about the provider or the filter.
     assert outcome.error_code == search.NO_RESULTS
 
 
@@ -314,3 +316,68 @@ def test_an_empty_allowlist_admits_nothing():
         allowed_domains=[],
     )
     assert kept == []
+
+
+# --- why nothing came back ---------------------------------------------
+
+
+async def test_a_provider_with_nothing_on_the_packets_sites_is_its_own_code():
+    """The Claude subscription's web search returns no reddit.com page
+    for many topics: the site-restricted attempt comes back empty, and
+    the topic-only one finds pages only elsewhere. That is the provider,
+    not our filter, and the code says so."""
+    provider = ScriptedProvider(_response(), _response("https://evil.io/x"))
+    outcome = await search.find_urls(
+        provider, topic="сон", allowed_domains=PACKET, job_id=1, max_calls=4
+    )
+    assert outcome.error_code == search.NO_RESULTS_PROVIDER
+    assert (outcome.calls, outcome.cited) == (2, 1)
+
+
+async def test_no_page_from_any_attempt_is_the_provider():
+    provider = ScriptedProvider(_response(), _response())
+    outcome = await search.find_urls(
+        provider, topic="сон", allowed_domains=PACKET, job_id=1, max_calls=4
+    )
+    assert outcome.error_code == search.NO_RESULTS_PROVIDER
+    assert outcome.cited == 0
+
+
+async def test_pages_on_the_packet_all_read_recently_is_its_own_code():
+    provider = ScriptedProvider(
+        _response("https://reddit.com/r/old"), _response("https://evil.io/x")
+    )
+    outcome = await search.find_urls(
+        provider,
+        topic="сон",
+        allowed_domains=PACKET,
+        recent_urls={"https://reddit.com/r/old"},
+        job_id=1,
+        max_calls=4,
+    )
+    assert outcome.error_code == search.NO_RESULTS_RECENT
+
+
+async def test_the_open_web_with_nothing_back_is_the_provider():
+    provider = ScriptedProvider(_response())
+    outcome = await search.find_urls(
+        provider, topic="сон", allowed_domains=None, job_id=1, max_calls=4
+    )
+    assert outcome.error_code == search.NO_RESULTS_PROVIDER
+
+
+async def test_the_open_web_with_only_unreadable_pages_is_filtered():
+    provider = ScriptedProvider(_response("http://127.0.0.1/x"))
+    outcome = await search.find_urls(
+        provider, topic="сон", allowed_domains=None, job_id=1, max_calls=4
+    )
+    assert outcome.error_code == search.NO_RESULTS_FILTERED
+
+
+def test_every_search_code_is_declared():
+    declared = {
+        value
+        for name, value in vars(search).items()
+        if name.startswith("NO_RESULTS") and isinstance(value, str)
+    }
+    assert declared == set(search.SEARCH_ERROR_CODES)

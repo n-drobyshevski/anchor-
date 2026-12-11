@@ -257,8 +257,9 @@ def answer_text(answer: research_jobs.WebAnswer) -> str:
     code, never by the model. Only the pages a shown sentence quotes are
     listed, numbered in the order they are first cited.
 
-    A job that failed says why, in research's words (never the raw
-    code); one that found nothing, or nothing safe to show, says that.
+    A job that failed says why, in research's words (the raw code only
+    in the fallback, for a code they do not word); one that found
+    nothing, or nothing safe to show, says that.
     A search chat started on its own opens with the query it searched
     (`AUTO_HEAD`)."""
     text = _answer_body(answer)
@@ -272,9 +273,7 @@ def _answer_body(answer: research_jobs.WebAnswer) -> str:
     if answer.status != "done":
         if answer.error_code in research_ui.SUBSCRIPTION_RU:
             return f"{ANSWER_MARK} " + research_ui.subscription_notice(answer.error_code)
-        return FAILED.format(
-            error=research_ui.ERROR_RU.get(answer.error_code, research_ui.ERROR_RU_FALLBACK)
-        )
+        return FAILED.format(error=research_ui.error_phrase(answer.error_code))
     if not answer.sentences:
         return HIDDEN_ALL if answer.hidden else NOTHING
     numbers: dict[str, int] = {}

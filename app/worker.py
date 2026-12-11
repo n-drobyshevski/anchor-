@@ -869,6 +869,9 @@ async def _send_research_done(
         status=outcome.status,
         error_code=outcome.error_code,
         visible_cards=outcome.visible_cards,
+        # Which sites a search that found nothing looked at (config).
+        packet=outcome.packet,
+        domains=research_jobs.packet_domains(settings, outcome.packet) or (),
     )
     if outcome.error_code in claude_sub.UNAVAILABLE:
         # This line already says the subscription is unavailable: the

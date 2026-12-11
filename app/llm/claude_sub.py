@@ -120,6 +120,17 @@ ALLOWED_ROLES = frozenset({"research", "deep", "garden", "suggest"})
 # hears once (app/tg/research.py's UNAVAILABLE_TEXT).
 UNAVAILABLE = frozenset({"sub_auth", "sub_model", "billing_source"})
 
+# Result subtypes that are safe to pass on as a code.
+_SUBTYPES = frozenset({"error_max_turns", "error_during_execution", "error_max_budget_usd"})
+
+# Every other code an `LLMError` from this module carries: a closed set,
+# so a research job can keep the code it failed with
+# (app/research/jobs.py's PROVIDER_CODES) and the owner can read it.
+CALL_CODES = frozenset({
+    "sub_timeout", "sub_cli", "sub_error", "refusal", "empty_completion",
+    "no_messages", "unknown_claude_sub_model",
+}) | _SUBTYPES
+
 # The CLI's own web search tool, the only tool a call may use. Named
 # once: tests/test_web_search_isolation.py checks that every use of it
 # sits behind `web_search is not None`.
@@ -1058,10 +1069,6 @@ class ClaudeSubBackend:
 
     async def close(self) -> None:
         """Nothing is held between calls."""
-
-
-# Result subtypes that are safe to pass on as a code.
-_SUBTYPES = frozenset({"error_max_turns", "error_during_execution", "error_max_budget_usd"})
 
 
 def _log_failure(code: str) -> None:

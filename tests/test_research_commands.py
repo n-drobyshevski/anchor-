@@ -728,9 +728,19 @@ async def test_completion_text_for_the_cap_code():
 
 
 async def test_completion_text_falls_back_safely_for_an_unmapped_code():
+    """The fallback says the code, so the owner can report what failed."""
     text = research_ui.completion_text(
         status="failed", error_code="some_future_code_nobody_mapped_yet", visible_cards=0
     )
+    assert text == "Не получилось: техническая проблема (код: some_future_code_nobody_mapped_yet)."
+
+
+@pytest.mark.parametrize(
+    "code",
+    [None, "", "HTTP 403: the page said no", "x" * 60, "код", "a-b", "1abc", "a b"],
+)
+async def test_the_fallback_shows_only_what_looks_like_one_of_our_codes(code):
+    text = research_ui.completion_text(status="failed", error_code=code, visible_cards=0)
     assert text == f"Не получилось: {research_ui.ERROR_RU_FALLBACK}."
 
 
@@ -739,6 +749,84 @@ async def test_every_declared_fetch_error_code_has_a_russian_mapping():
 
     missing = errors.FETCH_ERROR_CODES - set(research_ui.ERROR_RU)
     assert not missing, f"no Russian text for: {sorted(missing)}"
+
+
+async def test_every_code_a_job_can_end_with_has_its_own_words():
+    """Nothing in the closed set reaches the fallback: each code says
+    what failed, the subscription's lasting refusals as their notice."""
+    worded = set(research_ui.ERROR_RU) | set(research_ui.SUBSCRIPTION_RU)
+    missing = research_jobs.JOB_ERROR_CODES - worded
+    assert not missing, f"no Russian text for: {sorted(missing)}"
+    # And no wording for a code that is not in the set.
+    stale = worded - research_jobs.JOB_ERROR_CODES
+    assert not stale, f"worded but not a job code: {sorted(stale)}"
+    for code in research_jobs.JOB_ERROR_CODES:
+        text = research_ui.completion_text(status="failed", error_code=code, visible_cards=0)
+        assert research_ui.ERROR_RU_FALLBACK not in text, code
+        assert code not in text, f"{code}: a worded code is never shown raw"
+
+
+async def test_a_search_that_found_nothing_on_a_packet_says_where_it_looked():
+    """The production case: /interests run on forums (reddit.com) on the
+    Claude subscription, whose search returned nothing from reddit.com.
+    Before, this read «техническая проблема»."""
+    from app.research import search
+
+    text = research_ui.completion_text(
+        status="failed", error_code=search.NO_RESULTS_PROVIDER, visible_cards=0,
+        packet="forums", domains=("reddit.com",),
+    )
+    assert text == (
+        "Не получилось: поиск не вернул ни одной страницы с сайтов набора "
+        "(forums: reddit.com); можно добавить другие сайты в PACKET_FORUMS."
+    )
+    text = research_ui.completion_text(
+        status="failed", error_code=search.NO_RESULTS_FILTERED, visible_cards=0,
+        packet="forums", domains=("reddit.com",),
+    )
+    assert text == (
+        "Не получилось: поиск вернул страницы только с других сайтов, "
+        "не из набора (forums: reddit.com)."
+    )
+    text = research_ui.completion_text(
+        status="failed", error_code=search.NO_RESULTS_RECENT, visible_cards=0,
+        packet="ref", domains=("a.org", "b.org"),
+    )
+    assert text == (
+        "Не получилось: на сайтах набора (ref: a.org, b.org) нашлись только страницы, "
+        "которые уже читались за последние 30 дней."
+    )
+    # A packet with more sites than a line should carry names the first few.
+    many = tuple(f"s{i}.org" for i in range(7))
+    text = research_ui.completion_text(
+        status="failed", error_code=search.NO_RESULTS, visible_cards=0,
+        packet="guides", domains=many,
+    )
+    assert "(guides: s0.org, s1.org, s2.org, s3.org, s4.org и ещё 2)" in text
+
+
+async def test_without_a_packet_a_search_code_still_says_what_failed():
+    from app.research import search
+
+    text = research_ui.completion_text(
+        status="failed", error_code=search.NO_RESULTS_PROVIDER, visible_cards=0
+    )
+    assert text == "Не получилось: поиск не вернул ни одной страницы."
+
+
+async def test_a_provider_failure_says_which():
+    assert research_ui.completion_text(
+        status="failed", error_code="sub_timeout", visible_cards=0
+    ) == "Не получилось: подписка Claude не ответила вовремя."
+    assert research_ui.completion_text(
+        status="failed", error_code=research_jobs.PROVIDER_ERROR, visible_cards=0
+    ) == "Не получилось: модель ответила ошибкой."
+
+
+async def test_a_cancelled_job_is_not_a_failure():
+    assert research_ui.completion_text(
+        status=research_jobs.CANCELLED, error_code=None, visible_cards=0
+    ) == research_ui.CANCELLED_TEXT
 
 
 # --- the completion line's plural agreement ---

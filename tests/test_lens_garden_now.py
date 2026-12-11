@@ -227,6 +227,26 @@ async def test_garden_now_on_a_busy_subscription_says_until_when(sessionmaker, m
     assert await _garden_rows(sessionmaker) == 0
 
 
+async def test_garden_now_with_a_reason_it_does_not_word_says_the_code(
+    sessionmaker, monkeypatch
+):
+    """A lost race on the run's key ("dedup"), or a reason added later:
+    the reply carries the code, so the owner can report it."""
+    await _seed(sessionmaker)
+
+    async def dedup(session, settings, clock):
+        return None, "dedup"
+
+    monkeypatch.setattr(lens_cmd, "plan_manual_garden", dedup)
+    reply = await lens_cmd.command(sessionmaker, _settings(), FrozenClock(NOW), "garden now")
+    assert reply == "Не вышло запустить сад: техническая проблема (код: dedup). Попробуй ещё раз."
+    monkeypatch.setattr(lens_cmd, "plan_manual_lens_research", dedup)
+    reply = await lens_cmd.command(sessionmaker, _settings(), FrozenClock(NOW), "research now")
+    assert reply == (
+        "Не вышло запустить исследование: техническая проблема (код: dedup). Попробуй ещё раз."
+    )
+
+
 def test_every_manual_gate_reason_has_a_reply():
     reasons = {
         idle_gate.DISABLED, idle_gate.PAUSED, idle_gate.WELFARE_COOLDOWN, idle_gate.BUSY,

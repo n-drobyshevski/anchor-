@@ -914,7 +914,10 @@ async def test_a_failed_manual_batch_sends_one_line_and_a_weekly_one_nothing(ses
     assert not await interests_ui.send_batch_failed(
         sessionmaker, bot, settings, clock, batch_id=interrupted
     )
-    assert [m.text for m in fake.sent] == [interests_ui.SUGGEST_FAILED]
+    # With its code, so the owner can say which failure it was.
+    assert [m.text for m in fake.sent] == [
+        "Не получилось подобрать темы (код: provider_error). Попробуй позже."
+    ]
 
 
 async def test_the_worker_sends_the_failure_line_after_a_failed_manual_batch(
@@ -945,7 +948,7 @@ async def test_the_worker_sends_the_failure_line_after_a_failed_manual_batch(
 
     (batch,) = await _batches(sessionmaker)
     assert (batch.id, batch.status) == (queued.batch_id, "failed")
-    assert [m.text for m in fake.sent] == [interests_ui.SUGGEST_FAILED]
+    assert [m.text for m in fake.sent] == [interests_ui.FAILED_LINES[suggest.PROVIDER_ERROR]]
 
 
 async def test_the_menu_offers_suggestions_only_with_research_on_and_off_the_web():

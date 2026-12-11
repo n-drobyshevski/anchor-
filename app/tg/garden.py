@@ -71,8 +71,9 @@ hidden cards, and «в Inbox»
 its outcome and removes the keyboard: «в Inbox» goes through
 app/core/echo_write.py (one knowledge note in vaultd's inbox, the gap
 to done), «не нужно» rejects the cards and sends the gap back to open.
-A job that failed, found nothing or had every card hidden sends a short
-«ничего не нашлось» message instead, and the gap goes back to open --
+A job that found nothing or had every card hidden sends a short
+«ничего не нашлось» message instead (one that failed, «не получилось»
+and why), and the gap goes back to open --
 with `research_requested_at` kept, so it is never researched twice.
 Either way the garden message is re-rendered, so the gap's own row
 reads the truth. `offered_at` on the job and the result message's id
@@ -108,6 +109,7 @@ from app.core.clock import Clock
 from app.core.report import may_report_now
 from app.core.state import get_state
 from app.research import jobs
+from app.tg import research as research_ui
 from app.tg.research import STUDY_REFUSALS
 from app.tg.research import DISABLED as RESEARCH_DISABLED
 from app.tg.send import MESSAGE_LIMIT, answer_callback, edit_keyboard, send_keyboard
@@ -179,6 +181,9 @@ RESULT_CORROBORATION = {
 RESULT_MORE_LINE = "Ещё карточек: {n} — войдут в заметку."
 RESULT_HIDDEN_LINE = "скрыто: {n}"
 RESULT_NOTHING_LINE = "Ничего не нашлось. Пункт снова открыт в сообщении сада."
+# A research that failed says why, in research's words (app/tg/
+# research.py's error_phrase: the fallback carries the code).
+RESULT_FAILED_LINE = "Не получилось: {error}. Пункт снова открыт в сообщении сада."
 RESULT_MAX_CARDS = 6
 ADOPT_BUTTON = "в Inbox"
 DECLINE_BUTTON = "не нужно"
@@ -435,10 +440,17 @@ def render_result(
     return text[: limit - 1] + ELLIPSIS
 
 
-def render_spent(gap: lens.ResearchGap) -> str:
-    """The short message for a research that found nothing: it failed,
-    went stale, found no card, or every card was hidden."""
-    return "\n".join((RESULT_HEADER, _gap_line(gap.kind, gap.titles, gap.title, 60), RESULT_NOTHING_LINE))
+def render_spent(gap: lens.ResearchGap, error_code: str | None = None, domains=()) -> str:
+    """The short message for a research that found nothing: it failed
+    (`error_code`, said in research's words with PACKET_LENS's sites,
+    `domains`), went stale, found no card, or every card was hidden."""
+    if error_code:
+        last = RESULT_FAILED_LINE.format(
+            error=research_ui.error_phrase(error_code, packet=jobs.LENS, domains=domains)
+        )
+    else:
+        last = RESULT_NOTHING_LINE
+    return "\n".join((RESULT_HEADER, _gap_line(gap.kind, gap.titles, gap.title, 60), last))
 
 
 def result_keyboard(gap_id: int, epoch: str) -> InlineKeyboardMarkup:
@@ -625,7 +637,8 @@ async def send_research_results(
             text = render_result(gap, result.cards, result.hidden)
             markup = result_keyboard(gap.id, epoch)
         else:
-            text, markup = render_spent(gap), None
+            text = render_spent(gap, result.error_code, settings.PACKET_LENS)
+            markup = None
         message_id = await send_keyboard(bot, chat_id, text, markup)
         async with sessionmaker() as session:
             await jobs.mark_offered(session, [result.job_id], clock.now_utc())
