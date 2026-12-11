@@ -47,6 +47,15 @@ fi
 
 pg_ctlcluster "${PG_MAJOR}" "${PG_CLUSTER}" start || true
 
+# A throwaway cluster for tests only: no crash safety needed, so skip the
+# disk flushes. Migration tests do a lot of DDL and CREATE DATABASE, and
+# this roughly halves their time. Never set these on a real database.
+echo "==> Tuning ${PG_MAJOR}/${PG_CLUSTER} for tests (fsync off)"
+su postgres -c "psql -p ${PG_PORT} -tAc \"ALTER SYSTEM SET fsync = off\"" >/dev/null
+su postgres -c "psql -p ${PG_PORT} -tAc \"ALTER SYSTEM SET synchronous_commit = off\"" >/dev/null
+su postgres -c "psql -p ${PG_PORT} -tAc \"ALTER SYSTEM SET full_page_writes = off\"" >/dev/null
+su postgres -c "psql -p ${PG_PORT} -tAc \"SELECT pg_reload_conf()\"" >/dev/null
+
 echo "==> Ensuring role ${PG_USER}"
 su postgres -c "psql -p ${PG_PORT} -tAc \"SELECT 1 FROM pg_roles WHERE rolname='${PG_USER}'\"" \
   | grep -q 1 || su postgres -c \

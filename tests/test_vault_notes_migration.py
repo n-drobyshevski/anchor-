@@ -23,13 +23,26 @@ from tests.conftest import (
     _admin_dsn,
     _admin_host_port,
     _find_pg_isready,
+    can_clone_migrated,
+    clone_migrated,
     cluster_lock,
 )
+
+# Scratch databases no migration has touched yet: their first upgrade is
+# a clone of a cached template (tests/conftest.py, clone_migrated).
+_FRESH: set[str] = set()
 
 BEFORE_8E = "b8d24f6e0a17"
 
 
 def _alembic(database_url: str, action: str, revision: str) -> None:
+    fresh = database_url in _FRESH
+    _FRESH.discard(database_url)
+    if fresh and action == "upgrade" and can_clone_migrated(revision):
+        name = database_url.rsplit("/", 1)[1]
+        _drop_empty(name)
+        clone_migrated(name, revision)
+        return
     from alembic import command
     from alembic.config import Config
 
@@ -67,9 +80,11 @@ def scratch_database():
             await conn.close()
 
     asyncio.run(admin_exec(f"CREATE DATABASE \"{name}\" TEMPLATE template0 LOCALE 'C.UTF-8' ENCODING 'UTF8'"))
+    _FRESH.add(url)
     try:
         yield url
     finally:
+        _FRESH.discard(url)
         asyncio.run(
             admin_exec(
                 f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{name}' "
@@ -77,6 +92,17 @@ def scratch_database():
             )
         )
         asyncio.run(admin_exec(f'DROP DATABASE IF EXISTS "{name}"'))
+
+
+def _drop_empty(name: str) -> None:
+    async def go():
+        conn = await asyncpg.connect(_admin_dsn())
+        try:
+            await conn.execute(f'DROP DATABASE IF EXISTS "{name}"')
+        finally:
+            await conn.close()
+
+    asyncio.run(go())
 
 
 def _run(url: str, *statements: str):

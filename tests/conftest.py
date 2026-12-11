@@ -34,8 +34,11 @@ import asyncio
 import contextlib
 import datetime
 import fcntl
+import functools
+import hashlib
 import os
 import random
+import re
 import shutil
 import string
 import subprocess
@@ -174,6 +177,140 @@ def _run_alembic_upgrade(database_url: str) -> None:
             os.environ["DATABASE_URL"] = prior
 
 
+# --- scrypt, memoized ------------------------------------------------------
+#
+# The web login hashes the passphrase with scrypt at N=2**17 (~115 ms of
+# CPU and 128 MiB each, by design), and the web tests log in hundreds of
+# times with the same passphrase and hash. scrypt is a pure function, so
+# the tests memoize it: every distinct input still runs the real hash
+# once per worker, and every output is the real one. Tests that spy on
+# `hashlib.scrypt` (test_web_auth.py) wrap this and still see each call.
+
+_real_scrypt = hashlib.scrypt
+
+
+@functools.lru_cache(maxsize=256)
+def _scrypt_memo(password, salt, n, r, p, maxmem, dklen):
+    return _real_scrypt(password, salt=salt, n=n, r=r, p=p, maxmem=maxmem, dklen=dklen)
+
+
+def _memo_scrypt(password, *, salt, n, r, p, maxmem=0, dklen=64):
+    return _scrypt_memo(bytes(password), bytes(salt), n, r, p, maxmem, dklen)
+
+
+hashlib.scrypt = _memo_scrypt
+
+# Twelve test modules build their passphrase hash at import time, each
+# with a fresh random salt, so the memo above never hit and every xdist
+# worker paid ~4 s of scrypt just collecting. One hash per passphrase per
+# run is enough: no test compares two hashes' salts.
+import scripts.web_passphrase as _web_passphrase  # noqa: E402
+
+_web_passphrase.make_hash = functools.lru_cache(maxsize=16)(_web_passphrase.make_hash)
+
+
+# --- migrated templates ---------------------------------------------------
+#
+# Running every migration from an empty database costs a few seconds, and
+# it runs under `cluster_lock`, so on four workers the migration tests
+# queued behind each other. Instead each (migrations, revision) pair is
+# migrated once into a template database, kept across runs, and cloned
+# with CREATE DATABASE ... TEMPLATE, which takes tens of milliseconds. The
+# name carries a hash of migrations/ and alembic.ini, so editing a
+# migration builds fresh templates and the stale ones are dropped.
+
+TEMPLATE_PREFIX = "anchor_tpl_"
+_TEMPLATE_REVISION = re.compile(r"^(head|[0-9a-f]{12})$")
+_templates_pruned = False
+
+
+@functools.lru_cache(maxsize=1)
+def _migrations_hash() -> str:
+    digest = hashlib.sha256()
+    paths = sorted((REPO_ROOT / "migrations").rglob("*.py")) + [REPO_ROOT / "alembic.ini"]
+    for path in paths:
+        digest.update(str(path.relative_to(REPO_ROOT)).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:10]
+
+
+def can_clone_migrated(revision: str) -> bool:
+    return bool(_TEMPLATE_REVISION.match(revision)) and not os.environ.get("TEST_DATABASE_URL")
+
+
+def _admin_fetch(*statements: str):
+    async def go():
+        conn = await asyncpg.connect(_admin_dsn())
+        try:
+            out = None
+            for sql in statements:
+                out = await conn.fetch(sql)
+            return out
+        finally:
+            await conn.close()
+
+    return asyncio.run(go())
+
+
+def _upgrade_unlocked(database_url: str, revision: str) -> None:
+    from alembic import command
+    from alembic.config import Config
+
+    prior = os.environ.get("DATABASE_URL")
+    os.environ["DATABASE_URL"] = database_url
+    try:
+        cfg = Config(str(REPO_ROOT / "alembic.ini"))
+        cfg.set_main_option("script_location", str(REPO_ROOT / "migrations"))
+        command.upgrade(cfg, revision)
+    finally:
+        if prior is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = prior
+
+
+def _kick(name: str) -> str:
+    return (
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        f"WHERE datname = '{name}' AND pid <> pg_backend_pid()"
+    )
+
+
+def clone_migrated(name: str, revision: str) -> None:
+    """Create database `name` (which must not exist) already migrated to
+    `revision` ("head" or a revision id), from its cached template."""
+    global _templates_pruned
+    current = f"{TEMPLATE_PREFIX}{_migrations_hash()}_"
+    template = current + revision
+    base = _admin_dsn().rsplit("/", 1)[0]
+    with cluster_lock():
+        if not _templates_pruned:
+            stale = _admin_fetch(
+                f"SELECT datname FROM pg_database WHERE datname LIKE '{TEMPLATE_PREFIX}%' "
+                f"AND datname NOT LIKE '{current}%'"
+            )
+            for row in stale:
+                _admin_fetch(_kick(row[0]), f'DROP DATABASE IF EXISTS "{row[0]}"')
+            _templates_pruned = True
+        exists = _admin_fetch(f"SELECT 1 FROM pg_database WHERE datname = '{template}'")
+        if not exists:
+            # Built under a scratch name and renamed, so a run killed
+            # mid-build never leaves a half-migrated template behind.
+            building = f"{template}_b"
+            _admin_fetch(_kick(building), f'DROP DATABASE IF EXISTS "{building}"')
+            _admin_fetch(
+                f'CREATE DATABASE "{building}" TEMPLATE template0 '
+                "LOCALE 'C.UTF-8' ENCODING 'UTF8'"
+            )
+            try:
+                _upgrade_unlocked(f"{base}/{building}", revision)
+            except BaseException:
+                _admin_fetch(_kick(building), f'DROP DATABASE IF EXISTS "{building}"')
+                raise
+            _admin_fetch(_kick(building), f'ALTER DATABASE "{building}" RENAME TO "{template}"')
+        _admin_fetch(_kick(template), f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
+
+
 @pytest.fixture(scope="session")
 def test_database_url() -> str:
     override = os.environ.get("TEST_DATABASE_URL")
@@ -216,11 +353,6 @@ def test_database_url() -> str:
                     f"{PRODUCTION_PG_MAJOR}. Run scripts/setup-postgres.sh to match it.",
                     stacklevel=1,
                 )
-            # LOCALE/TEMPLATE pinned on purpose -- see the module docstring.
-            await conn.execute(
-                f'CREATE DATABASE "{db_name}" '
-                "TEMPLATE template0 LOCALE 'C.UTF-8' ENCODING 'UTF8'"
-            )
         finally:
             await conn.close()
 
@@ -236,8 +368,10 @@ def test_database_url() -> str:
             await conn.close()
 
     asyncio.run(_create())
+    # LOCALE/TEMPLATE pinned on purpose -- see the module docstring: the
+    # template is built from template0 with C.UTF-8, and a clone keeps it.
+    clone_migrated(db_name, "head")
     try:
-        _run_alembic_upgrade(raw_url)
         yield asyncpg_url
     finally:
         asyncio.run(_drop())
