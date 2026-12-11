@@ -398,7 +398,8 @@ def test_render_draft_keys_are_what_vaultd_takes():
 async def write(sessionmaker, vault, gap_id, **kw) -> str:
     async with sessionmaker() as session:
         return await echo_write.write_gap_draft(
-            session, vault, CLOCK, gap_id=gap_id, epoch=EPOCH, message_id=kw.get("message_id")
+            session, vault, CLOCK, settings=kw.get("s") or dsettings(), gap_id=gap_id, epoch=EPOCH,
+            message_id=kw.get("message_id"),
         )
 
 
@@ -429,11 +430,11 @@ async def test_the_kind_bound_writers_keep_to_their_kind(sessionmaker):
     ids = await drafted(sessionmaker, vault)
     async with sessionmaker() as session:
         assert await echo_write.write_gap_link(
-            session, vault, CLOCK, gap_id=ids["missing"], epoch=EPOCH
+            session, vault, CLOCK, settings=dsettings(), gap_id=ids["missing"], epoch=EPOCH
         ) == echo_write.STALE
     async with sessionmaker() as session:
         assert await echo_write.write_gap_note(
-            session, vault, CLOCK, gap_id=ids["missing"], epoch=EPOCH
+            session, vault, CLOCK, settings=dsettings(), gap_id=ids["missing"], epoch=EPOCH
         ) == echo_write.OK
 
 

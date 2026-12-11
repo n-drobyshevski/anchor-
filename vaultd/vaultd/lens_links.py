@@ -50,7 +50,22 @@ and before a byte is written:
 `perform` writes both files with compare-and-swap; if the second write
 fails, the first is put back and the request is a `Conflict`: either
 both notes change or neither. The bot records nothing as written
-unless vaultd answered. The changeset is Echo's (`writer: echo`,
+unless vaultd answered.
+
+**The record comes first.** Before either write, api.py records the
+changeset as `pending` (undo.py's `begin_lens_link`): both pre-images
+and the hashes the notes will have. Only after both writes does it
+commit the record. A pending record is a journal: if the process dies
+between the two writes, or between the writes and the commit, or the
+commit itself fails, `recover` puts back every note that still holds
+what was written (compare-and-swap on that hash) and drops the record,
+so the bot's retry with the same changeset and the same hashes plans
+and writes both again, and nothing of Echo's is ever in a lens note
+without a record. Boot runs it for every pending record (`recover_all`),
+and the route runs it on a retry that finds one. A note the user
+changed since (neither the written hash nor the pre-image's) cannot be
+put back: the record keeps that note alone and is committed, so
+`/lens undo` still sees it and refuses it by compare-and-swap. The changeset is Echo's (`writer: echo`,
 `purpose: lens_link`, undo.py), with its own daily cap, so
 `/v1/undo?writer=echo` takes both lines back, each file under its own
 compare-and-swap.
@@ -70,6 +85,7 @@ from vaultd import classes, frontmatter, graph, links, paths, provenance, prune
 from vaultd.config import LINK_REASON_MAX_CHARS, NOTE_MAX_BYTES
 from vaultd.knowledge import Refused
 from vaultd.store import Conflict, Missing, Store, sha256
+from vaultd.undo import UndoStore
 
 # What a reason may not hold (module docstring, item 4).
 _REASON_FORBIDDEN = re.compile(r"[\[\]|#^<>`\x00-\x1f\x7f]|%%")
@@ -268,3 +284,49 @@ def perform(store: Store, edits: list[NoteEdit]) -> list[tuple[str, bytes, str]]
             raise
         written.append((edit.rel, edit.pre_image, sha))
     return written
+
+
+def recover(store: Store, undo_store: UndoStore, changeset_id: str) -> bool:
+    """Settle one pending footer-line record (module docstring). Puts
+    back, newest first, every note that still holds what was written;
+    a note still at its pre-image was never written. True when nothing
+    is left (the record is dropped), False when a note changed since
+    could be neither confirmed nor put back (the record keeps it, and
+    is committed). Raises OSError, leaving the record pending."""
+    unresolved: list[str] = []
+    for entry in reversed(undo_store.files_of(changeset_id)):
+        try:
+            current = paths.read_file(store.vault_path, entry.path)
+        except paths.Refused:
+            current = None
+        if current is None:
+            continue  # gone, and the line with it
+        now = sha256(current)
+        if entry.pre_image is not None and now == sha256(entry.pre_image):
+            continue
+        if now == entry.written_sha256 and entry.pre_image is not None:
+            try:
+                store.put_unchecked(entry.path, entry.pre_image, entry.written_sha256)
+                continue
+            except (Conflict, Missing, paths.Refused):
+                pass
+        unresolved.append(entry.path)
+    if not unresolved:
+        undo_store.drop(changeset_id)
+        return True
+    undo_store.commit_lens_link(changeset_id, keep=unresolved)
+    return False
+
+
+def recover_all(store: Store, undo_store: UndoStore) -> int:
+    """Boot: `recover` every record still pending. Returns how many were
+    settled; one that fails with OSError stays pending, for the route's
+    retry to settle."""
+    settled = 0
+    for changeset_id in undo_store.pending_ids():
+        try:
+            recover(store, undo_store, changeset_id)
+        except OSError:
+            continue
+        settled += 1
+    return settled

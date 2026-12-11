@@ -58,6 +58,7 @@ count. Never a path, a root or content.
 from __future__ import annotations
 
 import asyncio
+import errno
 import hashlib
 import hmac
 import logging
@@ -72,7 +73,7 @@ from vaultd import boards, classes, code, echo, frontmatter, graph, knowledge, l
 from vaultd import limits as limits_mod
 from vaultd.config import BODY_MAX_BYTES, CODE_ROOTS_MAX, ECHO_UNDOS_PER_HOUR, NOTE_MAX_BYTES
 from vaultd.manifest import Manifest
-from vaultd.store import Conflict, Missing, Store
+from vaultd.store import Conflict, Missing, Store, sha256
 from vaultd.undo import CLAUDE, ECHO, WRITERS, CapExceeded, FileEntry, UndoStore
 
 logger = logging.getLogger("vaultd.api")
@@ -112,6 +113,17 @@ def _log_refused(request: web.Request, reason: str) -> None:
     logger.info(
         "knowledge refused",
         extra={"event": "knowledge_refused", "route": _route_template(request), "reason": reason},
+    )
+
+
+def _log_io_error(step: str, exc: OSError | None = None) -> None:
+    """Log where a write failed on disk -- the answer is only `io_error`.
+    `reason` is the step and the errno's name (`lens_link_write:ENOSPC`),
+    a fixed vocabulary: never the exception's text, which names a path."""
+    code = errno.errorcode.get(exc.errno, "") if exc is not None and exc.errno else ""
+    logger.warning(
+        "io error",
+        extra={"event": "io_error", "reason": f"{step}:{code}" if code else step},
     )
 
 
@@ -685,18 +697,35 @@ async def post_echo_links(request: web.Request) -> web.Response:
     now = lambda: _now_iso(request.app[CLOCK_KEY])  # noqa: E731
     async with request.app[LOCK_KEY]:
         try:
+            # A record still pending under this id is an earlier try that
+            # died mid-write (lens_links.py, "The record comes first"):
+            # settle it, so this retry plans afresh on the same hashes.
+            if await asyncio.to_thread(undo_store.is_pending, changeset):
+                settled = await asyncio.to_thread(lens_links.recover, store, undo_store, changeset)
+                logger.info("echo_write", extra={"event": "lens_link_recovered", "count": int(settled)})
             replay = await asyncio.to_thread(undo_store.lens_link_replay, changeset)
         except CapExceeded as exc:
             _log_refused(request, exc.reason)
             return _refused()
+        except OSError as exc:
+            _log_io_error("lens_link_recover", exc)
+            return _json_error("io_error", 500)
         if replay is not None:
             logger.info("echo_write", extra={"event": "lens_link_replayed", "count": len(replay)})
             return web.json_response({"files": len(replay), "written": replay, "replayed": True})
+        step = "lens_link_plan"
         try:
             edits = await asyncio.to_thread(lens_links.plan, store, notes, reason, now=now)
             if edits:
                 await asyncio.to_thread(undo_store.precheck_lens_link, changeset, len(edits))
+                step = "lens_link_record"
+                entries = [FileEntry(e.rel, e.pre_image, sha256(e.data)) for e in edits]
+                await asyncio.to_thread(undo_store.begin_lens_link, changeset, entries)
+            step = "lens_link_write"
             written = await asyncio.to_thread(lens_links.perform, store, edits)
+            if written:
+                step = "lens_link_commit"
+                await asyncio.to_thread(undo_store.commit_lens_link, changeset)
         except (knowledge.Refused, CapExceeded) as exc:
             _log_refused(request, exc.reason)
             return _refused()
@@ -704,12 +733,12 @@ async def post_echo_links(request: web.Request) -> web.Response:
             _log_refused(request, "missing")
             return web.json_response(_NOT_FOUND, status=404)
         except Conflict:
+            await _settle_lens_link(store, undo_store, changeset)
             return _json_error("precondition_failed", 412)
-        except OSError:
+        except OSError as exc:
+            _log_io_error(step, exc)
+            await _settle_lens_link(store, undo_store, changeset)
             return _json_error("io_error", 500)
-        if written:
-            entries = [FileEntry(rel, pre, sha) for rel, pre, sha in written]
-            await asyncio.to_thread(undo_store.append_lens_link, changeset, entries)
     logger.info("echo_write", extra={"event": "lens_link_put", "count": len(written)})
     return web.json_response(
         {
@@ -718,6 +747,17 @@ async def post_echo_links(request: web.Request) -> web.Response:
             "replayed": False,
         }
     )
+
+
+async def _settle_lens_link(store: Store, undo_store: UndoStore, changeset: str) -> None:
+    """After a failed footer-line write: settle its pending record now
+    (put back what was written, drop the record). An OSError here leaves
+    it pending, for the retry or the next boot."""
+    try:
+        if await asyncio.to_thread(undo_store.is_pending, changeset):
+            await asyncio.to_thread(lens_links.recover, store, undo_store, changeset)
+    except OSError as exc:
+        _log_io_error("lens_link_recover", exc)
 
 
 def _read_boards(store: Store, subs: bool = False, titles: bool = False, lanes: bool = False, modified: bool = False) -> list[dict]:
@@ -942,7 +982,9 @@ async def undo_changeset(request: web.Request) -> web.Response:
     undo_store = request.app[UNDO_KEY]
     async with request.app[LOCK_KEY]:
         kind = await asyncio.to_thread(undo_store.kind_of, changeset)
-        if kind is None:
+        # A pending footer-line record (lens_links.py) is settled by its
+        # retry or the next boot, never undone by hand.
+        if kind is None or await asyncio.to_thread(undo_store.is_pending, changeset):
             return web.json_response(_NOT_FOUND, status=404)
         if kind == "undo":
             _log_refused(request, "undo_of_undo")

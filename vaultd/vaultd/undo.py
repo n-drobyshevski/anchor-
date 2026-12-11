@@ -276,7 +276,12 @@ class UndoStore:
             return None
 
     def _write_meta(self, changeset_id: str, meta: dict) -> None:
-        self._meta_path(changeset_id).write_text(json.dumps(meta))
+        # A temp file and a rename: a crash mid-write leaves the old meta
+        # (or none), never a torn one that reads as "no changeset".
+        path = self._meta_path(changeset_id)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(meta))
+        os.replace(tmp, path)
 
     def exists(self, changeset_id: str) -> bool:
         self.sweep()
@@ -318,7 +323,9 @@ class UndoStore:
         out = []
         for entry in entries:
             meta = self._read_meta(entry.name)
-            if meta is None:
+            # A pending record is a write in progress, or one being put
+            # back: not a change anyone can see or undo yet.
+            if meta is None or meta.get("pending"):
                 continue
             out.append(
                 ChangeSummary(
@@ -558,27 +565,72 @@ class UndoStore:
         if current + n_files > LENS_LINK_FILES_PER_CHANGESET:
             raise CapExceeded("cap_lens_link")
 
-    def append_lens_link(self, changeset_id: str, entries: list[FileEntry]) -> None:
-        """Record one footer-line write (lens_links.py): both notes as
-        they were, in one Echo changeset, `purpose: lens_link`, so
-        `/v1/undo?writer=echo` puts both back, each under its own
-        compare-and-swap. Callers must have called `precheck_lens_link`
-        first, under the same lock."""
+    def begin_lens_link(self, changeset_id: str, entries: list[FileEntry]) -> None:
+        """Record one footer-line write (lens_links.py) *before* it
+        happens: both notes as they were and the hashes they will have,
+        in one Echo changeset, `purpose: lens_link`, marked `pending`.
+        Only `commit_lens_link`, after both writes, clears the mark; a
+        record still pending (a crash, a failed write, a failed commit)
+        is a journal that `lens_links.recover` settles: what was written
+        is put back, then the record goes. `/v1/undo?writer=echo` puts a
+        committed one back, each file under its own compare-and-swap.
+        Callers must have called `precheck_lens_link` first, under the
+        same lock."""
         self._append_files(
-            changeset_id, "write", entries, "content_files", len(entries), ECHO, purpose=PURPOSE_LENS_LINK
+            changeset_id,
+            "write",
+            entries,
+            "content_files",
+            len(entries),
+            ECHO,
+            purpose=PURPOSE_LENS_LINK,
+            pending=True,
         )
+
+    def commit_lens_link(self, changeset_id: str, keep: list[str] | None = None) -> None:
+        """Clear a footer-line record's `pending` mark: both writes are
+        done. `keep` narrows the record to those paths first (recovery's
+        files it could neither confirm nor put back)."""
+        meta = self._read_meta(changeset_id)
+        if meta is None:
+            return
+        if keep is not None:
+            meta["files"] = [f for f in meta["files"] if f["path"] in keep]
+            meta["content_files"] = len(meta["files"])
+        meta.pop("pending", None)
+        self._write_meta(changeset_id, meta)
+
+    def drop(self, changeset_id: str) -> None:
+        """Delete a pending record whose writes were all put back (or
+        never happened): nothing of it is left in the vault."""
+        shutil.rmtree(self._dir(changeset_id), ignore_errors=True)
+
+    def is_pending(self, changeset_id: str) -> bool:
+        meta = self._read_meta(changeset_id)
+        return bool(meta and meta.get("pending"))
+
+    def pending_ids(self) -> list[str]:
+        """Every changeset still marked `pending` (boot's recovery)."""
+        try:
+            entries = sorted(os.scandir(self._base()), key=lambda e: e.name)
+        except OSError:
+            return []
+        return [e.name for e in entries if self.is_pending(e.name)]
 
     def lens_link_replay(self, changeset_id: str) -> list[dict] | None:
         """The files a footer-line changeset already wrote (`[{path,
         sha256}]`) -- the bot retrying a request whose answer it lost --
         or None if the id is new. Any other writer's or purpose's
-        changeset under the id is refused."""
+        changeset under the id is refused. Callers settle a pending
+        record (`lens_links.recover`) first: this never answers one."""
         self.sweep()
         meta = self._read_meta(changeset_id)
         if meta is None:
             return None
         if _writer(meta) != ECHO or meta.get("purpose") != PURPOSE_LENS_LINK:
             raise CapExceeded("changeset_writer_mismatch")
+        if meta.get("pending"):
+            return None
         return [{"path": f["path"], "sha256": f.get("written_sha256")} for f in meta["files"]]
 
     def append_board(self, changeset_id: str, entry: FileEntry) -> None:
@@ -643,6 +695,7 @@ class UndoStore:
         *,
         purpose: str | None = None,
         folders: list[str] | None = None,
+        pending: bool = False,
     ) -> None:
         cdir = self._dir(changeset_id)
         blobs_dir = cdir / "blobs"
@@ -669,6 +722,8 @@ class UndoStore:
         if folders:
             meta.setdefault("folders", [])
             meta["folders"].extend(folders)
+        if pending:
+            meta["pending"] = True
         self._write_meta(changeset_id, meta)
 
     def append(self, changeset_id: str, kind: str, entries: list[FileEntry], *, writer: str = CLAUDE) -> None:

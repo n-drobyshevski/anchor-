@@ -11,17 +11,20 @@ asyncio bind one socket per family the host has (docs/decisions.md).
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import signal
 
 from aiohttp import web
 
-from vaultd import api, boot, config
+from vaultd import api, boot, config, lens_links
 from vaultd.log import setup_logging
 from vaultd.manifest import Manifest
 from vaultd.store import Store
 from vaultd.supervisor import Supervisor
 from vaultd.undo import UndoStore
+
+logger = logging.getLogger("vaultd.main")
 
 
 async def start_site(runner: web.AppRunner, port: int) -> web.TCPSite:
@@ -34,12 +37,19 @@ async def start_site(runner: web.AppRunner, port: int) -> web.TCPSite:
 async def serve(cfg: config.Config, env: dict[str, str], ob_bin: str = config.OB_BIN) -> None:
     ob_env = await boot.boot(cfg, env, ob_bin)
     supervisor = Supervisor(boot.sync_argv(ob_bin, cfg.vault_path), ob_env, cfg.config_home)
+    store = Store(cfg.vault_path, cfg.tmp_path)
+    undo_store = UndoStore(cfg.undo_root)
+    # Before the first request: a footer-line write the last run died in
+    # the middle of is put back (lens_links.py, "The record comes first").
+    recovered = lens_links.recover_all(store, undo_store)
+    if recovered:
+        logger.info("lens link recovery", extra={"event": "lens_link_recovered", "count": recovered})
     app = api.make_app(
         token=cfg.api_token,
-        store=Store(cfg.vault_path, cfg.tmp_path),
+        store=store,
         manifest_=Manifest(cfg.vault_path),
         status_source=supervisor,
-        undo_store=UndoStore(cfg.undo_root),
+        undo_store=undo_store,
         code_access=cfg.code_access,
         lens_links=cfg.lens_links,
     )

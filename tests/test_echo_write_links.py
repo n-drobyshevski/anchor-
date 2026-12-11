@@ -31,7 +31,7 @@ from app.db.models import EchoChangeset, LensGap, LensGapDraft
 from app.tg import lens as lens_ui
 from app.vault import errors
 from app.vault.errors import VaultError
-from tests.test_lens_assist import CLOCK, EPOCH, LINE, MESSAGE, NOW, draft, ready
+from tests.test_lens_assist import CLOCK, EPOCH, LINE, MESSAGE, NOW, draft, ready, settings
 from tests.vault_fake import FakeVault
 
 pytestmark = pytest.mark.asyncio
@@ -40,7 +40,8 @@ pytestmark = pytest.mark.asyncio
 async def write(sessionmaker, vault, gap_id, **kw) -> str:
     async with sessionmaker() as session:
         return await echo_write.write_gap_link(
-            session, vault, CLOCK, gap_id=gap_id, epoch=EPOCH, message_id=kw.get("message_id")
+            session, vault, CLOCK, settings=kw.get("s") or settings(), gap_id=gap_id, epoch=EPOCH,
+            message_id=kw.get("message_id"),
         )
 
 

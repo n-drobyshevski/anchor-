@@ -428,9 +428,40 @@ async def test_a_link_already_there_resolves_the_gap_unpaid(sessionmaker):
     assert await run(sessionmaker, row.id, p) == lens_assist.ALREADY_DONE
     assert p.calls == 0
     row = await draft(sessionmaker, ids["link"])
-    assert row.status == "stale"
+    assert (row.status, row.error_code) == ("stale", "already_done")
     async with sessionmaker() as session:
         assert (await session.get(LensGap, ids["link"])).status == "resolved"
+        # No model call: the day's quota is untouched.
+        assert await lens.drafts_made_today(session, "link", NOW.date(), TZ) == 0
+
+
+async def test_a_recheck_while_the_draft_is_queued_is_unpaid(sessionmaker):
+    # «проверить» finds the link before the job runs: no call, no count.
+    ids = await seed(sessionmaker)
+    assert await request(sessionmaker, ids["link"]) == lens_assist.OK
+    async with sessionmaker() as session:
+        assert await lens.apply_recheck(session, ids["link"], "pass", NOW) == "resolved"
+        await session.commit()
+    row = await draft(sessionmaker, ids["link"])
+    p = provider()
+    assert await run(sessionmaker, row.id, p) == lens_assist.GONE
+    assert p.calls == 0
+    row = await draft(sessionmaker, ids["link"])
+    assert (row.status, row.error_code) == ("stale", "already_done")
+    async with sessionmaker() as session:
+        assert await lens.drafts_made_today(session, "link", NOW.date(), TZ) == 0
+
+
+async def test_a_ready_draft_made_stale_by_a_recheck_still_counts(sessionmaker):
+    # The model was paid for it.
+    ids = await ready(sessionmaker)
+    async with sessionmaker() as session:
+        before = await lens.drafts_made_today(session, "link", NOW.date(), TZ)
+        assert await lens.apply_recheck(session, ids["link"], "pass", NOW) == "resolved"
+        await session.commit()
+        assert await lens.drafts_made_today(session, "link", NOW.date(), TZ) == before
+    row = await draft(sessionmaker, ids["link"])
+    assert (row.status, row.error_code) == ("stale", None)
 
 
 async def test_the_job_refuses_past_the_budget_and_with_the_switch_off(sessionmaker):

@@ -277,6 +277,34 @@ async def test_yes_writes_both_notes_and_closes_the_card(sessionmaker, vault):
     assert len(vault.link_posts) == 1
 
 
+async def test_yes_while_the_switch_is_off_writes_nothing_and_keeps_the_card(sessionmaker, vault):
+    ids, card = await _card(sessionmaker, vault)
+    text = card.sent[0].text
+    for off in (settings(LENS_APPLY_ENABLED=False), settings(LENS_ENABLED=False)):
+        fake = await _tap(sessionmaker, f"lg:w:{ids['link']}:{EPOCH}", CARD_MESSAGE, s=off, text=text)
+        assert fake.answered[0].text == garden.OFF_ANSWER
+        assert fake.edits == [] and fake.markup_edits == []
+    assert vault.link_posts == []
+    assert (await _draft(sessionmaker, ids["link"])).status == "ready"
+    # Back on, the same card writes.
+    fake = await _tap(sessionmaker, f"lg:w:{ids['link']}:{EPOCH}", CARD_MESSAGE, text=text)
+    assert fake.answered[0].text == garden.WRITTEN_ANSWER
+    assert len(vault.link_posts) == 1
+
+
+async def test_a_ready_card_waits_while_its_switch_is_off(sessionmaker, vault):
+    ids = await _sent_garden(sessionmaker, vault)
+    await _tap(sessionmaker, f"lg:p:{ids['link']}:{EPOCH}", GARDEN_MESSAGE)
+    row = await _draft(sessionmaker, ids["link"])
+    await run(sessionmaker, row.id)
+    bot, fake = _bot()
+    off = settings(LENS_APPLY_ENABLED=False)
+    assert await garden.send_assist_results(sessionmaker, bot, off, FrozenClock(NOW)) == 0
+    assert fake.sent == []
+    assert (await _draft(sessionmaker, ids["link"])).status == "ready"
+    assert await garden.send_assist_results(sessionmaker, bot, settings(), FrozenClock(NOW)) == 1
+
+
 async def test_yes_from_another_message_is_stale(sessionmaker, vault):
     ids, _card_fake = await _card(sessionmaker, vault)
     fake = await _tap(sessionmaker, f"lg:w:{ids['link']}:{EPOCH}", GARDEN_MESSAGE)

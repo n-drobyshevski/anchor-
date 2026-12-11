@@ -273,7 +273,7 @@ async def write_assist(
     kind = (await lens.assist_states(session)).get(gap_id, (None, None))[0]
     epoch = (await get_state(session)).vault_epoch
     outcome = await echo_write.write_gap_draft(
-        session, _client(settings, client_factory), clock, gap_id=gap_id, epoch=epoch
+        session, _client(settings, client_factory), clock, settings=settings, gap_id=gap_id, epoch=epoch
     )
     logger.info("lens garden press from the mini app", extra={"event": f"write_{kind}_{outcome}"})
     return outcome, kind

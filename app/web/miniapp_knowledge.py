@@ -130,7 +130,13 @@ def _gap_dto(
             "status": gap.assist_status,
             "text": gap.assist_text if gap.assist_status in ("ready", "writing") else None,
             "error": garden_ui.assist_error(gap.assist_error) if gap.assist_status == "failed" else None,
-            "can_write": gap.status == "open" and gap.assist_status in ("ready", "writing"),
+            # Its kind's switch too: a confirm while it is off writes
+            # nothing (echo_write.OFF).
+            "can_write": (
+                gap.status == "open"
+                and gap.assist_status in ("ready", "writing")
+                and (apply_on if gap.assist_kind == "link" else draft_on)
+            ),
         },
     }
 
@@ -199,6 +205,7 @@ _LINK_MESSAGES = {
     "changed_since": (409, garden_ui.CHANGED_ANSWER + " Нажми «Применить» снова."),
     "refused": (409, garden_ui.LINK_REFUSED_ANSWER),
     "unavailable": (409, garden_ui.UNAVAILABLE_ANSWER),
+    "off": (409, garden_ui.OFF_ANSWER),
 }
 # «В Inbox» / «Не нужно» on a drafted note.
 _NOTE_MESSAGES = {
@@ -208,6 +215,7 @@ _NOTE_MESSAGES = {
     "changed_since": (409, "Заметки линзы меняли после чтения. Нажми «Набросать» снова."),
     "refused": (409, garden_ui.REFUSED_ANSWER),
     "unavailable": (409, garden_ui.UNAVAILABLE_ANSWER),
+    "off": (409, garden_ui.OFF_ANSWER),
 }
 
 _SETTLE_MESSAGES = {
@@ -288,9 +296,10 @@ async def post_gap(request: web.Request) -> web.Response:
             else:
                 status, message = messages[outcome]
                 body = {"message": message} if status == 200 else {"error": "refused", "message": message}
-            if outcome not in ("unavailable",):
+            if outcome not in ("unavailable", "off"):
                 # The draft's Telegram card is decided (or dead): its
-                # buttons go, best effort.
+                # buttons go, best effort. Off keeps the draft, and so
+                # its card.
                 await garden_ui.close_assist_card(sessionmaker, bot, gap_id)
         else:
             settle = garden_panel.adopt if action == "adopt" else garden_panel.decline

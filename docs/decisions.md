@@ -5432,7 +5432,11 @@ gap's drafted note into the inbox).
   notes, with compare-and-swap on the versions the bot read, writer
   `echo`, purpose `lens_link` with its own daily cap (10), provenance
   stamped, and both files or neither. A note that already links the
-  other is skipped; both skipped is no changeset at all.
+  other is skipped; both skipped is no changeset at all. The changeset
+  is recorded before the first write, marked pending, and committed
+  after the second: a crash or a disk error in between is put back by
+  the retry with the same changeset (or by the next boot), never left
+  as a line with no record.
 - **Undo.** One Echo changeset holds both notes; `/lens undo` takes the
   newest Echo write back, now an inbox note (a research's or a draft) or
   a link line. A note edited since keeps its line, and the reply says
@@ -5441,8 +5445,12 @@ gap's drafted note into the inbox).
   default) on top of the garden's switches, `LENS_APPLY_PER_DAY` (5)
   and `LENS_DRAFT_PER_DAY` (3, at most 5: vaultd's inbox takes 20 Echo
   notes a day, drafts and research adoptions together); a draft that
-  ended before any model call does not count. The daily budget. A draft
-  waits seven days for its confirm, then expires.
+  ended before any model call does not count (a queued draft whose gap
+  a recheck resolves ends `already_done`, unpaid). The daily budget. A
+  draft waits seven days for its confirm, then expires. The switches
+  hold at the confirm too: while a kind is off, its confirm writes
+  nothing (in Telegram and the Mini App) and its ready card waits
+  unsent.
 - **The Mini App does the same.** Знания › Сад has «Проверить»,
   «Применить · N» and «Набросать · N», shows the line or the draft, and
   asks «Точно?» on the screen before «Да, записать» (a draft has «В

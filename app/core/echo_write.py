@@ -64,7 +64,12 @@ inbox as for research. Written: the row is confirmed, the draft
 title). A refusal: the row is deleted, the draft failed. No answer:
 everything stays, and the next tap replays the same changeset.
 `write_gap_draft` is the one door for both: Telegram and the Mini App
-call it without knowing which kind of draft the gap has.
+call it without knowing which kind of draft the gap has. It is also
+where the switches hold: a card can wait up to seven days for its tap,
+and while its kind is off (app/core/lens_assist.py's `kind_on`:
+LENS_APPLY_ENABLED or LENS_DRAFT_ENABLED, the garden, the lens, a
+syncing vault) the tap writes nothing and leaves the draft as it is
+(OFF), whatever surface it came from.
 
 **`decline_gap_draft`** («Нет» on a link card, «не нужно» on a drafted
 note) settles an unconfirmed row first -- the line or note may have been
@@ -128,7 +133,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import echo_note, note_checks, stream_note
+from app.config import Settings
+from app.core import echo_note, lens_assist, note_checks, stream_note
 from app.core.clock import Clock
 from app.db.models import EchoChangeset
 from app.research import jobs
@@ -155,6 +161,8 @@ PARTIAL = "partial"
 # already link each other (vaultd wrote nothing).
 CHANGED_SINCE = "changed_since"
 EXISTS = "exists"
+# The draft's kind is switched off: nothing written, the draft kept.
+OFF = "off"
 # decline_gap_draft's outcomes besides STALE and UNAVAILABLE.
 DECLINED = "declined"
 ADOPTED_BEFORE = "adopted_before"
@@ -308,6 +316,7 @@ async def write_gap_draft(
     client: VaultClient,
     clock: Clock,
     *,
+    settings: Settings,
     gap_id: int,
     epoch: str,
     message_id: int | None = None,
@@ -318,7 +327,8 @@ async def write_gap_draft(
     (`write_gap_link`'s steps), «в Inbox» on a drafted note
     (`write_gap_note`'s) -- module docstring. `kind` (`link` or `note`)
     restricts it to one; None takes the gap's draft as it is. Returns
-    `OK`, `EXISTS` (a link only), `STALE`, `CHANGED_SINCE`, `REFUSED`
+    `OK`, `EXISTS` (a link only), `STALE`, `OFF` (the draft's kind is
+    switched off: nothing written, the draft kept), `CHANGED_SINCE`, `REFUSED`
     (vaultd, or the content check, said no: nothing was written) or
     `UNAVAILABLE` (the vault did not answer; the next tap replays).
     Commits."""
@@ -331,6 +341,10 @@ async def write_gap_draft(
     ):
         await session.commit()  # draft_target may have made the draft stale
         return STALE
+    if not lens_assist.kind_on(settings, target.kind):
+        await session.commit()
+        _log(f"{target.kind}_{OFF}")
+        return OFF
     if target.kind == PURPOSE_NOTE:
         name = echo_note.note_name(
             gap_id=gap_id, kind=target.gap_kind, title=target.gap_title, titles=target.titles
@@ -378,6 +392,7 @@ async def write_gap_link(
     client: VaultClient,
     clock: Clock,
     *,
+    settings: Settings,
     gap_id: int,
     epoch: str,
     message_id: int | None = None,
@@ -385,7 +400,8 @@ async def write_gap_link(
     """«Да, записать» on the garden's link card: `write_gap_draft` for a
     link line only (module docstring)."""
     return await write_gap_draft(
-        session, client, clock, gap_id=gap_id, epoch=epoch, message_id=message_id, kind=PURPOSE_LINK
+        session, client, clock, settings=settings, gap_id=gap_id, epoch=epoch,
+        message_id=message_id, kind=PURPOSE_LINK,
     )
 
 
@@ -394,6 +410,7 @@ async def write_gap_note(
     client: VaultClient,
     clock: Clock,
     *,
+    settings: Settings,
     gap_id: int,
     epoch: str,
     message_id: int | None = None,
@@ -401,7 +418,8 @@ async def write_gap_note(
     """«в Inbox» on the garden's drafted note: `write_gap_draft` for a
     note only (module docstring)."""
     return await write_gap_draft(
-        session, client, clock, gap_id=gap_id, epoch=epoch, message_id=message_id, kind=PURPOSE_NOTE
+        session, client, clock, settings=settings, gap_id=gap_id, epoch=epoch,
+        message_id=message_id, kind=PURPOSE_NOTE,
     )
 
 

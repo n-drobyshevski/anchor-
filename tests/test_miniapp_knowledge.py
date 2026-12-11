@@ -455,6 +455,40 @@ async def test_apply_is_off_without_its_switch(sessionmaker, fake_vault):
         assert resp.status == 404
 
 
+async def test_write_while_the_switch_is_off_writes_nothing(sessionmaker, fake_vault, monkeypatch):
+    from app.tg import garden as garden_ui
+
+    closed: list[int] = []
+
+    async def close(sessionmaker_, bot, gap_id):
+        closed.append(gap_id)
+
+    monkeypatch.setattr(garden_ui, "close_assist_card", close)
+    ids = await _seed_link(sessionmaker, fake_vault)
+    on, clock = _settings(**GARDEN, **APPLY), FrozenClock(START)
+    async with TestClient(TestServer(_app(on, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        assert (await client.post(f"/api/miniapp/garden/gaps/{ids['link']}/apply", headers=bearer, data="{}")).status == 200
+    await _run_job(sessionmaker, on, clock, ids["link"])
+    # The owner turns «применить» off while the line waits for its confirm.
+    off = _settings(**GARDEN)
+    async with TestClient(TestServer(_app(off, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        gap = {g["id"]: g for g in (await (await client.get("/api/miniapp/garden", headers=bearer)).json())["gaps"]}[ids["link"]]
+        assert gap["assist"]["status"] == "ready" and gap["assist"]["can_write"] is False
+        resp = await client.post(f"/api/miniapp/garden/gaps/{ids['link']}/write", headers=bearer, data="{}")
+        assert resp.status == 409
+        assert (await resp.json())["message"] == garden_ui.OFF_ANSWER
+    assert fake_vault.link_posts == [] and closed == []
+    assert await _status(sessionmaker, ids["link"]) == "open"
+    # Back on: the same draft writes.
+    async with TestClient(TestServer(_app(on, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        resp = await client.post(f"/api/miniapp/garden/gaps/{ids['link']}/write", headers=bearer, data="{}")
+        assert resp.status == 200, await resp.text()
+    assert len(fake_vault.link_posts) == 1
+
+
 async def test_apply_refuses_a_browser_session(sessionmaker, fake_vault):
     ids = await _seed_link(sessionmaker, fake_vault)
     settings, clock = _settings(**GARDEN, **APPLY), FrozenClock(START)

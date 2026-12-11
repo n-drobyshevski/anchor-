@@ -295,6 +295,8 @@ WRITTEN_ANSWER = "Дописано."
 EXISTS_ANSWER = "Связь уже есть."
 CHANGED_ANSWER = "Заметку меняли после чтения."
 LINK_REFUSED_ANSWER = "Хранилище отказало."
+# A confirm while its kind is switched off: nothing written, the card kept.
+OFF_ANSWER = "Сейчас это выключено — ничего не записано."
 # L6a: the drafted note's card «набросать» leads to.
 DRAFT_HEADER = "Сад линзы: набросок."
 DRAFT_WRITE_LINE = "Запишу в Inbox как «{name}». Отменить потом: /lens undo"
@@ -1022,7 +1024,9 @@ async def send_assist_results(
       note's preview, with «в Inbox» / «не нужно»; the draft records the
       card's id, which is what makes those buttons live
       (`lens.draft_target`);
-    - failed: one line saying why (`assist_error`), no keyboard.
+    - failed: one line saying why (`assist_error`), no keyboard;
+    - ready, but its kind switched off since (`lens_assist.kind_on`):
+      not sent; it waits for the switch, or expires.
 
     The same holds as the garden message (`held`); a held card waits
     for the next pass. The send comes first, then `offered_at`: a crash
@@ -1059,7 +1063,16 @@ async def send_assist_results(
         if closed:
             await session.commit()
             logger.info("lens draft dropped", extra={"count": len(closed), "event": "gap_closed"})
-        pending = [card for card in cards if card.gap_open]
+        # A ready card whose kind is switched off waits unsent: its
+        # confirm could only answer OFF_ANSWER. A failed one still goes.
+        off = {
+            card.draft_id
+            for card in cards
+            if card.gap_open and card.status == "ready" and not lens_assist.kind_on(settings, card.kind)
+        }
+        if off:
+            logger.info("lens draft held", extra={"count": len(off), "event": HELD_OFF})
+        pending = [card for card in cards if card.gap_open and card.draft_id not in off]
         if not pending:
             return 0
         user_state = await get_state(session)
@@ -1487,6 +1500,7 @@ _LINK_OUTCOMES = {
     echo_write.DECLINED: (DISMISSED_ANSWER, LINK_DECLINED),
     echo_write.ADOPTED_BEFORE: (WRITTEN_ANSWER, LINK_WRITTEN),
     echo_write.UNAVAILABLE: (UNAVAILABLE_ANSWER, None),
+    echo_write.OFF: (OFF_ANSWER, None),
 }
 # The same on the drafted note's card.
 _NOTE_OUTCOMES = {
@@ -1496,6 +1510,7 @@ _NOTE_OUTCOMES = {
     echo_write.DECLINED: (DISMISSED_ANSWER, RESULT_DECLINED),
     echo_write.ADOPTED_BEFORE: (ADOPTED_ANSWER, RESULT_ADOPTED),
     echo_write.UNAVAILABLE: (UNAVAILABLE_ANSWER, None),
+    echo_write.OFF: (OFF_ANSWER, None),
 }
 
 
@@ -1526,14 +1541,17 @@ async def _handle_draft_card(
     a note changed since Echo read it, refused, declined -- edits this
     card with it and removes its keyboard, and re-renders the garden
     message. A vault that did not answer keeps the card as it is: the
-    next confirm replays the same changeset. A stale tap drops the dead
+    next confirm replays the same changeset; so does a confirm while the
+    draft's kind is switched off (`echo_write.OFF`: nothing written, the
+    draft kept for when it is on again). A stale tap drops the dead
     keyboard only."""
     client = client_factory(settings)
     async with sessionmaker() as session:
         kind = (await lens.assist_states(session)).get(gap_id, (None, None))[0]
         if action == WRITE:
             outcome = await echo_write.write_gap_draft(
-                session, client, clock, gap_id=gap_id, epoch=epoch, message_id=message_id
+                session, client, clock, settings=settings, gap_id=gap_id, epoch=epoch,
+                message_id=message_id,
             )
         else:
             outcome = await echo_write.decline_gap_draft(

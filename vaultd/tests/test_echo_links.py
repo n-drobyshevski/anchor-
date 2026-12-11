@@ -23,6 +23,7 @@ import logging
 import os
 from pathlib import Path
 
+import aiohttp
 import pytest
 
 from tests.conftest import AUTH, TOKEN, StaticStatus, write
@@ -243,6 +244,135 @@ async def test_a_failed_second_write_puts_the_first_back(links_client, vault: Pa
     assert resp.status == 412
     assert {p: (vault / p).read_bytes() for p in before} == before
     assert await _changes(links_client) == []
+
+
+# -- the record comes first: a write that died midway ---------------------------
+
+PATHS = ("Lens/Кибернетика.md", "Lens/Гомеостат.md")
+
+
+def _die_after(store, monkeypatch, n: int, exc: BaseException) -> None:
+    """The process dies (`exc`) on the write after the `n`-th one."""
+    real = store.put_unchecked
+    calls = []
+
+    def dying(rel, data, if_sha):
+        calls.append(rel)
+        if len(calls) > n:
+            raise exc
+        return real(rel, data, if_sha)
+
+    monkeypatch.setattr(store, "put_unchecked", dying)
+
+
+class _Died(BaseException):
+    """Not an Exception: nothing in the route catches it, like a kill.
+    The client sees the connection drop."""
+
+
+async def test_a_crash_between_the_two_writes_is_put_back_on_the_retry(
+    links_client, vault: Path, base, store, monkeypatch
+):
+    before = {p: (vault / p).read_bytes() for p in PATHS}
+    body = _body(vault)
+    _die_after(store, monkeypatch, 1, _Died())
+    with pytest.raises(aiohttp.ServerDisconnectedError):
+        await _post(links_client, body)
+    # Note A holds Echo's line; the record is there, pending, unseen.
+    assert LINE_TO_B in (vault / PATHS[0]).read_text()
+    assert await _changes(links_client) == []
+    monkeypatch.undo()
+    # The bot's retry: the same body, the hashes it read at first.
+    resp = await _post(links_client, body)
+    assert resp.status == 200
+    assert (await resp.json())["files"] == 2
+    [change] = await _changes(links_client)
+    assert change["id"] == "lens_link_a" and len(change["files"]) == 2
+    assert (vault / PATHS[0]).read_text().count(LINE_TO_B) == 1
+    # And it all comes back.
+    assert await (await _undo(links_client, "lens_link_a")).json() == {"restored": 2, "refused": 0}
+    assert {p: (vault / p).read_bytes() for p in PATHS} == before
+
+
+async def test_a_crash_before_the_commit_is_put_back_at_boot(
+    links_client, vault: Path, base, store, undo_store, monkeypatch
+):
+    before = {p: (vault / p).read_bytes() for p in PATHS}
+    monkeypatch.setattr(undo_store, "commit_lens_link", lambda *a, **k: (_ for _ in ()).throw(_Died()))
+    with pytest.raises(aiohttp.ServerDisconnectedError):
+        await _post(links_client, _body(vault))
+    assert all("— " + REASON in (vault / p).read_text() for p in PATHS)
+    monkeypatch.undo()
+    assert lens_links.recover_all(store, undo_store) == 1
+    assert {p: (vault / p).read_bytes() for p in PATHS} == before
+    assert undo_store.pending_ids() == [] and await _changes(links_client) == []
+    # The retry writes both, as new.
+    resp = await _post(links_client, _body(vault))
+    assert (resp.status, (await resp.json())["replayed"]) == (200, False)
+
+
+async def test_a_failed_commit_is_a_500_with_nothing_left_and_the_retry_writes(
+    links_client, vault: Path, base, undo_store, monkeypatch, caplog
+):
+    before = {p: (vault / p).read_bytes() for p in PATHS}
+    body = _body(vault)
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device", "/undo/lens_link_a/meta.json")
+
+    monkeypatch.setattr(undo_store, "commit_lens_link", full)
+    with caplog.at_level(logging.INFO):
+        resp = await _post(links_client, body)
+    assert (resp.status, await resp.json()) == (500, {"error": "io_error"})
+    assert {p: (vault / p).read_bytes() for p in PATHS} == before
+    assert undo_store.pending_ids() == []
+    # The log says where and why, never the path the OSError carried.
+    dumped = "\n".join(JsonFormatter().format(r) for r in caplog.records)
+    assert "lens_link_commit:ENOSPC" in dumped and "meta.json" not in dumped
+    monkeypatch.undo()
+    assert (await _post(links_client, body)).status == 200
+    assert len(await _changes(links_client)) == 1
+
+
+async def test_a_failed_record_writes_nothing(links_client, vault: Path, base, undo_store, monkeypatch):
+    before = {p: (vault / p).read_bytes() for p in PATHS}
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(undo_store, "begin_lens_link", full)
+    resp = await _post(links_client, _body(vault))
+    assert resp.status == 500
+    assert {p: (vault / p).read_bytes() for p in PATHS} == before
+
+
+async def test_a_pending_record_cannot_be_undone_by_hand(
+    links_client, vault: Path, base, store, monkeypatch
+):
+    _die_after(store, monkeypatch, 1, _Died())
+    with pytest.raises(aiohttp.ServerDisconnectedError):
+        await _post(links_client, _body(vault))
+    monkeypatch.undo()
+    assert (await _undo(links_client, "lens_link_a")).status == 404
+
+
+async def test_recovery_keeps_a_note_the_user_changed_since(
+    links_client, vault: Path, base, store, undo_store, monkeypatch
+):
+    before_b = (vault / PATHS[1]).read_bytes()
+    _die_after(store, monkeypatch, 1, _Died())
+    with pytest.raises(aiohttp.ServerDisconnectedError):
+        await _post(links_client, _body(vault))
+    monkeypatch.undo()
+    a = vault / PATHS[0]
+    a.write_text(a.read_text() + "моя правка\n")
+    assert lens_links.recover(store, undo_store, "lens_link_a") is False
+    # Note A is the user's now: left alone, and the record keeps it alone.
+    assert a.read_text().endswith("моя правка\n")
+    assert (vault / PATHS[1]).read_bytes() == before_b
+    [change] = await _changes(links_client)
+    assert [f["path"] for f in change["files"]] == [PATHS[0]]
+    assert await (await _undo(links_client, "lens_link_a")).json() == {"restored": 0, "refused": 1}
 
 
 # -- refusals ---------------------------------------------------------------------

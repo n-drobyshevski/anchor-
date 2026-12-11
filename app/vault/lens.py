@@ -2106,9 +2106,18 @@ async def apply_recheck(
     if verdict in ("pass", "gone"):
         row.status = "resolved"
         row.resolved_at = now
+        # A queued draft's job has not stored a result, so (but for a
+        # call in flight right now) no model call was paid for it: it
+        # ends `already_done`, one of DRAFT_UNPAID_CODES, and does not
+        # count against the day's drafts. A ready one was paid for.
         await session.execute(
             update(LensGapDraft)
-            .where(LensGapDraft.gap_id == gap_id, LensGapDraft.status.in_(("queued", "ready")))
+            .where(LensGapDraft.gap_id == gap_id, LensGapDraft.status == "queued")
+            .values(status="stale", text=None, error_code="already_done", decided_at=now)
+        )
+        await session.execute(
+            update(LensGapDraft)
+            .where(LensGapDraft.gap_id == gap_id, LensGapDraft.status == "ready")
             .values(status="stale", text=None, decided_at=now)
         )
         await session.flush()
