@@ -137,7 +137,11 @@ async def test_apply_is_offered_under_a_live_link_gap_only(sessionmaker, vault):
     ids = await _sent_garden(sessionmaker, vault)
     rows = _rows(ids["markup"])
     apply_rows = [row for row in rows if any(data.startswith("lg:p:") for _, data in row)]
-    assert apply_rows == [[("1 · применить", f"lg:p:{ids['link']}:{EPOCH}")]]
+    # Beside its «проверить» (L6a).
+    assert apply_rows == [[
+        ("1 · проверить", f"lg:k:{ids['link']}:{EPOCH}"),
+        ("1 · применить", f"lg:p:{ids['link']}:{EPOCH}"),
+    ]]
 
 
 async def test_no_apply_with_the_switch_off(sessionmaker, vault):

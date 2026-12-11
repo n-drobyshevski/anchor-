@@ -184,6 +184,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .hit + .hit { border-top: 1px solid var(--border); }
 .quote { font-size: 14px; overflow-wrap: anywhere; }
 .quote b { font-weight: 600; }
+.quote.pre { white-space: pre-wrap; }
 
 .note { font-size: 13px; color: var(--muted); padding: 0 4px; }
 .error { font-size: 13px; color: var(--danger); padding: 0 4px; }

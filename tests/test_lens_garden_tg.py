@@ -140,6 +140,11 @@ def _rows(markup) -> list[list[tuple[str, str]]]:
     return [[(b.text, b.callback_data) for b in row] for row in markup.inline_keyboard]
 
 
+def _check(n: int, gap_id: int) -> list[tuple[str, str]]:
+    """L6a: a gap's «N · проверить» row."""
+    return [(f"{n} · проверить", f"lg:k:{gap_id}:{EPOCH}")]
+
+
 async def _status(sessionmaker, gap_id: int) -> str:
     async with sessionmaker() as session:
         return next(g.status for g in await lens.known_gaps(session) if g.id == gap_id)
@@ -173,7 +178,9 @@ async def test_one_message_per_run_with_header_items_and_one_row_per_gap(session
     assert "снова" not in text.split("\n", 2)[2]
     assert _rows(fake.sent[0].reply_markup) == [
         [("1 · сделал", f"lg:d:{a}:{EPOCH}"), ("1 · не нужно", f"lg:n:{a}:{EPOCH}")],
+        _check(1, a),
         [("2 · сделал", f"lg:d:{b}:{EPOCH}"), ("2 · не нужно", f"lg:n:{b}:{EPOCH}")],
+        _check(2, b),
     ]
 
 
@@ -208,7 +215,9 @@ async def test_two_runs_recorded_before_the_first_send_share_one_message(session
     a, b = earlier.new_ids[0], later.new_ids[0]
     assert _rows(fake.sent[0].reply_markup) == [
         [("1 · сделал", f"lg:d:{a}:{EPOCH}"), ("1 · не нужно", f"lg:n:{a}:{EPOCH}")],
+        _check(1, a),
         [("2 · сделал", f"lg:d:{b}:{EPOCH}"), ("2 · не нужно", f"lg:n:{b}:{EPOCH}")],
+        _check(2, b),
     ]
     async with sessionmaker() as session:
         assert await lens.decide_gap(session, a, EPOCH, "done", NOW, message_id=1) == "ok"
@@ -319,10 +328,13 @@ async def test_done_marks_the_item_and_drops_its_row_in_the_same_message(session
     assert edit.message_id == message_id
     lines = edit.text.splitlines()
     first = lines.index("1. Связь: «Ashby» — «Beer»")
-    assert lines[first + 2] == "— отмечено: сделал (проверю в следующем саду)"
+    assert lines[first + 2] == "— отмечено: сделал (проверь кнопкой или в следующем саду)"
     assert "— отмечено" not in "\n".join(lines[first + 3 :])
+    # L6a: the done gap keeps its «проверить».
     assert _rows(edit.reply_markup) == [
-        [("2 · сделал", f"lg:d:{b}:{EPOCH}"), ("2 · не нужно", f"lg:n:{b}:{EPOCH}")]
+        _check(1, a),
+        [("2 · сделал", f"lg:d:{b}:{EPOCH}"), ("2 · не нужно", f"lg:n:{b}:{EPOCH}")],
+        _check(2, b),
     ]
     assert await _status(sessionmaker, a) == "done"
 
@@ -431,7 +443,9 @@ async def test_a_reopened_gap_moves_to_the_new_run_s_message(sessionmaker):
     assert "1. Связь: «Ashby» — «Beer» (снова)" in text.splitlines()
     assert _rows(send_fake.sent[0].reply_markup) == [
         [("1 · сделал", f"lg:d:{a}:{EPOCH}"), ("1 · не нужно", f"lg:n:{a}:{EPOCH}")],
+        _check(1, a),
         [("2 · сделал", f"lg:d:{c}:{EPOCH}"), ("2 · не нужно", f"lg:n:{c}:{EPOCH}")],
+        _check(2, c),
     ]
 
     # The old message's button for the moved gap is stale; the old
@@ -443,7 +457,8 @@ async def test_a_reopened_gap_moves_to_the_new_run_s_message(sessionmaker):
     assert edit.message_id == first_message
     assert "— перенесено в новое сообщение сада" in edit.text
     assert _rows(edit.reply_markup) == [
-        [("2 · сделал", f"lg:d:{b}:{EPOCH}"), ("2 · не нужно", f"lg:n:{b}:{EPOCH}")]
+        [("2 · сделал", f"lg:d:{b}:{EPOCH}"), ("2 · не нужно", f"lg:n:{b}:{EPOCH}")],
+        _check(2, b),
     ]
 
     # The new message's button works.
@@ -589,7 +604,30 @@ async def test_a_long_run_is_sent_within_the_limit(sessionmaker):
     bot, fake = _bot()
     assert await garden.send_pending(sessionmaker, bot, _settings(), _clock())
     assert len(fake.sent[0].text) <= 4096
-    assert len(fake.sent[0].reply_markup.inline_keyboard) == 20
+    # «сделал» / «не нужно» and (L6a) «проверить» per gap.
+    assert len(fake.sent[0].reply_markup.inline_keyboard) == 40
+
+
+def test_a_keyboard_never_passes_telegrams_button_cap():
+    """Every button on: five per missing note, four per link. Past
+    Telegram's hundred the later gaps keep «сделал» / «не нужно» only."""
+    gaps = tuple(
+        lens.MessageGap(
+            id=i, kind="missing_note" if i % 2 else "link", titles=("A", "B"), title="T",
+            detail="", reopened=0, status="open", actionable=True, checkable=True,
+        )
+        for i in range(1, 31)
+    )
+    message = lens.GardenMessage(
+        run_id=1, iso_week="2026-W40", new=30, reopened=0, older_open=0, report_path=None,
+        gaps=gaps, tg_message_id=1,
+    )
+    markup = garden.keyboard(message, EPOCH, research_on=True, apply_on=True, draft_on=True)
+    buttons = [b.callback_data for row in markup.inline_keyboard for b in row]
+    assert len(buttons) <= garden.KEYBOARD_MAX_BUTTONS
+    assert all(f"lg:d:{g.id}:{EPOCH}" in buttons for g in gaps)
+    assert f"lg:k:1:{EPOCH}" in buttons and f"lg:s:1:{EPOCH}" in buttons and f"lg:p:2:{EPOCH}" in buttons
+    assert f"lg:k:30:{EPOCH}" not in buttons
 
 
 # --- logs ----------------------------------------------------------------------------------

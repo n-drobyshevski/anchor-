@@ -3497,10 +3497,13 @@ def build_router(
         garden message's «N · сделал» / «N · не нужно» (app/tg/garden.py).
         L4: `lg:r:` «N · исследовать» (paid research, spent at the tap),
         and on a research's result message `lg:a:` «в Inbox» (a write
-        into the user's vault) and `lg:x:` «не нужно». L6a: `lg:p:`
-        «N · применить» (a job writes the line; nothing reaches the vault)
-        and on its card `lg:w:` «Да, записать» (the write into two lens
-        notes) and `lg:q:` «Нет». The settings
+        into the user's vault) and `lg:x:` «не нужно». L6a: `lg:k:`
+        «N · проверить» (a recheck in code; nothing is sent or written),
+        `lg:p:` «N · применить» and `lg:s:` «N · набросать» (a job
+        writes the line or the note; nothing reaches the vault), and on
+        a draft's card `lg:w:` «Да, записать» / «в Inbox» (the write into
+        two lens notes, or into the inbox) and `lg:q:` «Нет» / «не
+        нужно». The settings
         decide whether research may run; the vault client is looked up
         per press, so a test can swap it.
 

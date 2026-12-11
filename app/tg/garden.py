@@ -42,7 +42,7 @@ the message fits (`render`); the report note has them whole.
 The epoch in every button is there for the reason it is in `v:`: /delete
 restarts identities, so a button from before it must never decide a
 gap of the new garden. A press that does not match
-`^lg:(d|n|r|a|x|p|w|q):[0-9]+:[a-z2-7]{6}$` exactly (at most 22 bytes)
+`^lg:(d|n|r|a|x|k|p|s|w|q):[0-9]+:[a-z2-7]{6}$` exactly (at most 22 bytes)
 is stale.
 
 **L4: lens research** (anchor-lens-plan.md section 9, the L4 spec
@@ -91,11 +91,26 @@ and vaultd's own VAULT_LENS_LINKS are checked first), and the item reads
 after every vault pass under the same holds, sends the line as its own
 card: how it will read in each note's «## Связи», «Точно?», and «Да,
 записать» (`lg:w:`) / «Нет» (`lg:q:`). Only «Да, записать» writes,
-through app/core/echo_write.py's `write_gap_link` (vaultd's `POST
+through app/core/echo_write.py's `write_gap_draft` (vaultd's `POST
 /v1/echo/links`, compare-and-swap on the versions Echo read, one Echo
 changeset for both notes, `/lens undo` takes it back); the gap moves to
 done and the next garden rechecks it. A failed line says why, with the
 code when there is no plain phrase for it.
+
+**L6a: «проверить» and «набросать».** Under every live gap, and under a
+done gap this message carries, «N · проверить» (`lg:k:`) rechecks the
+gap now, in code (app/core/lens_assist.py's `check_gap`: the weekly
+garden's recheck on the lens graph as the last vault pass left it; no
+model, no spend, nothing written to the vault): done and closed, gone,
+still open, reopened in place (a done gap that is still not done), or
+not visible yet (a done gap marked under ten minutes ago: the edit may
+not have reached Echo). A live `missing_note` gap gets «N · набросать»
+(`lg:s:`) beside it while `draft_on` holds (LENS_DRAFT_ENABLED) and no
+draft of it is live: the same model drafts a short knowledge note on
+the missing title from the lens notes that mention it (the daily quota
+LENS_DRAFT_PER_DAY), and its preview comes as its own card with «в
+Inbox» (`lg:w:`) / «не нужно» (`lg:q:`); only «в Inbox» writes, through
+`write_gap_draft` (vaultd's inbox, one Echo changeset, `/lens undo`).
 
 Telegram only: the router's is_web_sink guard and app/web/ingress.py's
 BLOCKED_CALLBACK_PREFIX both refuse `lg:`; the message is never sent to
@@ -121,7 +136,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.config import Settings
-from app.core import echo_write, lens_assist
+from app.core import echo_note, echo_write, lens_assist
 from app.core.clock import Clock
 from app.core.report import may_report_now
 from app.core.state import get_state
@@ -138,23 +153,26 @@ logger = logging.getLogger(__name__)
 CALLBACK_PREFIX = "lg:"
 # The callback grammar: `lg:d:` done, `lg:n:` not needed (L3), `lg:r:`
 # research, and on a research's result message `lg:a:` into the inbox
-# and `lg:x:` not needed (L4); `lg:p:` «применить», and on its card
-# `lg:w:` «Да, записать» and `lg:q:` «Нет» (L6a). ASCII digits only (`\d` would take any
+# and `lg:x:` not needed (L4); `lg:k:` «проверить», `lg:p:` «применить»,
+# `lg:s:` «набросать», and on a draft's card `lg:w:` «Да, записать» / «в
+# Inbox» and `lg:q:` «Нет» / «не нужно» (L6a). ASCII digits only (`\d` would take any
 # Unicode digit) and matched whole, with fullmatch (`$` would allow a
 # trailing newline). The longest, `lg:r:2147483647:abcdef`, is 22 bytes,
 # well inside Telegram's 64.
-CALLBACK_RE = re.compile(r"lg:(d|n|r|a|x|p|w|q):([0-9]+):([a-z2-7]{6})")
+CALLBACK_RE = re.compile(r"lg:(d|n|r|a|x|k|p|s|w|q):([0-9]+):([a-z2-7]{6})")
 DONE = "done"
 DISMISSED = "dismissed"
 RESEARCH = "research"
 ADOPT = "adopt"
 DECLINE = "decline"
+CHECK = "check"
 APPLY = "apply"
+DRAFT = "draft"
 WRITE = "write"
 DISCARD = "discard"
 _ACTIONS = {
     "d": DONE, "n": DISMISSED, "r": RESEARCH, "a": ADOPT, "x": DECLINE,
-    "p": APPLY, "w": WRITE, "q": DISCARD,
+    "k": CHECK, "p": APPLY, "s": DRAFT, "w": WRITE, "q": DISCARD,
 }
 # A gap's id is a Postgres integer; a larger one is simply not a gap.
 _MAX_ID = 2**31 - 1
@@ -173,7 +191,7 @@ KIND_LABELS = {
 }
 AGAIN_MARK = " (снова)"
 MENTIONED_BY = " — упоминают {titles}"
-MARK_DONE = "— отмечено: сделал (проверю в следующем саду)"
+MARK_DONE = "— отмечено: сделал (проверь кнопкой или в следующем саду)"
 MARK_DISMISSED = "— отмечено: не нужно"
 MARK_CLOSED = "— закрыто"
 MARK_MOVED = "— перенесено в новое сообщение сада"
@@ -182,22 +200,39 @@ MARK_RESEARCHING = "— исследую, итог придёт отдельны
 MARK_RESEARCHED = "— исследовано, итог — в отдельном сообщении"
 MARK_ADOPTED = "— записано в Inbox (проверю в следующем саду)"
 MARK_RESEARCH_SPENT = "— исследовано, в Inbox ничего не записано"
-# L6a: «применить» on a link gap, as its garden item shows it.
+# L6a: «применить» on a link gap and «набросать» on a missing note, as
+# the garden item shows them.
 MARK_APPLYING = "— пишу строку связи…"
 MARK_APPLY_READY = "— строка готова, подтверждение — отдельным сообщением"
-MARK_APPLIED = "— строка дописана в обе заметки (проверю в следующем саду)"
+MARK_APPLIED = "— строка дописана в обе заметки (проверю)"
+MARK_DRAFTING = "— набрасываю заметку…"
+MARK_DRAFT_READY = "— набросок готов, отдельным сообщением"
+MARK_DRAFTED = "— набросок записан в Inbox (проверю)"
 
 DONE_BUTTON = "{n} · сделал"
 DISMISS_BUTTON = "{n} · не нужно"
 RESEARCH_BUTTON = "{n} · исследовать"
+CHECK_BUTTON = "{n} · проверить"
 APPLY_BUTTON = "{n} · применить"
+DRAFT_BUTTON = "{n} · набросать"
 
 DONE_ANSWER = "Отмечено: сделал."
 DISMISSED_ANSWER = "Отмечено: не нужно."
 RESEARCH_ANSWER = "Исследую."
 STALE_ANSWER = "Устарело"
-# L6a: «применить», and why not.
+# L6a: «проверить», by lens_assist.check_gap's outcome (a stale tap
+# answers STALE_ANSWER).
+CHECK_ANSWERS = {
+    "resolved": "Проверил: сделано — пункт закрыт.",
+    "gone": "Проверил: заметок пункта больше нет в линзе — закрыт.",
+    "reopened": "Проверил: ещё не сделано — пункт снова открыт.",
+    "still_open": "Проверил: пока не сделано.",
+    "pending": "Пока не вижу: правка могла ещё не дойти до Echo — проверь через пару минут.",
+    "researching": "Пока исследую — проверю после.",
+}
+# L6a: «применить» / «набросать», and why not.
 APPLY_ANSWER = "Пишу строку связи — пришлю отдельным сообщением."
+DRAFT_ANSWER = "Набрасываю заметку — пришлю отдельным сообщением."
 APPLY_REFUSALS = {
     lens_assist.OFF: "Это выключено.",
     lens_assist.VAULT_OFF: "В хранилище это выключено (VAULT_LENS_LINKS).",
@@ -206,6 +241,11 @@ APPLY_REFUSALS = {
     "busy": "Уже пишу — дождись сообщения.",
     "unlinkable": "Эту связь не дописать автоматически: название заметки нельзя сделать ссылкой.",
     "gone": "Одной из заметок уже нет в линзе.",
+}
+# «Набросать»'s own words where they differ.
+DRAFT_REFUSALS = {
+    **APPLY_REFUSALS,
+    "gone": "Заметок, которые это упоминают, уже нет в линзе.",
 }
 
 # L4, the owner's amendment (b): a finished research's own message.
@@ -255,13 +295,20 @@ WRITTEN_ANSWER = "Дописано."
 EXISTS_ANSWER = "Связь уже есть."
 CHANGED_ANSWER = "Заметку меняли после чтения."
 LINK_REFUSED_ANSWER = "Хранилище отказало."
-_LINK_CARD_OUTCOMES = (LINK_WRITTEN, LINK_DECLINED, LINK_CHANGED, LINK_EXISTS, LINK_REFUSED)
+# L6a: the drafted note's card «набросать» leads to.
+DRAFT_HEADER = "Сад линзы: набросок."
+DRAFT_WRITE_LINE = "Запишу в Inbox как «{name}». Отменить потом: /lens undo"
+DRAFT_FAILED_LINE = "Не получилось набросать заметку: {error}. Пункт открыт — можно нажать «набросать» ещё раз."
+DRAFT_CHANGED = "— заметки линзы меняли после чтения; нажми «набросать» снова"
+_LINK_CARD_OUTCOMES = (
+    LINK_WRITTEN, LINK_DECLINED, LINK_CHANGED, LINK_EXISTS, LINK_REFUSED, DRAFT_CHANGED,
+)
 # Why a line was not made (`lens_gap_draft.error_code`), in plain words;
 # any other code reads as research's error phrase, which carries the
 # code itself, so a report of it can be matched with the logs.
 ASSIST_ERRORS = {
     lens_assist.SCREENED: "ответ модели не прошёл проверку",
-    lens_assist.EMPTY: "модель вернула пустую строку",
+    lens_assist.EMPTY: "модель вернула пустой ответ",
     lens_assist.PARSE_FAIL: "модель ответила не по формату",
     lens_assist.CAP: "дневной бюджет исчерпан",
     lens_assist.OFF: "это выключили",
@@ -276,6 +323,9 @@ ELLIPSIS = "…"
 _SHORTENING = ((None, None), (200, None), (120, None), (60, 60), (0, 40), (0, 20))
 # The result message's steps: (card text cap, title cap).
 _RESULT_SHORTENING = ((300, None), (160, 60), (80, 40))
+
+# Telegram's cap on one inline keyboard's buttons.
+KEYBOARD_MAX_BUTTONS = 100
 
 HELD_OFF = "off"
 HELD_QUIET = "quiet"
@@ -332,6 +382,15 @@ def _live(message: lens.GardenMessage, gap: lens.MessageGap) -> bool:
     return gap.actionable
 
 
+def _checkable(message: lens.GardenMessage, gap: lens.MessageGap) -> bool:
+    """Whether this gap's «проверить» is on this message (L6a): every
+    open gap before the message is sent, and afterwards an open or done
+    gap this message still carries."""
+    if message.tg_message_id is None:
+        return gap.status == "open"
+    return gap.checkable
+
+
 def _mark(
     message: lens.GardenMessage,
     gap: lens.MessageGap,
@@ -339,12 +398,13 @@ def _mark(
     assist: Mapping[int, tuple[str, str]],
 ) -> str | None:
     outcome = research.get(gap.id)
-    draft = assist.get(gap.id, (None, None))[1]
+    kind, draft = assist.get(gap.id, (None, None))
+    note = kind == lens_assist.NOTE
     if gap.status == "researched":
         return MARK_RESEARCHING if outcome in (None, jobs.RUNNING) else MARK_RESEARCHED
     if gap.status == "done":
         if draft == "written":
-            return MARK_APPLIED
+            return MARK_DRAFTED if note else MARK_APPLIED
         return MARK_ADOPTED if outcome == jobs.ADOPTED else MARK_DONE
     if gap.status == "dismissed":
         return MARK_DISMISSED
@@ -352,9 +412,9 @@ def _mark(
         if not _live(message, gap):
             return MARK_MOVED
         if draft == "queued":
-            return MARK_APPLYING
+            return MARK_DRAFTING if note else MARK_APPLYING
         if draft in ("ready", "writing"):
-            return MARK_APPLY_READY
+            return MARK_DRAFT_READY if note else MARK_APPLY_READY
         # Back from a research that found nothing, or whose cards were
         # declined: its row is live again, without «исследовать».
         return MARK_RESEARCH_SPENT if outcome == jobs.SPENT else None
@@ -436,7 +496,7 @@ def render(
 
 
 def callback_data(action: str, gap_id: int, epoch: str) -> str:
-    """`lg:<d|n|r|a|x|p|w|q>:<gap id>:<epoch>`."""
+    """`lg:<d|n|r|a|x|k|p|s|w|q>:<gap id>:<epoch>`."""
     return f"{CALLBACK_PREFIX}{action}:{gap_id}:{epoch}"
 
 
@@ -447,21 +507,39 @@ def keyboard(
     research_on: bool = False,
     research: Mapping[int, str] | None = None,
     apply_on: bool = False,
+    draft_on: bool = False,
     assist: Mapping[int, tuple[str, str]] | None = None,
 ) -> InlineKeyboardMarkup | None:
-    """One row per gap still live on this message, numbered as in the
-    text, and (L4) below it a row «N · исследовать» when `research_on`,
-    the gap's kind is researchable and it has never been researched (it
-    is not in `research`, `jobs.lens_job_outcomes()`), and (L6a) «N ·
-    применить» for a `link` gap when `apply_on` and no draft of it is
-    queued, ready or being written (`assist`, `lens.assist_states()`).
-    None when no row is left, which removes the keyboard."""
+    """The rows of every gap still live on this message, numbered as in
+    the text: «N · сделал» / «N · не нужно»; then (L6a) «N · проверить»,
+    beside it «N · применить» for a `link` gap when `apply_on`, or «N ·
+    набросать» for a `missing_note` gap when `draft_on`, while no draft
+    of it is queued, ready or being written (`assist`,
+    `lens.assist_states()`); and (L4) a row «N · исследовать» when
+    `research_on`, the gap's kind is researchable, it has never been
+    researched (it is not in `research`, `jobs.lens_job_outcomes()`) and
+    no draft of it is live. A done gap this message carries keeps one
+    row, «N · проверить». None when no row is left, which removes the
+    keyboard.
+
+    Telegram takes at most KEYBOARD_MAX_BUTTONS buttons: past that (a
+    message carrying a score of gaps), the later gaps keep «сделал» /
+    «не нужно» and lose the rest, which the Mini App still offers."""
     research = research or {}
     assist = assist or {}
-    rows: list[list[InlineKeyboardButton]] = []
+    # Per gap: (its «сделал» / «не нужно» row, its other rows).
+    groups: list[tuple[list[list[InlineKeyboardButton]], list[list[InlineKeyboardButton]]]] = []
     for number, gap in enumerate(message.gaps, start=1):
+        check = InlineKeyboardButton(
+            text=CHECK_BUTTON.format(n=number), callback_data=callback_data("k", gap.id, epoch)
+        )
         if not _live(message, gap):
+            if gap.status == "done" and _checkable(message, gap):
+                groups.append(([], [[check]]))
             continue
+        rows: list[list[InlineKeyboardButton]] = []
+        extra: list[list[InlineKeyboardButton]] = []
+        groups.append((rows, extra))
         rows.append(
             [
                 InlineKeyboardButton(
@@ -474,21 +552,31 @@ def keyboard(
                 ),
             ]
         )
-        if (
-            apply_on
-            and gap.kind in lens.DRAFT_KINDS
-            and assist.get(gap.id, (None, None))[1] not in lens.DRAFT_LIVE
-        ):
-            rows.append(
-                [
-                    InlineKeyboardButton(
-                        text=APPLY_BUTTON.format(n=number),
-                        callback_data=callback_data("p", gap.id, epoch),
-                    )
-                ]
+        live_draft = assist.get(gap.id, (None, None))[1] in lens.DRAFT_LIVE
+        second = [check]
+        draft_kind = lens.DRAFT_KINDS.get(gap.kind)
+        if not live_draft and draft_kind == lens_assist.LINK and apply_on:
+            second.append(
+                InlineKeyboardButton(
+                    text=APPLY_BUTTON.format(n=number),
+                    callback_data=callback_data("p", gap.id, epoch),
+                )
             )
-        if research_on and gap.kind in lens.RESEARCHABLE_KINDS and gap.id not in research:
-            rows.append(
+        elif not live_draft and draft_kind == lens_assist.NOTE and draft_on:
+            second.append(
+                InlineKeyboardButton(
+                    text=DRAFT_BUTTON.format(n=number),
+                    callback_data=callback_data("s", gap.id, epoch),
+                )
+            )
+        extra.append(second)
+        if (
+            research_on
+            and gap.kind in lens.RESEARCHABLE_KINDS
+            and gap.id not in research
+            and not live_draft
+        ):
+            extra.append(
                 [
                     InlineKeyboardButton(
                         text=RESEARCH_BUTTON.format(n=number),
@@ -496,6 +584,13 @@ def keyboard(
                     )
                 ]
             )
+    total = sum(len(row) for main, extra in groups for row in (*main, *extra))
+    for _main, extra in reversed(groups):
+        if total <= KEYBOARD_MAX_BUTTONS:
+            break
+        total -= sum(len(row) for row in extra)
+        extra.clear()
+    rows = [row for main, extra in groups for row in (*main, *extra)]
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
@@ -513,6 +608,7 @@ def _markup(
         research_on=research_on(settings),
         research=research,
         apply_on=lens_assist.apply_on(settings),
+        draft_on=lens_assist.draft_on(settings),
         assist=assist,
     )
 
@@ -654,6 +750,69 @@ def link_keyboard(gap_id: int, epoch: str) -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+# --- L6a: the drafted note's card -----------------------------------------------------
+
+# The preview's steps: (body cap, title cap), None meaning whole.
+_DRAFT_SHORTENING = ((None, None), (3000, 120), (1500, 60), (600, 30))
+
+
+def draft_name(card: lens.DraftCard) -> str:
+    """The name the note will have in the inbox, without `.md`: the
+    missing title, as app/core/echo_write.py names it (vaultd may add
+    « 2» when the name is taken)."""
+    name = echo_note.note_name(
+        gap_id=card.gap_id, kind=card.gap_kind, title=card.gap_title, titles=card.note_titles
+    )
+    return name.removesuffix(".md")
+
+
+def _draft_compose(card: lens.DraftCard, body_cap: int | None, title_cap: int | None) -> str:
+    lines = [DRAFT_HEADER, _gap_line(card.gap_kind, card.gap_titles, card.gap_title, title_cap)]
+    if card.status == "ready" and card.text:
+        body = card.text
+        if body_cap is not None and len(body) > body_cap:
+            body = body[: max(body_cap - 1, 0)].rstrip() + ELLIPSIS
+        lines += ["", body, ""]
+        lines.append(DRAFT_WRITE_LINE.format(name=_cap(draft_name(card), title_cap)))
+    else:
+        lines.append(DRAFT_FAILED_LINE.format(error=assist_error(card.error_code)))
+    return "\n".join(lines)
+
+
+def render_draft_card(card: lens.DraftCard, *, limit: int = MESSAGE_LIMIT) -> str:
+    """The card «набросать» leads to (L6a): the gap line, the drafted
+    note as it will read (its body; the note adds the notice and the
+    lens links), and the name it will have in the inbox; or, for a draft
+    that failed, why. The body is the model's, already checked
+    (app/core/lens_assist.py's `clean_draft`); it is shortened first,
+    then the titles, if the card would not fit. Plain text, like every
+    message this bot sends."""
+    text = ""
+    for body_cap, title_cap in _DRAFT_SHORTENING:
+        text = _draft_compose(card, body_cap, title_cap)
+        if len(text) <= limit:
+            return text
+    return text[: limit - 1] + ELLIPSIS
+
+
+def draft_keyboard(gap_id: int, epoch: str) -> InlineKeyboardMarkup:
+    """«в Inbox» (`lg:w:`) and «не нужно» (`lg:q:`), one row: the same
+    letters as the link card's, since a gap has one live draft."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=ADOPT_BUTTON, callback_data=callback_data("w", gap_id, epoch)),
+                InlineKeyboardButton(text=DECLINE_BUTTON, callback_data=callback_data("q", gap_id, epoch)),
+            ]
+        ]
+    )
+
+
+def render_card(card: lens.DraftCard) -> str:
+    """A draft's card, by its kind."""
+    return render_draft_card(card) if card.kind == lens_assist.NOTE else render_link_card(card)
 
 
 # --- sending ---------------------------------------------------------------------
@@ -848,8 +1007,8 @@ async def send_assist_results(
     *,
     client_factory: Callable[[Settings], VaultClient] | None = None,
 ) -> int:
-    """Send every finished «применить» draft's card that nothing holds
-    (L6a); returns how many went out.
+    """Send every finished «применить» or «набросать» draft's card that
+    nothing holds (L6a); returns how many went out.
 
     First drafts left untapped for `lens.DRAFT_TTL_DAYS` expire, and
     their cards lose their keyboards; a queued draft whose job never
@@ -859,8 +1018,9 @@ async def send_assist_results(
 
     - its gap no longer open (marked done or not needed, or resolved by
       a recheck meanwhile): the draft goes stale, nothing is sent;
-    - ready: the link card, with «Да, записать» / «Нет»; the draft records
-      the card's id, which is what makes those buttons live
+    - ready: the link card, with «Да, записать» / «Нет», or the drafted
+      note's preview, with «в Inbox» / «не нужно»; the draft records the
+      card's id, which is what makes those buttons live
       (`lens.draft_target`);
     - failed: one line saying why (`assist_error`), no keyboard.
 
@@ -910,8 +1070,11 @@ async def send_assist_results(
         return 0
     sent = 0
     for card in pending:
-        markup = link_keyboard(card.gap_id, epoch) if card.status == "ready" else None
-        message_id = await send_keyboard(bot, chat_id, render_link_card(card), markup)
+        markup = None
+        if card.status == "ready":
+            keys = draft_keyboard if card.kind == lens_assist.NOTE else link_keyboard
+            markup = keys(card.gap_id, epoch)
+        message_id = await send_keyboard(bot, chat_id, render_card(card), markup)
         async with sessionmaker() as session:
             await lens.mark_draft_sent(session, card.draft_id, message_id, clock.now_utc())
             await session.commit()
@@ -925,8 +1088,9 @@ async def send_assist_results(
 
 
 async def close_assist_card(sessionmaker, bot: Bot, gap_id: int) -> None:
-    """Drop the keyboard of the gap's newest link card, after the Mini
-    App decided its draft (Знания › Сад): its buttons could only answer
+    """Drop the keyboard of the gap's newest draft card (a link line or a
+    drafted note), after the Mini App decided its draft (Знания › Сад) or
+    a «проверить» closed its gap: its buttons could only answer
     «Устарело». Best effort, as `refresh_garden`."""
     try:
         async with sessionmaker() as session:
@@ -1058,7 +1222,8 @@ refresh_garden = _refresh_garden
 
 def parse_callback(data: str | None) -> tuple[str, int, str] | None:
     """(action, gap id, epoch) -- the action one of `done`, `dismissed`,
-    `research`, `adopt`, `decline` -- or None for anything else."""
+    `research`, `adopt`, `decline`, `check`, `apply`, `draft`, `write`,
+    `discard` -- or None for anything else."""
     match = CALLBACK_RE.fullmatch(data or "")
     if match is None:
         return None
@@ -1096,7 +1261,9 @@ async def handle_callback(
     """A tap on «N · сделал», «N · не нужно» or «N · исследовать» on a
     garden message, or on «в Inbox» / «не нужно» on a research's result
     message (L4; `message_text` is that message's text as Telegram hands
-    it back, which the edit keeps).
+    it back, which the edit keeps); L6a's «N · проверить», «N ·
+    применить» and «N · набросать», and the confirm or decline on a
+    draft's card.
 
     `lens.decide_gap` moves an open gap that this very message carries
     to done or dismissed; anything else -- a malformed press, a wrong
@@ -1118,14 +1285,22 @@ async def handle_callback(
             message_id=message_id, gap_id=gap_id, epoch=epoch,
         )
         return
-    if action == APPLY:
-        await _handle_apply(
-            sessionmaker, bot, clock, settings, client_factory, callback_id=callback_id,
-            chat_id=chat_id, message_id=message_id, gap_id=gap_id, epoch=epoch,
+    if action == CHECK:
+        await _handle_check(
+            sessionmaker, bot, clock, settings, callback_id=callback_id, chat_id=chat_id,
+            message_id=message_id, gap_id=gap_id, epoch=epoch,
+        )
+        return
+    if action in (APPLY, DRAFT):
+        await _handle_assist(
+            sessionmaker, bot, clock, settings, client_factory,
+            kind=lens_assist.LINK if action == APPLY else lens_assist.NOTE,
+            callback_id=callback_id, chat_id=chat_id, message_id=message_id,
+            gap_id=gap_id, epoch=epoch,
         )
         return
     if action in (WRITE, DISCARD):
-        await _handle_link_card(
+        await _handle_draft_card(
             sessionmaker, bot, clock, settings, client_factory, action=action,
             callback_id=callback_id, chat_id=chat_id, message_id=message_id,
             gap_id=gap_id, epoch=epoch, message_text=message_text,
@@ -1217,12 +1392,11 @@ async def _handle_research(
     )
 
 
-async def _handle_apply(
+async def _handle_check(
     sessionmaker,
     bot: Bot,
     clock: Clock,
     settings: Settings,
-    client_factory: Callable[[Settings], VaultClient],
     *,
     callback_id: str,
     chat_id: int,
@@ -1230,25 +1404,68 @@ async def _handle_apply(
     gap_id: int,
     epoch: str,
 ) -> None:
-    """«N · применить» (L6a): app/core/lens_assist.py's `request`, one
-    transaction -- the switches (and vaultd's VAULT_LENS_LINKS), today's
-    quota, the budget, then a queued draft for the open link gap this
-    message carries and its job. A refusal rolls both back and says why;
-    nothing is written to the vault here. The line comes as its own
-    card once the job has made it (`send_assist_results`), and the item
-    reads «— пишу строку связи…» meanwhile."""
+    """«N · проверить» (L6a): app/core/lens_assist.py's `check_gap`, the
+    gap's recheck now, in code -- nothing is sent anywhere and nothing is
+    written to the vault. The answer says what it found
+    (`CHECK_ANSWERS`), and the message is re-rendered: a closed gap
+    loses its rows, a reopened one gets them back. A gap it closed also
+    loses its draft's card keyboard, if one is out."""
+    async with sessionmaker() as session:
+        outcome = await lens_assist.check_gap(
+            session, clock, gap_id, epoch=epoch, message_id=message_id
+        )
+        state, research, assist, current_epoch = await _garden_view(session, message_id)
+    logger.info("lens garden press", extra={"event": "check_" + outcome})
+    await answer_callback(bot, callback_id, CHECK_ANSWERS.get(outcome, STALE_ANSWER))
+    if outcome in ("resolved", "gone"):
+        await close_assist_card(sessionmaker, bot, gap_id)
+    if state is None:
+        return
+    await edit_keyboard(
+        bot,
+        chat_id,
+        message_id,
+        render(state, research=research, assist=assist),
+        _markup(state, current_epoch, settings, research, assist),
+    )
+
+
+async def _handle_assist(
+    sessionmaker,
+    bot: Bot,
+    clock: Clock,
+    settings: Settings,
+    client_factory: Callable[[Settings], VaultClient],
+    *,
+    kind: str,
+    callback_id: str,
+    chat_id: int,
+    message_id: int,
+    gap_id: int,
+    epoch: str,
+) -> None:
+    """«N · применить» (`kind` link) or «N · набросать» (note), L6a:
+    app/core/lens_assist.py's `request`, one transaction -- the switches
+    (and, for a link, vaultd's VAULT_LENS_LINKS), today's quota, the
+    budget, then a queued draft for the open gap this message carries and
+    its job. A refusal rolls both back and says why; nothing is written
+    to the vault here. The line or the note comes as its own card once
+    the job has made it (`send_assist_results`), and the item reads «—
+    пишу строку связи…» / «— набрасываю заметку…» meanwhile."""
     async with sessionmaker() as session:
         timezone = (await get_state(session)).timezone
         code = await lens_assist.request(
-            session, settings, clock, gap_id, epoch=epoch, timezone=timezone,
+            session, settings, clock, gap_id, epoch=epoch, timezone=timezone, kind=kind,
             message_id=message_id, client=client_factory(settings),
         )
         state, research, assist, current_epoch = await _garden_view(session, message_id)
+    note = kind == lens_assist.NOTE
     if code == lens_assist.OK:
-        answer = APPLY_ANSWER
+        answer = DRAFT_ANSWER if note else APPLY_ANSWER
     else:
-        answer = APPLY_REFUSALS.get(code, STALE_ANSWER).format(n=settings.LENS_APPLY_PER_DAY)
-    logger.info("lens garden press", extra={"event": "apply_" + code})
+        refusals = DRAFT_REFUSALS if note else APPLY_REFUSALS
+        answer = refusals.get(code, STALE_ANSWER).format(n=lens_assist.per_day(settings, kind))
+    logger.info("lens garden press", extra={"event": ("draft_" if note else "apply_") + code})
     await answer_callback(bot, callback_id, answer)
     if state is None:
         return
@@ -1271,9 +1488,18 @@ _LINK_OUTCOMES = {
     echo_write.ADOPTED_BEFORE: (WRITTEN_ANSWER, LINK_WRITTEN),
     echo_write.UNAVAILABLE: (UNAVAILABLE_ANSWER, None),
 }
+# The same on the drafted note's card.
+_NOTE_OUTCOMES = {
+    echo_write.OK: (ADOPTED_ANSWER, RESULT_ADOPTED),
+    echo_write.CHANGED_SINCE: ("Заметки линзы меняли после чтения.", DRAFT_CHANGED),
+    echo_write.REFUSED: (REFUSED_ANSWER, LINK_REFUSED),
+    echo_write.DECLINED: (DISMISSED_ANSWER, RESULT_DECLINED),
+    echo_write.ADOPTED_BEFORE: (ADOPTED_ANSWER, RESULT_ADOPTED),
+    echo_write.UNAVAILABLE: (UNAVAILABLE_ANSWER, None),
+}
 
 
-async def _handle_link_card(
+async def _handle_draft_card(
     sessionmaker,
     bot: Bot,
     clock: Clock,
@@ -1288,38 +1514,42 @@ async def _handle_link_card(
     epoch: str,
     message_text: str | None,
 ) -> None:
-    """«Да, записать» or «Нет» on a link card (L6a), the confirm step.
+    """The confirm or decline on a draft's card (L6a): «Да, записать» /
+    «Нет» on a link card, «в Inbox» / «не нужно» on a drafted note.
 
-    «Да, записать» is app/core/echo_write.py's `write_gap_link`: the line
-    goes into both lens notes' «## Связи» through vaultd, under one Echo
-    changeset that `/lens undo` takes back, and the gap moves to done.
-    «Нет» declines the draft (after settling a write whose answer was
-    lost: written after all reads as written). Every definite outcome --
-    written, already linked, a note changed since Echo read it, refused,
-    declined -- edits this card with it and removes its keyboard, and
-    re-renders the garden message. A vault that did not answer keeps
-    the card as it is: the next «Да, записать» replays the same
-    changeset. A stale tap drops the dead keyboard only."""
+    The confirm is app/core/echo_write.py's `write_gap_draft`: the line
+    goes into both lens notes' «## Связи» through vaultd, or the note
+    into the inbox, under one Echo changeset that `/lens undo` takes
+    back, and the gap moves to done. The decline is `decline_gap_draft`
+    (after settling a write whose answer was lost: written after all
+    reads as written). Every definite outcome -- written, already linked,
+    a note changed since Echo read it, refused, declined -- edits this
+    card with it and removes its keyboard, and re-renders the garden
+    message. A vault that did not answer keeps the card as it is: the
+    next confirm replays the same changeset. A stale tap drops the dead
+    keyboard only."""
     client = client_factory(settings)
     async with sessionmaker() as session:
+        kind = (await lens.assist_states(session)).get(gap_id, (None, None))[0]
         if action == WRITE:
-            outcome = await echo_write.write_gap_link(
+            outcome = await echo_write.write_gap_draft(
                 session, client, clock, gap_id=gap_id, epoch=epoch, message_id=message_id
             )
         else:
-            outcome = await echo_write.decline_gap_link(
+            outcome = await echo_write.decline_gap_draft(
                 session, client, clock, gap_id=gap_id, epoch=epoch, message_id=message_id
             )
-    answer, line = _LINK_OUTCOMES.get(outcome, (STALE_ANSWER, None))
-    logger.info("lens garden press", extra={"event": f"{action}_{outcome}"})
+    outcomes = _NOTE_OUTCOMES if kind == lens_assist.NOTE else _LINK_OUTCOMES
+    answer, line = outcomes.get(outcome, (STALE_ANSWER, None))
+    logger.info("lens garden press", extra={"event": f"{action}_{kind or 'none'}_{outcome}"})
     await answer_callback(bot, callback_id, answer)
-    if outcome not in _LINK_OUTCOMES:
+    if outcome not in outcomes:
         await _drop_keyboard(bot, chat_id, message_id)
         await _refresh_garden(sessionmaker, bot, settings, gap_id)
         return
     if line is None:
         return
-    base = message_text or LINK_HEADER
+    base = message_text or (DRAFT_HEADER if kind == lens_assist.NOTE else LINK_HEADER)
     await edit_keyboard(bot, chat_id, message_id, with_outcome(base, line), None)
     await _refresh_garden(sessionmaker, bot, settings, gap_id)
 

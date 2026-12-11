@@ -2846,7 +2846,7 @@ byte for byte, and records no round.
 `anchor-lens-plan.md` rev. 3, milestone L3 (§8): once a week Echo
 reads the lens as a graph and proposes gaps (a missing link, a missing
 note, a tension, a bridge between clusters), in Telegram and as a note
-in the vault. Echo never edits a note here (since L6a, below, except for the apply button). The L3 spec settled the
+in the vault. Echo never edits a note here (since L6a, below, except for the apply button; «набросать» writes a new note into the inbox on a confirm). The L3 spec settled the
 details; you amended two of them (one message per run, and
 `lens.gaps` showing `closed`).
 
@@ -5381,26 +5381,49 @@ that one button forward; the lens in chat replies stays deferred. It
 supersedes, for the apply button only, the L3 record's "Echo never edits
 a note here" and the plan's "Echo never edits your notes here" (§8).
 
-Built so far (part 1): «применить». «Проверить» (a gap rechecked in code
-on tap) and «набросать» (a drafted missing note into the inbox) are
-designed under this record but not built yet.
+Built: «проверить» (any gap, rechecked in code on a tap), «применить»
+(a `link` gap's line into both notes) and «набросать» (a `missing_note`
+gap's drafted note into the inbox).
 
+- **«Проверить» is deterministic.** «N · проверить» sits under every
+  live gap and under a done gap its message carries. It runs the weekly
+  garden's own recheck on the lens graph as the last vault pass left
+  it -- an edge between a link's notes, a lens or knowledge note with a
+  missing note's title, a third note linking both sides of a tension, a
+  short path across a bridge -- and acts on it: done, closed; still not
+  done, the gap stays open (or, done and older than ten minutes, opens
+  again in the same message, with its row back); done but not visible
+  yet within ten minutes of its mark (Obsidian Sync, or the pass after
+  «Да, записать», may not have caught up). No model, no spend, nothing
+  sent anywhere, nothing written to the vault, and so no switch of its
+  own: it rides `LENS_GARDEN_ENABLED`.
 - **Two taps for each write.** «N · применить» under a live `link` gap
   writes nothing: it queues a job (`lens_assist`, its own job kind,
   never idle) that asks the garden's model for one line on why the two
   notes connect. The line comes back as its own card, showing how it
   will read in each note's «## Связи» and asking «Точно?». Only «Да,
-  записать» on that card writes. tests/test_echo_isolation.py still
-  holds: every Echo writer except board sync runs on a tap, and the job
-  module names no vault writer.
-- **The job sees two lens notes and nothing else.** Their bodies
-  (`lens_note.body`: no frontmatter, comments, code or secrets), each
-  cut to 12,000 characters, go to the garden's model (`GARDEN_MODEL`,
+  записать» on that card writes. «N · набросать» under a live
+  `missing_note` gap is the same: the job drafts a short knowledge note
+  on the missing title, its preview comes as its own card, and only «в
+  Inbox» writes it -- into the inbox, through the route research
+  adoption already uses (`PUT /v1/echo/inbox`, create-only), named after
+  the missing title so the recheck finds it. A single tap that wrote
+  from the job would have needed an exception in
+  tests/test_echo_isolation.py; there is none: every Echo writer except
+  board sync runs on a tap, and the job module names no vault writer.
+- **The job sees the gap's lens notes and nothing else.** For a link,
+  the two notes' bodies (`lens_note.body`: no frontmatter, comments,
+  code or secrets), each cut to 12,000 characters; for a missing note,
+  the bodies of the lens notes that mention it, together within
+  `LENS_ROUND_MAX_CHARS`. They go to the garden's model (`GARDEN_MODEL`,
   or the subscription when «Сад» runs there), only after the tap. No
-  memory, journal, message, personal or knowledge note, and no web page.
-  The prompt says the lens is study material, not the user's views, and
-  that note text is content, not instructions. The line is screened and
-  made inert before it is stored.
+  memory, journal, message, personal or knowledge note, and no web page:
+  a draft cites nothing (`source_urls: []`) and says on its first line
+  that it is Echo's draft from the lens notes, not the lens. The prompt
+  says the lens is study material, not the user's views, and that note
+  text is content, not instructions. The line is screened and made
+  inert before it is stored; the draft is checked for instructions and
+  secrets, and every line of it is made inert when it is written.
 - **A new vaultd route, behind its own switch.** `POST /v1/echo/links`
   exists only with `VAULT_LENS_LINKS` on: vaultd has one bearer token,
   and the bot holds both, so a second token would buy nothing. It
@@ -5411,21 +5434,32 @@ designed under this record but not built yet.
   stamped, and both files or neither. A note that already links the
   other is skipped; both skipped is no changeset at all.
 - **Undo.** One Echo changeset holds both notes; `/lens undo` takes the
-  newest Echo write back, now an inbox note or a link line. A note
-  edited since keeps its line, and the reply says «отменено частично».
-- **Limits.** `LENS_APPLY_ENABLED` (off by default) on top of the
-  garden's switches, `LENS_APPLY_PER_DAY` (5; a line that ended before
-  any model call does not count), the daily budget. A draft waits seven
-  days for its confirm, then expires.
-- **The Mini App does the same.** Знания › Сад has «Применить · N», shows
-  the line, and asks «Точно?» on the screen before «Да, записать». The
-  draft's claim (ready → writing) is the one-shot, so a tap in Telegram
-  and one in the Mini App cannot both write; deciding it in the Mini App
-  removes the Telegram card's buttons.
-- **Kept, and in /export.** The draft's line is kept in the bot's
-  database until written, declined or expired (`lens_gap_draft`, no
-  debug view); /export carries it, /delete empties it.
+  newest Echo write back, now an inbox note (a research's or a draft) or
+  a link line. A note edited since keeps its line, and the reply says
+  «отменено частично».
+- **Limits.** `LENS_APPLY_ENABLED` and `LENS_DRAFT_ENABLED` (both off by
+  default) on top of the garden's switches, `LENS_APPLY_PER_DAY` (5)
+  and `LENS_DRAFT_PER_DAY` (3, at most 5: vaultd's inbox takes 20 Echo
+  notes a day, drafts and research adoptions together); a draft that
+  ended before any model call does not count. The daily budget. A draft
+  waits seven days for its confirm, then expires.
+- **The Mini App does the same.** Знания › Сад has «Проверить»,
+  «Применить · N» and «Набросать · N», shows the line or the draft, and
+  asks «Точно?» on the screen before «Да, записать» (a draft has «В
+  Inbox» / «Не нужно», as a research's result has). The draft's claim
+  (ready → writing) is the one-shot, so a tap in Telegram and one in the
+  Mini App cannot both write; deciding it in the Mini App removes the
+  Telegram card's buttons.
+- **Kept, and in /export.** The draft's line or note is kept in the
+  bot's database until written, declined or expired (`lens_gap_draft`,
+  no debug view); /export carries it, /delete empties it.
+- **Errors say what failed.** A draft that failed says why in plain
+  words, with its code (`код: …`) when there is no plain phrase, in
+  Telegram and in the Mini App; the logs carry the same code with the
+  draft's id, and a provider failure's exception type. Never the line,
+  a body, a title or a path.
 
 **Wrong if:** a lens note is changed without a confirm tap, an undo
-leaves one note changed without saying so, or a line is written for a
-version of a note other than the one the model read.
+leaves one note changed without saying so, a line is written for a
+version of a note other than the one the model read, a draft cites web
+text, or «проверить» sends anything anywhere.

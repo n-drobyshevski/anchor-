@@ -4,13 +4,16 @@ spec sections 1, 6 and 7; milestone L3).
 Once a week it looks for gaps in how the user's lens is organised and
 proposes them: a `link` two lens notes should have, a `missing_note` a
 concept deserves, a `tension` between two notes worth a note of its
-own, a `bridge` question between two clusters that do not touch. It
-proposes and never edits: adding the link or writing the note is the
-user's. The one exception is not here: since L6a (docs/decisions.md) the
-user may tap «применить» under a link gap, and after a confirm tap Echo
-appends one line to both notes (app/core/lens_assist.py,
-app/core/echo_write.py), never from this job. It sends nothing either -- app/tg/garden.py delivers the run's one message after
-the vault pass, which also writes the run's report note.
+own, a `bridge` question between two clusters that do not touch. This
+job only proposes: adding the link or writing the note is the user's.
+Since L6a (docs/decisions.md) the user may tap «применить» under a link
+gap, and after a confirm tap Echo appends one line to both notes, or
+«набросать» under a missing note, and after «в Inbox» Echo writes a
+drafted note into the inbox (app/core/lens_assist.py,
+app/core/echo_write.py) -- never from this job; «проверить» runs this
+job's recheck on one gap, on a tap. It sends nothing either --
+app/tg/garden.py delivers the run's one message after the vault pass,
+which also writes the run's report note.
 
 **Two steps.** Step 1 is code, app/core/lens_graph.py: orphans, dead
 ends, wanted notes, unlinked mentions, hubs, clusters, structural

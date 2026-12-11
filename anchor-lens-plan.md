@@ -191,7 +191,7 @@ A small in-house implementation (a few hundred nodes) or `networkx` (pure Python
 - The same report as a note in `Anchor/Reports/Lens garden <YYYY-Www>.md`, so you can work through it in Obsidian with the links clickable.
 - A gap you mark «сделал» is checked again on the next run. If the graph agrees, it becomes `resolved`.
 
-**Echo never edits your notes here.** Adding the link or writing the note is yours in L1–L5. *Since L6a* (docs/decisions.md) a `link` gap has «применить»: after a confirm tap Echo appends one line to both notes' «## Связи».
+**Echo never edits your notes here.** Adding the link or writing the note is yours in L1–L5. *Since L6a* (docs/decisions.md) a `link` gap has «применить»: after a confirm tap Echo appends one line to both notes' «## Связи»; a `missing_note` gap has «набросать»: after «в Inbox» Echo writes a drafted knowledge note into the inbox; and every gap has «проверить», its recheck in code on a tap.
 
 ## 9. Lens research: filling gaps from the web
 
@@ -326,4 +326,4 @@ L5 built on its own branch, behind `LENS_REFLECT_ENABLED` (off by default), with
 3. **People vs concepts: by folder.** `lens_person_folders` (§3).
 4. **Research: on your tap only.** The garden report offers «исследовать» per gap; there is no automatic research switch.
 5. **Inbox: `Echo/Inbox` by default** (§3), overridable with `echo_inbox`. Echo's notes carry frontmatter `anchor: knowledge`, `anchor_edited_by: echo`, `source_urls`, `gap`, then one section per distilled point with its quote and URL.
-6. **L6: not now.** No lens in chat replies, no apply button for links. *Superseded for the apply button only* by docs/decisions.md, "L6a": it is built, behind `LENS_APPLY_ENABLED` and vaultd's `VAULT_LENS_LINKS`.
+6. **L6: not now.** No lens in chat replies, no apply button for links. *Superseded for the apply button only* by docs/decisions.md, "L6a": it is built, behind `LENS_APPLY_ENABLED` and vaultd's `VAULT_LENS_LINKS`, with «набросать» (`LENS_DRAFT_ENABLED`) and «проверить» beside it.

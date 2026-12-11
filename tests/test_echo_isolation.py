@@ -21,14 +21,16 @@ every module in app/, eval/ and scripts/:
 - echo_write.py imports nothing that writes a memory: a lens card is
   material to read, never something Echo knows about the user.
 
-**L6a, «применить»** (docs/decisions.md): `post_lens_link`, the one
-write into an existing lens note, is named only by the client and
-echo_write.py; `write_gap_link` and `decline_gap_link` only by the garden's
-two taps (app/tg/garden.py, app/core/garden_panel.py). The job that
-makes the line, app/core/lens_assist.py, names no vault writer and no
-vault client method at all, and imports nothing that reads beyond the
-lens: no research, memory, journal, personal or knowledge note, recall
-or web search.
+**L6a, «применить» and «набросать»** (docs/decisions.md): `post_lens_link`,
+the one write into an existing lens note, is named only by the client
+and echo_write.py; `write_gap_draft` and `decline_gap_draft` only by the
+garden's taps (app/tg/garden.py, app/core/garden_panel.py), and the
+kind-bound `write_gap_link` / `write_gap_note` by no module but
+echo_write.py. The job that makes the line or the note,
+app/core/lens_assist.py, names no vault writer and no vault client
+method at all, and imports nothing that reads beyond the lens: no
+research, memory, journal, personal or knowledge note, recall or web
+search.
 
 **Board sync is the one write without a tap**, and it is named here as
 such (docs/decisions.md, "Board sync"): the user chose to have their
@@ -73,8 +75,11 @@ GARDEN_CALLERS = ("app/tg/garden.py", "app/core/garden_panel.py")
 WRITER_CALLERS = {
     "adopt_research": GARDEN_CALLERS,
     "settle_open": GARDEN_CALLERS,
-    "write_gap_link": GARDEN_CALLERS,
-    "decline_gap_link": GARDEN_CALLERS,
+    "write_gap_draft": GARDEN_CALLERS,
+    "decline_gap_draft": GARDEN_CALLERS,
+    # Kind-bound doors to write_gap_draft: echo_write.py's own.
+    "write_gap_link": (),
+    "write_gap_note": (),
     "orphan_rows": "app/tg/garden.py",
     "undo_last": "app/tg/lens.py",
     "write_stream_notes": "app/tg/planner.py",
@@ -217,14 +222,15 @@ def test_the_board_exception_is_real_and_named():
 
 
 ASSIST = "app/core/lens_assist.py"
-# What would let the «применить» job write: every echo_write writer, and
+# What would let the «применить» / «набросать» job write: every echo_write writer, and
 # every vault client call that writes or undoes.
 ASSIST_FORBIDDEN_NAMES = (
-    "echo_write", "write_gap_link", "decline_gap_link", "adopt_research", "settle_open",
+    "echo_write", "write_gap_draft", "write_gap_link", "write_gap_note", "decline_gap_draft",
+    "adopt_research", "settle_open",
     "put_echo_note", "post_lens_link", "put_knowledge", "put_file", "post_board",
     "put_stream_note", "graph_prune_apply", "undo_changeset", "VaultClient",
 )
-# What would let it read beyond the gap's two lens notes.
+# What would let it read beyond the gap's lens notes.
 ASSIST_FORBIDDEN_MODULES = (
     "app.research", "app.core.memory", "app.core.journal", "app.vault.notes_personal",
     "app.vault.notes_knowledge", "app.core.recall", "app.core.echo_write",
@@ -243,8 +249,8 @@ def _imports(tree: ast.AST) -> set[str]:
 
 
 def test_lens_assist_never_writes_the_vault():
-    """The «применить» job makes a line and stores it; only the confirm
-    tap writes it (echo_write.py)."""
+    """The «применить» / «набросать» job makes a line or a note and
+    stores it; only the confirm tap writes it (echo_write.py)."""
     words = _words(ast.parse((ROOT / ASSIST).read_text(encoding="utf-8")))
     assert [name for name in ASSIST_FORBIDDEN_NAMES if name in words] == []
 
@@ -288,7 +294,9 @@ def test_echo_write_never_writes_a_memory():
         ("from app.planner import board_job\n", "app/core/idle/reflect.py"),
         ("async def f(c):\n    await c.post_lens_link([], 'x', 'echo_1')\n", "app/core/lens_assist.py"),
         ("from app.core import echo_write\nx = echo_write.write_gap_link\n", "app/worker.py"),
-        ("from app.core.echo_write import decline_gap_link\n", "app/core/idle/lens_garden.py"),
+        ("from app.core.echo_write import decline_gap_draft\n", "app/core/idle/lens_garden.py"),
+        ("from app.core import echo_write\nx = echo_write.write_gap_note\n", "app/tg/garden.py"),
+        ("from app.core import echo_write\nx = echo_write.write_gap_draft\n", "app/worker.py"),
         ("from app.planner import board_job\nboard_job.run_pass\n", "app/tg/boards.py"),
     ],
 )

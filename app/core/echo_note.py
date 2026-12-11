@@ -51,6 +51,15 @@ visible pending card of the gap, one section per distilled point:
   `sanitize_title`, the same as a Claude-made note's, and NFC, at most
   NAME_MAX_CHARS, so the suffix still fits vaultd's 120.
 
+**L6a: «набросать»** (docs/decisions.md, L6a) writes a note of the same
+shape through the same route (`render_draft`): `source_urls: []` (the
+draft cites no page: it was written from lens notes only), the gap, the
+notice `DRAFT_NOTICE` -- a draft by Echo from the lens notes, not the
+lens -- the lens notes it was made from as links, then the model's
+paragraphs, every line through `report_escape`, blank lines kept. Its
+name is the missing title, so the recheck resolves the gap once the
+vault pass has seen it.
+
 Pure: no database, no client, no settings, no logging.
 """
 
@@ -66,6 +75,7 @@ from app.core import note_checks
 from app.vault.render import report_escape
 
 INBOX_NOTICE = "Исследование Echo; это не линза."
+DRAFT_NOTICE = "Набросок Echo по заметкам линзы; это не линза."
 # vaultd's segment limit is 120 characters, and it may add " 9".
 NAME_MAX_CHARS = 100
 # app/vault/render.py's `_LINK_UNSAFE`: a title holding any of these
@@ -162,3 +172,21 @@ def render(*, gap_id: int, titles: Sequence[str], cards: Sequence[Card]) -> str:
             lines += [f"Источник: <{card.source_url}>{kind}", ""]
         lines += _corroboration(card)
     return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def render_draft(*, gap_id: int, titles: Sequence[str], body: str) -> str:
+    """A «набросать» note (module docstring, L6a). `titles` are the lens
+    notes' current titles (app/vault/lens.py's `draft_target`), `body`
+    the stored draft (app/core/lens_assist.py's `clean_draft`)."""
+    if gap_id <= 0:
+        raise ValueError("gap_id must be positive")
+    lines = ["---", "anchor: knowledge", "source_urls: []", f"gap: {int(gap_id)}", "---"]
+    lines += [DRAFT_NOTICE, ""]
+    links = [shown for shown in (_link(title) for title in titles) if shown]
+    if links:
+        lines += ["Линза: " + " · ".join(links), ""]
+    for line in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        lines.append(report_escape(line) if line.strip() else "")
+    text = "\n".join(lines).rstrip("\n") + "\n"
+    # Runs of blank lines collapse to one, as the draft's own paragraphs.
+    return re.sub(r"\n{3,}", "\n\n", text)

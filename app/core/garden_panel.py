@@ -21,12 +21,17 @@ Every action is the Telegram button's own core call, with its own checks:
   and the decline sequence of app/tg/garden.py's `_handle_result`. Both
   need the result message's id (the core checks the tap came from it),
   so they are offered only once the result went out to Telegram.
-- «применить» (L6a, docs/decisions.md): app/core/lens_assist.py's
-  `request` with no message id; its line then shows here (and as its
-  Telegram card). «Записать» -- after the screen's own «Точно?» -- is
-  `echo_write.write_gap_link`, «Нет» `echo_write.decline_gap_link`, both
-  with no message id: the draft's one-shot claim (ready -> writing) is
-  what keeps a second tap, here or in Telegram, from writing twice.
+- «проверить» (L6a, docs/decisions.md): app/core/lens_assist.py's
+  `check_gap` with no message id -- the gap's recheck in code, on an
+  open or done gap that went out to Telegram; nothing is sent anywhere.
+- «применить» on a link gap and «набросать» on a missing note (L6a):
+  app/core/lens_assist.py's `request` with no message id; the line or
+  the drafted note then shows here (and as its Telegram card).
+  «Записать» on a line -- after the screen's own «Точно?» -- and «В
+  Inbox» on a note are `echo_write.write_gap_draft`, «Нет» / «Не нужно»
+  `echo_write.decline_gap_draft`, all with no message id: the draft's
+  one-shot claim (ready -> writing) is what keeps a second tap, here or
+  in Telegram, from writing twice.
 
 The vault epoch is always the server's (`UserState.vault_epoch`), never
 the client's. Logs carry an event name only: no gap id on research lines
@@ -67,6 +72,16 @@ def apply_enabled(settings: Settings) -> bool:
     """Whether «применить» can do anything: app/core/lens_assist.py's
     `apply_on`, restated so the web layer reads the switch here."""
     return lens_assist.apply_on(settings)
+
+
+def draft_enabled(settings: Settings) -> bool:
+    """Whether «набросать» can do anything: lens_assist's `draft_on`."""
+    return lens_assist.draft_on(settings)
+
+
+# The draft kinds, for the web layer.
+LINK = lens_assist.LINK
+NOTE = lens_assist.NOTE
 
 
 @dataclass(frozen=True)
@@ -199,7 +214,7 @@ async def decline(
     return outcome
 
 
-# --- L6a: «применить» -------------------------------------------------------------------
+# --- L6a: «проверить», «применить», «набросать» -----------------------------------------
 
 
 def _client(settings: Settings, client_factory) -> VaultClient:
@@ -207,60 +222,76 @@ def _client(settings: Settings, client_factory) -> VaultClient:
     return (client_factory or VaultClient.from_settings)(settings)
 
 
-async def apply_left(session, settings: Settings, clock: Clock) -> int:
-    """How many «применить» today's quota still allows."""
+async def check(session, clock: Clock, gap_id: int) -> str:
+    """«Проверить»: lens_assist.check_gap's outcome (`stale`, or
+    lens.apply_recheck's). Commits."""
+    epoch = (await get_state(session)).vault_epoch
+    outcome = await lens_assist.check_gap(session, clock, gap_id, epoch=epoch)
+    logger.info("lens garden press from the mini app", extra={"event": "check_" + outcome})
+    return outcome
+
+
+async def assist_left(session, settings: Settings, clock: Clock, kind: str) -> int:
+    """How many «применить» (`kind` LINK) or «набросать» (NOTE) today's
+    quota still allows."""
     timezone = (await get_state(session)).timezone
     used = await lens.drafts_made_today(
-        session, "link", clock_module.local_date(clock, timezone), timezone
+        session, kind, clock_module.local_date(clock, timezone), timezone
     )
-    return max(0, settings.LENS_APPLY_PER_DAY - used)
+    return max(0, lens_assist.per_day(settings, kind) - used)
 
 
-async def request_apply(
+async def request_assist(
     session,
     settings: Settings,
     clock: Clock,
     gap_id: int,
+    kind: str,
     client_factory: Callable[[Settings], VaultClient] | None = None,
 ) -> str:
-    """«применить»: lens_assist.request's code (`ok`, or why not). Commits
-    only when the draft and its job were both made."""
+    """«применить» (LINK) or «набросать» (NOTE): lens_assist.request's
+    code (`ok`, or why not). Commits only when the draft and its job were
+    both made."""
     state = await get_state(session)
     code = await lens_assist.request(
         session, settings, clock, gap_id, epoch=state.vault_epoch, timezone=state.timezone,
-        client=_client(settings, client_factory),
+        kind=kind, client=_client(settings, client_factory),
     )
-    logger.info("lens garden press from the mini app", extra={"event": "apply_" + code})
+    logger.info("lens garden press from the mini app", extra={"event": f"{kind}_{code}"})
     return code
 
 
-async def write_link(
+async def write_assist(
     session,
     settings: Settings,
     clock: Clock,
     gap_id: int,
     client_factory: Callable[[Settings], VaultClient] | None = None,
-) -> str:
-    """«Да, записать»: echo_write.write_gap_link's outcome."""
+) -> tuple[str, str | None]:
+    """«Да, записать» on a line, «В Inbox» on a note:
+    `(echo_write.write_gap_draft's outcome, the draft's kind)`."""
+    kind = (await lens.assist_states(session)).get(gap_id, (None, None))[0]
     epoch = (await get_state(session)).vault_epoch
-    outcome = await echo_write.write_gap_link(
+    outcome = await echo_write.write_gap_draft(
         session, _client(settings, client_factory), clock, gap_id=gap_id, epoch=epoch
     )
-    logger.info("lens garden press from the mini app", extra={"event": "write_" + outcome})
-    return outcome
+    logger.info("lens garden press from the mini app", extra={"event": f"write_{kind}_{outcome}"})
+    return outcome, kind
 
 
-async def discard_link(
+async def discard_assist(
     session,
     settings: Settings,
     clock: Clock,
     gap_id: int,
     client_factory: Callable[[Settings], VaultClient] | None = None,
-) -> str:
-    """«Нет» on a ready line: echo_write.decline_gap_link's outcome."""
+) -> tuple[str, str | None]:
+    """«Нет» on a ready line, «Не нужно» on a note:
+    `(echo_write.decline_gap_draft's outcome, the draft's kind)`."""
+    kind = (await lens.assist_states(session)).get(gap_id, (None, None))[0]
     epoch = (await get_state(session)).vault_epoch
-    outcome = await echo_write.decline_gap_link(
+    outcome = await echo_write.decline_gap_draft(
         session, _client(settings, client_factory), clock, gap_id=gap_id, epoch=epoch
     )
-    logger.info("lens garden press from the mini app", extra={"event": "discard_" + outcome})
-    return outcome
+    logger.info("lens garden press from the mini app", extra={"event": f"discard_{kind}_{outcome}"})
+    return outcome, kind

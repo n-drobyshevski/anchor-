@@ -34,7 +34,8 @@ L4 (the L4 spec section 5, with the owner's amendments) adds:
   what Echo wrote. Since L6a the newest write may also be a link line
   «применить» put into two lens notes; its replies say so, and a line
   taken back from one note only (the other was edited since) is
-  «отменено частично».
+  «отменено частично». A note «набросать» drafted is an inbox note like
+  a research's, and reads as one.
 - `/lens research now`: run the lens research a tap on «исследовать»
   queued, without waiting for an idle slot (the same idea as
   `/lens garden now`, through `manual_lens_research_gate`).

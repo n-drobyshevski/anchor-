@@ -254,14 +254,21 @@ async def _deliver(sessionmaker, settings=None, clock=None) -> tuple[int, FakeSe
 
 async def test_the_research_row_is_under_each_researchable_gap(sessionmaker):
     g = await _garden(sessionmaker)
+    def check(n, gap):  # L6a's «проверить», under every live gap
+        return [(f"{n} · проверить", f"lg:k:{g[gap]}:{EPOCH}")]
+
     assert _rows(g["garden_markup"]) == [
         [("1 · сделал", f"lg:d:{g['missing']}:{EPOCH}"), ("1 · не нужно", f"lg:n:{g['missing']}:{EPOCH}")],
+        check(1, "missing"),
         [("1 · исследовать", f"lg:r:{g['missing']}:{EPOCH}")],
         [("2 · сделал", f"lg:d:{g['tension']}:{EPOCH}"), ("2 · не нужно", f"lg:n:{g['tension']}:{EPOCH}")],
+        check(2, "tension"),
         [("2 · исследовать", f"lg:r:{g['tension']}:{EPOCH}")],
         # No research for a link: its fix is an edge between existing notes.
         [("3 · сделал", f"lg:d:{g['link']}:{EPOCH}"), ("3 · не нужно", f"lg:n:{g['link']}:{EPOCH}")],
+        check(3, "link"),
         [("4 · сделал", f"lg:d:{g['bridge']}:{EPOCH}"), ("4 · не нужно", f"lg:n:{g['bridge']}:{EPOCH}")],
+        check(4, "bridge"),
         [("4 · исследовать", f"lg:r:{g['bridge']}:{EPOCH}")],
     ]
 
@@ -279,7 +286,7 @@ async def test_the_research_row_is_under_each_researchable_gap(sessionmaker):
 async def test_no_research_row_with_a_switch_off_or_no_packet(sessionmaker, off):
     g = await _garden(sessionmaker, _settings(**off))
     assert not [t for row in _rows(g["garden_markup"]) for t, _ in row if "исследовать" in t]
-    assert len(_rows(g["garden_markup"])) == 4
+    assert len(_rows(g["garden_markup"])) == 8  # «сделал» / «не нужно» and «проверить»
 
 
 def test_research_on_needs_every_switch_and_a_packet():

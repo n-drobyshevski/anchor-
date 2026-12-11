@@ -87,7 +87,14 @@ and that both name Obsidian (8e).
   is kept in the bot's database until it is written, declined or
   expires after 7 days, and is in `/export`. Only after «Да, записать»
   does Echo append it to both notes under «## Связи», which you can
-  undo for 14 days (`/lens undo`). While you
+  undo for 14 days (`/lens undo`). If you tap «набросать» under a
+  missing note, the same model gets the text of the lens notes that
+  mention it (at most `LENS_ROUND_MAX_CHARS` in all, 24,000 characters
+  by default) and drafts a short knowledge note on it; nothing else is
+  sent, and the draft cites no page. It is kept in the same way and is
+  in `/export`; only «в Inbox» writes it to `Echo/Inbox`, undoable the
+  same way. «Проверить» sends nothing anywhere: it rechecks the gap in
+  the bot, against the lens as the last vault pass read it. While you
   have a code window open (`/vault code on`, for 1, 6 or 24 hours,
   optionally for named folders), Claude Code can read any of your notes
   in it except `never` notes and everything under `Anchor/`: their

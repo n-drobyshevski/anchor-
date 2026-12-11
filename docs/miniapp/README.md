@@ -152,8 +152,13 @@ the button shows what is left), and on a finished research «В Inbox» /
 the garden's model writes one line; the gap then shows «пишу строку
 связи…», then the line as it will read in both notes with «Записать»,
 which asks «Точно? Допишу в «A» и «B».» on the screen before «Да,
-записать» writes it, and «Не нужно»); «Сад сейчас» is `/lens garden now`.
-Deciding a line here also removes the buttons of its Telegram card. Only a gap whose Telegram
+записать» writes it, and «Не нужно»); under a missing note, «Набросать ·
+N» (`LENS_DRAFT_ENABLED`: the model drafts a short knowledge note from the
+lens notes that mention it; the gap shows «набрасываю заметку…», then the
+draft with «В Inbox» and «Не нужно»); «Проверить» under an open gap and
+under one marked done (the gap's recheck now, in code: nothing is sent
+anywhere); «Сад сейчас» is `/lens garden now`. Deciding a line or a draft
+here also removes the buttons of its Telegram card. Only a gap whose Telegram
 message went out can be decided, and after each tap that message is
 re-rendered, so its buttons never contradict the screen. The web layer
 reaches the lens only through `app/core/garden_panel.py`

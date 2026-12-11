@@ -1,4 +1,4 @@
-"""Echo's writes into the user's vault: adopting lens research, the garden's link line, and `/lens undo` (lens L4, L6a).
+"""Echo's writes into the user's vault: adopting lens research, the garden's link line and drafted note, and `/lens undo` (lens L4, L6a).
 
 anchor-lens-plan.md sections 9, 13 and 14.5, the L4 spec section 5. The
 only module that writes or undoes anything in the vault on Echo's own
@@ -6,7 +6,8 @@ behalf (a test pins it): «в Inbox» on a research's result message
 becomes one knowledge note in vaultd's `echo_inbox`, and `/lens undo`
 takes the newest one back. «Да, записать» on the garden's link card
 (L6a, docs/decisions.md) appends one line to the «## Связи» footer of
-two lens notes. It never writes a memory: a lens card is material to
+two lens notes, and «в Inbox» on its drafted note writes one knowledge
+note into the inbox, as research adoption does. It never writes a memory: a lens card is material to
 read, not something Echo knows about the user.
 
 **`adopt_research`**, one tap:
@@ -54,9 +55,21 @@ app/core/lens_assist.py made the line, and never writes):
    failed (REFUSED). No answer: everything stays, and the next tap
    replays (UNAVAILABLE).
 
-**`decline_gap_link`** («Нет» on that card) settles an unconfirmed row first
--- the line may have been written by a tap whose answer was lost --
-and declines the draft only if it was not.
+**`write_gap_note`**, «в Inbox» on the garden's drafted note (L6a,
+«набросать»): the same steps through `write_gap_draft`, with the note
+app/core/echo_note.py's `render_draft` makes from the stored draft
+(screened again whole), `purpose` `note`, and `put_echo_note` into the
+inbox as for research. Written: the row is confirmed, the draft
+`written`, the gap `done` (the next recheck finds the note by its
+title). A refusal: the row is deleted, the draft failed. No answer:
+everything stays, and the next tap replays the same changeset.
+`write_gap_draft` is the one door for both: Telegram and the Mini App
+call it without knowing which kind of draft the gap has.
+
+**`decline_gap_draft`** («Нет» on a link card, «не нужно» on a drafted
+note) settles an unconfirmed row first -- the line or note may have been
+written by a tap whose answer was lost -- and declines the draft only
+if it was not.
 
 **`settle_open` / `settle_orphans`**: an unconfirmed row that no tap
 will replay -- «не нужно» on its result message, its cards all expired,
@@ -137,20 +150,22 @@ NOTHING = "nothing"
 EXPIRED = "expired"
 CHANGED = "changed"
 PARTIAL = "partial"
-# write_gap_link's outcomes besides OK, STALE, REFUSED and UNAVAILABLE:
+# write_gap_draft's outcomes besides OK, STALE, REFUSED and UNAVAILABLE:
 # a note changed after Echo read it (vaultd's 412), and the two notes
 # already link each other (vaultd wrote nothing).
 CHANGED_SINCE = "changed_since"
 EXISTS = "exists"
-# decline_gap_link's outcomes besides STALE and UNAVAILABLE.
+# decline_gap_draft's outcomes besides STALE and UNAVAILABLE.
 DECLINED = "declined"
 ADOPTED_BEFORE = "adopted_before"
 
 # `echo_changeset.purpose`.
 PURPOSE_RESEARCH = "research"
 PURPOSE_LINK = "link"
-# A link row whose draft is still being written becomes an orphan once
-# its gap is no longer open and it is at least this old.
+PURPOSE_NOTE = "note"
+# A garden draft's row (a link line, a drafted note) whose draft is
+# still being written becomes an orphan once its gap is no longer open
+# and it is at least this old.
 LINK_ORPHAN_AGE = datetime.timedelta(minutes=15)
 
 # vaultd keeps pre-images this long (vaultd/vaultd/config.py's
@@ -288,7 +303,7 @@ async def _confirm(session: AsyncSession, row: EchoChangeset, now: datetime.date
     await session.flush()
 
 
-async def write_gap_link(
+async def write_gap_draft(
     session: AsyncSession,
     client: VaultClient,
     clock: Clock,
@@ -296,26 +311,45 @@ async def write_gap_link(
     gap_id: int,
     epoch: str,
     message_id: int | None = None,
+    kind: str | None = None,
 ) -> str:
-    """«Да, записать» on the garden's link card, in Telegram (`message_id`:
-    the card) or the Mini App (None) -- module docstring. Returns `OK`,
-    `EXISTS`, `STALE`, `CHANGED_SINCE`, `REFUSED` (vaultd, or the content
-    check, said no: nothing was written) or `UNAVAILABLE` (the vault did
-    not answer; the next tap replays). Commits."""
+    """The confirm tap on a garden draft's card, in Telegram (`message_id`:
+    the card) or the Mini App (None): «Да, записать» on a link line
+    (`write_gap_link`'s steps), «в Inbox» on a drafted note
+    (`write_gap_note`'s) -- module docstring. `kind` (`link` or `note`)
+    restricts it to one; None takes the gap's draft as it is. Returns
+    `OK`, `EXISTS` (a link only), `STALE`, `CHANGED_SINCE`, `REFUSED`
+    (vaultd, or the content check, said no: nothing was written) or
+    `UNAVAILABLE` (the vault did not answer; the next tap replays).
+    Commits."""
     target = await lens.draft_target(session, gap_id, epoch, message_id=message_id)
-    if target is None or target.kind != "link" or len(target.paths) != 2:
+    if (
+        target is None
+        or (kind is not None and target.kind != kind)
+        or (target.kind == PURPOSE_LINK and len(target.paths) != 2)
+        or target.kind not in (PURPOSE_LINK, PURPOSE_NOTE)
+    ):
         await session.commit()  # draft_target may have made the draft stale
         return STALE
+    if target.kind == PURPOSE_NOTE:
+        name = echo_note.note_name(
+            gap_id=gap_id, kind=target.gap_kind, title=target.gap_title, titles=target.titles
+        )
+        content = echo_note.render_draft(gap_id=gap_id, titles=target.titles, body=target.text)
+        checked = content
+    else:
+        name = content = None
+        checked = target.text
     row = await open_row(session, gap_id)
-    if row is not None and row.purpose != PURPOSE_LINK:
+    if row is not None and row.purpose != target.kind:
         return STALE
     if row is None:
         try:
-            note_checks.check_content(target.text)
+            note_checks.check_content(checked)
         except note_checks.Refused:
             await lens.finish_draft(session, target.draft_id, "failed", clock.now_utc())
             await session.commit()
-            _log("link_content_refused")
+            _log(f"{target.kind}_content_refused")
             return REFUSED
         if not await lens.claim_draft(session, target.draft_id):
             # Another tap claimed it; its own row carries the write.
@@ -325,7 +359,7 @@ async def write_gap_link(
             vault_ref=_new_vault_ref(),
             lens_gap_id=gap_id,
             lens_gap_draft_id=target.draft_id,
-            purpose=PURPOSE_LINK,
+            purpose=target.kind,
             created_at=clock.now_utc(),
         )
         session.add(row)
@@ -334,7 +368,71 @@ async def write_gap_link(
         except IntegrityError:
             await session.rollback()
             return STALE
+    if target.kind == PURPOSE_NOTE:
+        return await _put_draft(session, client, clock, row, target, name, content)
     return await _post_link(session, client, clock, row, target)
+
+
+async def write_gap_link(
+    session: AsyncSession,
+    client: VaultClient,
+    clock: Clock,
+    *,
+    gap_id: int,
+    epoch: str,
+    message_id: int | None = None,
+) -> str:
+    """«Да, записать» on the garden's link card: `write_gap_draft` for a
+    link line only (module docstring)."""
+    return await write_gap_draft(
+        session, client, clock, gap_id=gap_id, epoch=epoch, message_id=message_id, kind=PURPOSE_LINK
+    )
+
+
+async def write_gap_note(
+    session: AsyncSession,
+    client: VaultClient,
+    clock: Clock,
+    *,
+    gap_id: int,
+    epoch: str,
+    message_id: int | None = None,
+) -> str:
+    """«в Inbox» on the garden's drafted note: `write_gap_draft` for a
+    note only (module docstring)."""
+    return await write_gap_draft(
+        session, client, clock, gap_id=gap_id, epoch=epoch, message_id=message_id, kind=PURPOSE_NOTE
+    )
+
+
+async def _put_draft(
+    session: AsyncSession,
+    client: VaultClient,
+    clock: Clock,
+    row: EchoChangeset,
+    target: lens.DraftTarget,
+    name: str,
+    content: str,
+) -> str:
+    """`put_echo_note` of a drafted note under the row's `vault_ref` (a
+    first write or its replay), then settle the row and the draft by
+    vaultd's answer, as `_post_link` does."""
+    row_id, draft_id = row.id, target.draft_id
+    try:
+        await client.put_echo_note(name, content, row.vault_ref)
+    except VaultError as exc:
+        if exc.code not in _DEFINITE_REFUSALS:
+            _log("note_" + UNAVAILABLE, changeset_id=row_id)
+            return UNAVAILABLE
+        await session.delete(row)
+        await lens.finish_draft(session, draft_id, "failed", clock.now_utc())
+        await session.commit()
+        _log("note_" + REFUSED, changeset_id=row_id)
+        return REFUSED
+    await _confirm(session, row, clock.now_utc())
+    await session.commit()
+    _log("note_" + OK, changeset_id=row_id)
+    return OK
 
 
 async def _post_link(
@@ -381,7 +479,7 @@ async def _post_link(
     return OK
 
 
-async def decline_gap_link(
+async def decline_gap_draft(
     session: AsyncSession,
     client: VaultClient,
     clock: Clock,
@@ -390,18 +488,18 @@ async def decline_gap_link(
     epoch: str,
     message_id: int | None = None,
 ) -> str:
-    """«Нет» on the garden's link card (module docstring). Returns
-    `DECLINED`, `ADOPTED_BEFORE` (an earlier «Да, записать» whose answer
-    was lost had written the line after all: the row is confirmed, and
-    `/lens undo` can take it back), `STALE` or `UNAVAILABLE` (the vault
-    did not say whether the line was written; nothing changed).
-    Commits."""
+    """«Нет» on the garden's link card, «не нужно» on a drafted note
+    (module docstring). Returns `DECLINED`, `ADOPTED_BEFORE` (an earlier
+    confirm whose answer was lost had written it after all: the row is
+    confirmed, and `/lens undo` can take it back), `STALE` or
+    `UNAVAILABLE` (the vault did not say whether it was written; nothing
+    changed). Commits."""
     target = await lens.draft_target(session, gap_id, epoch, message_id=message_id)
     if target is None:
         await session.commit()
         return STALE
     row = await open_row(session, gap_id)
-    if row is not None and row.purpose == PURPOSE_LINK:
+    if row is not None and row.purpose in (PURPOSE_LINK, PURPOSE_NOTE):
         settled = await settle_open(session, client, clock, row, draft_end="declined")
         if settled == UNAVAILABLE:
             return UNAVAILABLE
@@ -410,7 +508,7 @@ async def decline_gap_link(
         return DECLINED
     await lens.finish_draft(session, target.draft_id, "declined", clock.now_utc())
     await session.commit()
-    _log("link_" + DECLINED)
+    _log(f"{target.kind}_{DECLINED}")
     return DECLINED
 
 
@@ -452,8 +550,9 @@ async def settle_open(
 async def orphan_rows(session: AsyncSession, now: datetime.datetime | None = None) -> list[EchoChangeset]:
     """Unconfirmed rows no tap reaches any more. An inbox row: its gap is
     gone or no longer `researched` (resolved by a recheck, or reopened).
-    A link row: its draft is gone or no longer being written, or the row
-    is LINK_ORPHAN_AGE old and its gap is no longer open."""
+    A garden draft's row (a link line or a drafted note): its draft is
+    gone or no longer being written, or the row is LINK_ORPHAN_AGE old
+    and its gap is no longer open."""
     rows = list(
         (
             await session.execute(
@@ -491,7 +590,7 @@ async def undo_last(
     outcome is `UNDONE`, `PARTIAL` (a link line taken back from one note
     only: the other was edited since), `NOTHING`, `EXPIRED`, `CHANGED`,
     `REFUSED` (vaultd refused, e.g. Echo's hourly undo cap) or
-    `UNAVAILABLE`; the purpose is the row's (`research` or `link`), None
+    `UNAVAILABLE`; the purpose is the row's (`research`, `link` or `note`), None
     when there is no row. Commits."""
     now = clock.now_utc()
     cutoff = now - datetime.timedelta(days=UNDO_WINDOW_DAYS)

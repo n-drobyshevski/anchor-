@@ -1275,6 +1275,16 @@ class Settings(BaseSettings):
     # LENS_APPLY_PER_DAY lines a day (the user's local day).
     LENS_APPLY_ENABLED: bool = False
     LENS_APPLY_PER_DAY: int = 5
+    # «Набросать» under an open `missing_note` gap: the same model drafts
+    # a short knowledge note on the missing title from the lens notes
+    # that mention it (their text is the input, at most
+    # LENS_ROUND_MAX_CHARS in all), and «в Inbox» on the preview that
+    # follows writes it into the vault's inbox, as a research's «в Inbox»
+    # does (`PUT /v1/echo/inbox`). At most LENS_DRAFT_PER_DAY a day: the
+    # inbox's own cap in the vault service (20 a day) is shared with
+    # /study adoptions.
+    LENS_DRAFT_ENABLED: bool = False
+    LENS_DRAFT_PER_DAY: int = 3
     # --- L5: the lens in idle reflect (plan sections 7 and 10; the L5
     # spec section 3) ---
     #
@@ -1651,6 +1661,10 @@ GARDEN_MAX_TOKENS_RANGE = (1000, 8000)
 # editing; vaultd's own cap on the route is LENS_LINK_CHANGESETS_PER_DAY
 # (10), so a higher value could only end in refusals.
 LENS_APPLY_PER_DAY_RANGE = (1, 10)
+# L6a: «набросать» a day. vaultd's inbox takes ECHO_CHANGESETS_PER_DAY
+# (20) Echo notes a day, drafts and research adoptions together: five
+# drafts leave room for the rest.
+LENS_DRAFT_PER_DAY_RANGE = (1, 5)
 # `/interests suggest`: at most 8 suggestions per batch (more is a menu,
 # not a handful of ideas), and a daily quota of 0 (manual batches off)
 # to 10. Under 2000 characters of lens catalog the call has nothing to
@@ -1948,6 +1962,7 @@ def check_vault_settings(settings: Settings) -> None:
         ("LENS_ROUND_MAX_CHARS", ROUND_MAX_CHARS_RANGE),
         ("GARDEN_MAX_TOKENS", GARDEN_MAX_TOKENS_RANGE),
         ("LENS_APPLY_PER_DAY", LENS_APPLY_PER_DAY_RANGE),
+        ("LENS_DRAFT_PER_DAY", LENS_DRAFT_PER_DAY_RANGE),
         ("RESEARCH_DISTILL_MAX_TOKENS", RESEARCH_DISTILL_MAX_TOKENS_RANGE),
         ("INTEREST_SUGGEST_PER_DAY", INTEREST_SUGGEST_PER_DAY_RANGE),
         ("WEB_SEARCH_PER_DAY", WEB_SEARCH_PER_DAY_RANGE),

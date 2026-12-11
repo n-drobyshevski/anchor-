@@ -124,11 +124,13 @@ ALLOWED_IMPORTERS = {
         # and applies the same taps through the same functions; never a
         # lens note body, never the catalog.
         "app/core/garden_panel.py",
-        # L6a (docs/decisions.md): «применить» on a link gap. The job
-        # reads the bodies of the gap's two lens notes (`assist_sources`,
-        # nothing else: no catalog, no other note) for the garden's
-        # model, only after the user's tap, and stores the line it wrote
-        # as the gap's draft. It writes nothing to the vault.
+        # L6a (docs/decisions.md): «применить» on a link gap and
+        # «набросать» on a missing note. The job reads the bodies of the
+        # gap's lens notes (`assist_sources`, nothing else: no catalog,
+        # no other note) for the garden's model, only after the user's
+        # tap, and stores the line or the note it wrote as the gap's
+        # draft; «проверить» rechecks one gap on the lens graph. It
+        # writes nothing to the vault.
         "app/core/lens_assist.py",
     ),
 }

@@ -74,17 +74,20 @@ counts `rounds_since_used` over that consumer's rounds only, so daily
 reflect rounds never age the weekly review's counts, nor the reverse.
 /lens shows each consumer's newest round (`last_round(consumer=...)`).
 
-**L6a: the garden's «применить»** (docs/decisions.md, L6a). A tap
-under an open `link` gap makes a queued `lens_gap_draft`
-(`create_draft`, which captures the two notes' `disk_sha256`); the
-job app/core/lens_assist.py reads only `assist_sources` (the two lens
-notes' title, kind and body), and stores the line it gets back
-(`store_draft`). Its card goes out (`unsent_drafts`,
-`mark_draft_sent`); «Да, записать» goes through `draft_target` (fresh
-or stale), `claim_draft` (the one-shot), and once vaultd answers
-`finish_draft` and `mark_gap_written` (open -> done). `apply_recheck`
-acts on one gap's recheck verdict; `expire_drafts` ends drafts left
-untapped. `lens_gap_draft` dies with its gap (CASCADE).
+**L6a: the garden's «проверить», «применить» and «набросать»**
+(docs/decisions.md, L6a). «Проверить» is `check_target` (an open or
+done gap this message carries) and `apply_recheck` (one gap's recheck
+verdict, from code). A tap on «применить» under an open `link` gap, or
+on «набросать» under an open `missing_note` gap, makes a queued
+`lens_gap_draft` (`create_draft`, which captures the notes'
+`disk_sha256`); the job app/core/lens_assist.py reads only
+`assist_sources` (those lens notes' title, kind and body), and stores
+the line or the note it gets back (`store_draft`). Its card goes out
+(`unsent_drafts`, `mark_draft_sent`); «Да, записать» / «в Inbox» goes
+through `draft_target` (fresh or stale), `claim_draft` (the one-shot),
+and once vaultd answers `finish_draft` and `mark_gap_written` (open ->
+done). `expire_drafts` ends drafts left untapped. `lens_gap_draft`
+dies with its gap (CASCADE).
 
 **Who may import this module** is pinned by
 tests/test_vault_notes_isolation.py: the sync pass (app/vault/sync.py)
@@ -139,39 +142,26 @@ __all__ = [
     "DRAFT_KINDS",
     "DRAFT_LIVE",
     "DRAFT_STATUSES",
-    "RECHECK_GRACE",
-    "AssistSource",
-    "AssistSources",
-    "DraftCard",
-    "DraftTarget",
-    "apply_recheck",
-    "assist_sources",
-    "assist_states",
-    "claim_draft",
-    "create_draft",
-    "draft_card_message",
-    "draft_status",
-    "draft_target",
-    "drafts_made_today",
-    "expire_drafts",
-    "finish_draft",
-    "mark_draft_sent",
-    "mark_gap_written",
-    "store_draft",
-    "unsent_drafts",
     "GAP_DECISIONS",
     "GAP_DETAIL_MAX",
     "GAP_KINDS",
     "GAP_STATUSES",
     "GAP_TITLE_MAX",
     "LENS_ROLE",
+    "RECHECKED_STATUSES",
+    "RECHECK_GRACE",
     "REPORT_DIR",
+    "RESEARCHABLE_KINDS",
     "ROUND_CONSUMERS",
     "ROUND_OUTCOMES",
     "SUMMARY_FALLBACK_CHARS",
+    "AssistSource",
+    "AssistSources",
     "Body",
     "CatalogEntry",
     "CodeAccess",
+    "DraftCard",
+    "DraftTarget",
     "GardenFacts",
     "GardenMessage",
     "GardenNote",
@@ -179,10 +169,6 @@ __all__ = [
     "GardenStatus",
     "GardenView",
     "KnownGap",
-    "RECHECKED_STATUSES",
-    "RESEARCHABLE_KINDS",
-    "ResearchGap",
-    "ResearchTarget",
     "LastRound",
     "Link",
     "MessageGap",
@@ -190,50 +176,68 @@ __all__ = [
     "NotesConsentOff",
     "ReportData",
     "ReportGap",
+    "ResearchGap",
+    "ResearchTarget",
     "Stored",
+    "apply_recheck",
+    "assist_sources",
+    "assist_states",
     "attach_round_to_review",
     "bodies",
     "catalog",
+    "check_target",
+    "claim_draft",
     "code_access",
     "counts",
+    "create_draft",
     "decide_gap",
     "delete_all",
     "delete_for_file",
     "delete_garden",
     "delete_links",
+    "draft_card_message",
+    "draft_status",
+    "draft_target",
+    "drafts_made_today",
+    "expire_drafts",
+    "finish_draft",
+    "gap_seed",
     "garden_facts",
     "garden_status",
     "garden_view",
-    "gap_seed",
     "iso_week",
     "known_gaps",
     "last_round",
     "lens_active",
+    "mark_draft_sent",
+    "mark_gap_written",
     "mark_research_adopted",
     "mark_research_sent",
     "mark_run_sent",
     "message_run_id",
     "note_count",
+    "reads_between",
     "record_garden",
+    "record_round",
+    "record_version",
+    "reopen_researched",
+    "replace_links",
     "report_data",
     "report_path",
-    "reopen_researched",
     "request_research",
     "research_gaps",
     "research_target",
-    "run_message_state",
-    "unsent_run",
-    "record_round",
     "round_rationale",
-    "titles_for",
-    "reads_between",
-    "unrecorded_between",
-    "unrecorded_reads",
-    "record_version",
-    "replace_links",
+    "run_message_state",
     "set_code_access",
     "store",
+    "store_draft",
     "stored",
+    "titles_for",
+    "unrecorded_between",
+    "unrecorded_reads",
+    "unsent_drafts",
+    "unsent_run",
     "update_meta",
     "version_hash",
 ]
@@ -947,7 +951,8 @@ class MessageGap:
     `status` is the gap's status now. `actionable` is whether this
     message's keyboard still has its row: it is open and its buttons are
     this message's (a gap a later run reopened has moved on to that
-    run's message)."""
+    run's message). `checkable` (L6a) is whether its «проверить» is
+    this message's: open or done, and carried by this message."""
 
     id: int
     kind: str
@@ -957,6 +962,7 @@ class MessageGap:
     reopened: int
     status: str
     actionable: bool
+    checkable: bool = False
 
 
 @dataclass(frozen=True)
@@ -1363,6 +1369,9 @@ def _message_gap(row: LensGap, message_id: int | None, reopened: int | None = No
         reopened=row.reopened if reopened is None else reopened,
         status=row.status,
         actionable=row.status == "open"
+        and message_id is not None
+        and row.tg_message_id == message_id,
+        checkable=row.status in ("open", "done")
         and message_id is not None
         and row.tg_message_id == message_id,
     )
@@ -1969,10 +1978,11 @@ async def reopen_researched(session: AsyncSession, gap_id: int) -> bool:
 
 # --- L6a: the garden's «применить» (docs/decisions.md, L6a) ---------------------------
 
-# A gap kind -> the kind of draft the garden can make for it. Only
-# `link` has one so far: a line for the «## Связи» footer of its two
-# notes. (`note`, a drafted missing note, is the table's other kind.)
-DRAFT_KINDS = {"link": "link"}
+# A gap kind -> the kind of draft the garden can make for it: a `link`
+# gap's line for the «## Связи» footer of its two notes («применить»),
+# a `missing_note` gap's drafted knowledge note for the inbox
+# («набросать»).
+DRAFT_KINDS = {"link": "link", "missing_note": "note"}
 DRAFT_STATUSES = (
     "queued", "ready", "writing", "written", "declined", "failed", "expired", "stale",
 )
@@ -2015,6 +2025,8 @@ class AssistSources:
     gap_id: int
     kind: str
     notes: tuple[AssistSource, ...]
+    # A note draft's missing title (the gap's proposed title).
+    title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2051,6 +2063,27 @@ class DraftTarget:
     paths: tuple[str, ...]
     titles: tuple[str, ...]
     shas: tuple[str, ...]
+    # The gap's kind and proposed title: a drafted note («набросать») is
+    # named after the missing note.
+    gap_kind: str = "link"
+    gap_title: str | None = None
+
+
+async def check_target(
+    session: AsyncSession, gap_id: int, epoch: str, *, message_id: int | None = None
+) -> KnownGap | None:
+    """The gap a «проверить» tap rechecks, or None when the tap is stale:
+    the wrong epoch, a gap that is gone, resolved or dismissed, or never
+    sent, or -- when `message_id` is given -- one this message no longer
+    carries. Reads only."""
+    if epoch != await _epoch(session):
+        return None
+    row = (await session.execute(select(LensGap).where(LensGap.id == gap_id))).scalar_one_or_none()
+    if row is None or row.status not in RECHECKED_STATUSES or row.tg_message_id is None:
+        return None
+    if message_id is not None and row.tg_message_id != message_id:
+        return None
+    return _known(row)
 
 
 async def apply_recheck(
@@ -2113,16 +2146,18 @@ async def create_draft(
     *,
     message_id: int | None = None,
 ) -> tuple[int | None, str]:
-    """A tap on «применить»: a queued draft for an open gap, or why not.
-    `(draft id, "ok")`, or `(None, code)`: `stale` (the wrong epoch, a
-    gap that is not open or was never sent, a button on a message that
-    no longer carries it, a kind this gap has no draft for), `busy` (a
-    draft is already queued, ready or being written), `gone` (a note it
-    names has left the lens, or the vault pass has not seen it yet),
-    `unlinkable` (a note's name cannot be written as a link). Captures
-    the notes' `vault_file.disk_sha256`: the version Echo read. The gap
-    row is locked, so two taps cannot both pass the `busy` check.
-    Flushes, never commits."""
+    """A tap on «применить» (`link`) or «набросать» (`note`): a queued
+    draft for an open gap, or why not. `(draft id, "ok")`, or `(None,
+    code)`: `stale` (the wrong epoch, a gap that is not open or was never
+    sent, a button on a message that no longer carries it, a kind this
+    gap has no draft for), `busy` (a draft is already queued, ready or
+    being written), `gone` (a link's note has left the lens, or the
+    vault pass has not seen it yet; for a note, every note that raised
+    it has), `unlinkable` (a link note's name cannot be written as a
+    link). A note draft is made from the raising notes still in the
+    lens. Captures the notes' `vault_file.disk_sha256`: the version Echo
+    read. The gap row is locked, so two taps cannot both pass the
+    `busy` check. Flushes, never commits."""
     if epoch != await _epoch(session):
         return None, "stale"
     row = (
@@ -2152,10 +2187,15 @@ async def create_draft(
             .where(LensNote.id.in_(ids))
         )
     } if ids else {}
-    if len(ids) != 2 or any(i not in found or found[i][1] is None for i in ids):
-        return None, "gone"
-    if any(_UNLINKABLE.search(found[i][0]) for i in ids):
-        return None, "unlinkable"
+    if kind == "link":
+        if len(ids) != 2 or any(i not in found or found[i][1] is None for i in ids):
+            return None, "gone"
+        if any(_UNLINKABLE.search(found[i][0]) for i in ids):
+            return None, "unlinkable"
+    else:
+        ids = [i for i in ids if i in found and found[i][1] is not None]
+        if not ids:
+            return None, "gone"
     draft = LensGapDraft(
         gap_id=gap_id,
         kind=kind,
@@ -2204,13 +2244,19 @@ async def assist_sources(session: AsyncSession, draft_id: int) -> AssistSources 
     row = (
         await session.execute(
             select(
-                LensGapDraft.gap_id, LensGapDraft.kind, LensGapDraft.status, LensGapDraft.note_ids
-            ).where(LensGapDraft.id == draft_id)
+                LensGapDraft.gap_id,
+                LensGapDraft.kind,
+                LensGapDraft.status,
+                LensGapDraft.note_ids,
+                LensGap.title,
+            )
+            .join(LensGap, LensGap.id == LensGapDraft.gap_id)
+            .where(LensGapDraft.id == draft_id)
         )
     ).first()
     if row is None or row[2] != "queued":
         return None
-    gap_id, kind, _status, note_ids = row
+    gap_id, kind, _status, note_ids, gap_title = row
     ids = [int(i) for i in (note_ids or ())]
     found = {
         note_id: AssistSource(title=title, kind=note_kind, body=body)
@@ -2223,7 +2269,11 @@ async def assist_sources(session: AsyncSession, draft_id: int) -> AssistSources 
     if not ids or any(i not in found for i in ids):
         return None
     return AssistSources(
-        draft_id=draft_id, gap_id=gap_id, kind=kind, notes=tuple(found[i] for i in ids)
+        draft_id=draft_id,
+        gap_id=gap_id,
+        kind=kind,
+        notes=tuple(found[i] for i in ids),
+        title=gap_title if kind == "note" else None,
     )
 
 
@@ -2322,14 +2372,14 @@ async def draft_target(
         return None
     found = (
         await session.execute(
-            select(LensGapDraft, LensGap.status)
+            select(LensGapDraft, LensGap.status, LensGap.kind, LensGap.title)
             .join(LensGap, LensGap.id == LensGapDraft.gap_id)
             .where(LensGapDraft.gap_id == gap_id, LensGapDraft.status.in_(("ready", "writing")))
         )
     ).first()
     if found is None:
         return None
-    draft, gap_status = found
+    draft, gap_status, gap_kind, gap_title = found
     if gap_status != "open" or (message_id is not None and draft.message_id != message_id):
         return None
     ids = [int(i) for i in (draft.note_ids or ())]
@@ -2367,6 +2417,8 @@ async def draft_target(
         paths=tuple(notes[i][2] for i in ids),
         titles=tuple(notes[i][0] for i in ids),
         shas=shas,
+        gap_kind=gap_kind,
+        gap_title=gap_title,
     )
 
 

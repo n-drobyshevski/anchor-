@@ -1,5 +1,5 @@
 """L6a, «Да, записать»: app/core/echo_write.py's `write_gap_link` and
-`decline_gap_link`, and `/lens undo` of a link line, against the throwaway
+`decline_gap_draft`, and `/lens undo` of a link line, against the throwaway
 database and tests/vault_fake.py.
 
 - the row is committed before the write, confirmed after; the draft is
@@ -46,7 +46,7 @@ async def write(sessionmaker, vault, gap_id, **kw) -> str:
 
 async def decline(sessionmaker, vault, gap_id) -> str:
     async with sessionmaker() as session:
-        return await echo_write.decline_gap_link(session, vault, CLOCK, gap_id=gap_id, epoch=EPOCH)
+        return await echo_write.decline_gap_draft(session, vault, CLOCK, gap_id=gap_id, epoch=EPOCH)
 
 
 async def rows(sessionmaker) -> list[EchoChangeset]:

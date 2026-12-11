@@ -798,3 +798,18 @@ def test_lens_apply_defaults_off_at_five_a_day():
     settings = Settings(_env_file=None)
     assert settings.LENS_APPLY_ENABLED is False
     assert settings.LENS_APPLY_PER_DAY == 5
+
+
+@pytest.mark.parametrize("value", [0, 6, -1])
+def test_lens_draft_per_day_out_of_range(value):
+    """L6a: «набросать» is one to five drafts a day, so drafts and /study
+    adoptions stay under vaultd's 20 inbox notes a day."""
+    with pytest.raises(SystemExit, match="LENS_DRAFT_PER_DAY"):
+        check_runtime_settings(_settings(LENS_DRAFT_PER_DAY=value))
+
+
+def test_lens_draft_defaults_off_at_three_a_day():
+    settings = Settings(_env_file=None)
+    assert settings.LENS_DRAFT_ENABLED is False
+    assert settings.LENS_DRAFT_PER_DAY == 3
+    check_runtime_settings(_settings(LENS_DRAFT_PER_DAY=5))

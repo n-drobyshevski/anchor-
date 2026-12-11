@@ -12,11 +12,14 @@ message's own: сделал, не нужно, исследовать (spends /st
 the tap), and on a finished research «в Inbox» (a note written into the
 vault's inbox) or «не нужно». After each one the garden's Telegram
 message is re-rendered best-effort, so its buttons never contradict the
-screen. «Применить» (L6a) under a link gap asks for its line; the line
-then shows here with «Записать», which asks «Точно?» on the screen
-before anything is written into the two lens notes, and «Нет». A
-decision here also drops the keyboard of the line's Telegram card.
-«Сад сейчас» is `/lens garden now`.
+screen. L6a: «Проверить» under an open or done gap rechecks it now, in
+code (nothing is sent anywhere). «Применить» under a link gap asks for
+its line; the line then shows here with «Записать», which asks «Точно?»
+on the screen before anything is written into the two lens notes, and
+«Не нужно». «Набросать» under a missing note asks for a drafted note;
+its text then shows here with «В Inbox» and «Не нужно». A decision here
+also drops the keyboard of the draft's Telegram card. «Сад сейчас» is
+`/lens garden now`.
 
 **Исследования** (`/api/miniapp/research...`, RESEARCH_ENABLED): topics
 (add, retire, search one or the next), «Предложить темы», /study by
@@ -82,9 +85,12 @@ def _domain(url: str | None) -> str:
 # --- Сад -------------------------------------------------------------------
 
 
-def _gap_dto(gap, panel, research_on: bool, apply_on: bool = False) -> dict:
+def _gap_dto(
+    gap, panel, research_on: bool, apply_on: bool = False, draft_on: bool = False
+) -> dict:
     outcome = panel.research.get(gap.id)
     live_draft = gap.assist_status in ("queued", "ready", "writing")
+    can_assist = gap.status == "open" and gap.sent and not live_draft
     return {
         "id": gap.id,
         "week": gap.iso_week,
@@ -102,6 +108,7 @@ def _gap_dto(gap, panel, research_on: bool, apply_on: bool = False) -> dict:
             and gap.sent
             and gap.kind in garden_panel.RESEARCHABLE_KINDS
             and not gap.research_requested
+            and not live_draft
         ),
         "research": outcome,
         # «в Inbox» / «не нужно» need the result's Telegram message
@@ -112,10 +119,12 @@ def _gap_dto(gap, panel, research_on: bool, apply_on: bool = False) -> dict:
             for c in panel.cards.get(gap.id, ())
         ],
         "hidden": panel.hidden.get(gap.id, 0),
-        # L6a: «применить» on a link gap, and its line once made.
-        "can_apply": (
-            apply_on and gap.status == "open" and gap.sent and gap.kind == "link" and not live_draft
-        ),
+        # L6a: «проверить» on an open or done gap that went out;
+        # «применить» on a link gap and «набросать» on a missing note,
+        # and the line or the note once made.
+        "can_check": gap.sent and gap.status in ("open", "done"),
+        "can_apply": apply_on and can_assist and gap.kind == "link",
+        "can_draft": draft_on and can_assist and gap.kind == "missing_note",
         "assist": None if gap.assist_status is None else {
             "kind": gap.assist_kind,
             "status": gap.assist_status,
@@ -133,13 +142,19 @@ async def get_garden(request: web.Request) -> web.Response:
     settings, sessionmaker, clock, _bot = _cookie_settings(request)
     research_on = garden_panel.research_enabled(settings)
     apply_on = garden_panel.apply_enabled(settings)
+    draft_on = garden_panel.draft_enabled(settings)
     async with sessionmaker() as session:
         panel = await garden_panel.panel(session)
         timezone = (await get_state(session)).timezone
         # «Исследовать» spends /study's quota at the tap: the screen says
         # how much is left instead of letting a tap find out.
         used = await research_jobs.used_today(session, clock_module.local_date(clock, timezone))
-        apply_left = await garden_panel.apply_left(session, settings, clock) if apply_on else 0
+        apply_left = (
+            await garden_panel.assist_left(session, settings, clock, garden_panel.LINK) if apply_on else 0
+        )
+        draft_left = (
+            await garden_panel.assist_left(session, settings, clock, garden_panel.NOTE) if draft_on else 0
+        )
     return _json(
         200,
         {
@@ -151,7 +166,9 @@ async def get_garden(request: web.Request) -> web.Response:
             "research_left": max(0, settings.RESEARCH_JOBS_PER_DAY - used[research_jobs.STUDY]),
             "apply_on": apply_on,
             "apply_left": apply_left,
-            "gaps": [_gap_dto(gap, panel, research_on, apply_on) for gap in panel.gaps],
+            "draft_on": draft_on,
+            "draft_left": draft_left,
+            "gaps": [_gap_dto(gap, panel, research_on, apply_on, draft_on) for gap in panel.gaps],
         },
     )
 
@@ -166,9 +183,14 @@ async def post_garden_now(request: web.Request) -> web.Response:
     return _json(200, {"message": message})
 
 
-GAP_ACTIONS = ("done", "dismiss", "research", "adopt", "reject", "apply", "write", "discard")
+GAP_ACTIONS = (
+    "done", "dismiss", "research", "adopt", "reject", "check", "apply", "draft", "write", "discard",
+)
 
-# «Записать» / «Нет» on a line: echo_write's outcome -> (status, message).
+# «Проверить»: lens_assist.check_gap's outcome -> the Telegram answer.
+_CHECK_MESSAGES = garden_ui.CHECK_ANSWERS
+
+# «Записать» / «Не нужно» on a line: echo_write's outcome -> (status, message).
 _LINK_MESSAGES = {
     "ok": (200, garden_ui.WRITTEN_ANSWER),
     "adopted_before": (200, garden_ui.WRITTEN_ANSWER),
@@ -176,6 +198,15 @@ _LINK_MESSAGES = {
     "declined": (200, garden_ui.DISMISSED_ANSWER),
     "changed_since": (409, garden_ui.CHANGED_ANSWER + " Нажми «Применить» снова."),
     "refused": (409, garden_ui.LINK_REFUSED_ANSWER),
+    "unavailable": (409, garden_ui.UNAVAILABLE_ANSWER),
+}
+# «В Inbox» / «Не нужно» on a drafted note.
+_NOTE_MESSAGES = {
+    "ok": (200, garden_ui.ADOPTED_ANSWER),
+    "adopted_before": (200, garden_ui.ADOPTED_ANSWER),
+    "declined": (200, garden_ui.DISMISSED_ANSWER),
+    "changed_since": (409, "Заметки линзы меняли после чтения. Нажми «Набросать» снова."),
+    "refused": (409, garden_ui.REFUSED_ANSWER),
     "unavailable": (409, garden_ui.UNAVAILABLE_ANSWER),
 }
 
@@ -222,29 +253,43 @@ async def post_gap(request: web.Request) -> web.Response:
                 }
             else:
                 body = {"message": garden_ui.RESEARCH_ANSWER}
-        elif action == "apply":
-            if not garden_panel.apply_enabled(settings):
+        elif action == "check":
+            outcome = await garden_panel.check(session, clock, gap_id)
+            if outcome in _CHECK_MESSAGES:
+                body = {"message": _CHECK_MESSAGES[outcome]}
+            else:
+                status, body = 409, {"error": "stale"}
+            if outcome in ("resolved", "gone"):
+                # A live draft of a closed gap is stale: its card's
+                # buttons go, best effort.
+                await garden_ui.close_assist_card(sessionmaker, bot, gap_id)
+        elif action in ("apply", "draft"):
+            kind = garden_panel.LINK if action == "apply" else garden_panel.NOTE
+            enabled = garden_panel.apply_enabled if action == "apply" else garden_panel.draft_enabled
+            if not enabled(settings):
                 return _json(404, {"error": "off"})
-            code = await garden_panel.request_apply(session, settings, clock, gap_id)
+            code = await garden_panel.request_assist(session, settings, clock, gap_id, kind)
+            refusals = garden_ui.APPLY_REFUSALS if action == "apply" else garden_ui.DRAFT_REFUSALS
             if code == "ok":
-                body = {"message": garden_ui.APPLY_ANSWER}
-            elif code in garden_ui.APPLY_REFUSALS:
-                status, body = 409, {
-                    "error": "refused",
-                    "message": garden_ui.APPLY_REFUSALS[code].format(n=settings.LENS_APPLY_PER_DAY),
+                body = {
+                    "message": garden_ui.APPLY_ANSWER if action == "apply" else garden_ui.DRAFT_ANSWER
                 }
+            elif code in refusals:
+                per_day = settings.LENS_APPLY_PER_DAY if action == "apply" else settings.LENS_DRAFT_PER_DAY
+                status, body = 409, {"error": "refused", "message": refusals[code].format(n=per_day)}
             else:
                 status, body = 409, {"error": "stale"}
         elif action in ("write", "discard"):
-            link = garden_panel.write_link if action == "write" else garden_panel.discard_link
-            outcome = await link(session, settings, clock, gap_id)
-            if outcome not in _LINK_MESSAGES:
+            decide = garden_panel.write_assist if action == "write" else garden_panel.discard_assist
+            outcome, kind = await decide(session, settings, clock, gap_id)
+            messages = _NOTE_MESSAGES if kind == garden_panel.NOTE else _LINK_MESSAGES
+            if outcome not in messages:
                 status, body = 409, {"error": "stale"}
             else:
-                status, message = _LINK_MESSAGES[outcome]
+                status, message = messages[outcome]
                 body = {"message": message} if status == 200 else {"error": "refused", "message": message}
             if outcome not in ("unavailable",):
-                # The line's Telegram card is decided (or dead): its
+                # The draft's Telegram card is decided (or dead): its
                 # buttons go, best effort.
                 await garden_ui.close_assist_card(sessionmaker, bot, gap_id)
         else:

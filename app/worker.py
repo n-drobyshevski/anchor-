@@ -402,11 +402,11 @@ async def _run_job(
         return ExtractOutcome()
 
     if kind == lens_assist.LENS_ASSIST:
-        # L6a: «применить»'s line (app/core/lens_assist.py), one call on
-        # the garden's provider, stored as a ready (or failed) draft. It
-        # writes nothing to the vault: the card goes out from
-        # process_one_job once the job is marked done, and only its
-        # «Да, записать» tap writes.
+        # L6a: «применить»'s line or «набросать»'s note
+        # (app/core/lens_assist.py), one call on the garden's provider,
+        # stored as a ready (or failed) draft. It writes nothing to the
+        # vault: the card goes out from process_one_job once the job is
+        # marked done, and only its «Да, записать» / «в Inbox» tap writes.
         await lens_assist.run_job(
             session,
             settings,
@@ -778,11 +778,11 @@ async def process_one_job(
             # result send never holds the garden message back, nor the
             # other way round.
             await _send_research_results(sessionmaker, bot, settings, clock)
-            # L6a: a «применить» card held by quiet hours goes out on a
-            # later pass; a sibling again.
+            # L6a: a «применить» / «набросать» card held by quiet hours
+            # goes out on a later pass; a sibling again.
             await _send_assist_results(sessionmaker, bot, settings, clock)
         if kind == lens_assist.LENS_ASSIST and bot is not None:
-            # L6a: the line's card, right after its job.
+            # L6a: the line's (or the note's) card, right after its job.
             await _send_assist_results(sessionmaker, bot, settings, clock)
         # `/interests suggest` (anchor-interest-suggestions-plan.md
         # section 5, step 4): a manual batch's message, or the one line
@@ -1031,8 +1031,9 @@ async def _send_assist_results(
     settings: Settings,
     clock: Clock,
 ) -> None:
-    """«Применить» cards (L6a, app/tg/garden.py's `send_assist_results`):
-    a ready line with «Да, записать» / «Нет», or why it failed, under the
+    """«Применить» / «набросать» cards (L6a, app/tg/garden.py's
+    `send_assist_results`): a ready line with «Да, записать» / «Нет», a
+    drafted note with «в Inbox» / «не нужно», or why it failed, under the
     garden message's holds. A failure is logged by type only and never
     fails the job; an unsent card stays unsent for the next pass."""
     try:

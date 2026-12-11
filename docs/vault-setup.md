@@ -402,6 +402,13 @@ the route does not exist and the bot answers «В хранилище это вы
 `LENS_APPLY_ENABLED=true` on the bot (on top of `LENS_GARDEN_ENABLED`);
 `LENS_APPLY_PER_DAY` (5, 1–10) caps the lines a day.
 
+«Набросать» under a `missing_note` gap needs nothing new on the vault
+service: its draft goes into the inbox through `PUT /v1/echo/inbox`,
+like a research's «в Inbox» (section 10, above), and shares that route's 20
+Echo notes a day. Set `LENS_DRAFT_ENABLED=true` on the bot;
+`LENS_DRAFT_PER_DAY` (3, 1–5) caps the drafts a day. «Проверить» needs
+no setting at all: it reads only the bot's own copy of the lens.
+
 **What the vault service allows Echo** here: exactly two existing lens
 notes per write, one footer line each, compare-and-swap on the versions
 the bot read, `anchor_edited_by: echo` stamped, both notes or neither.
