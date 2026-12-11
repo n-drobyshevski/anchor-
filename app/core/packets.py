@@ -27,7 +27,10 @@ domains, and until now only the env lists PACKET_FORUMS / PACKET_GUIDES
   translate proxies, and the like. `domain_matches` admits subdomains,
   so a parent of such a site (archive.org for web.archive.org,
   google.com for translate.google.com) is refused just the same --
-  adding one would make the allowlist the whole web.
+  adding one would make the allowlist the whole web. So is a public
+  suffix (`is_public_suffix`: co.uk, github.io), whose subdomains are
+  anyone's sites. A stored addition is re-checked on every load, so a
+  rule added later drops a domain already stored.
 
 **One list, two ways to read it.** The allowlist a job enforces is read
 from the database when the job starts (`effective`, async, always
@@ -150,6 +153,12 @@ PROXY_ROOTS: tuple[str, ...] = (
     "startpage.com",
     "r.jina.ai",
     "12ft.io",
+    "1ft.io",
+    # Google's AMP cache: <site>.cdn.ampproject.org/c/s/<site>/... is a
+    # copy of any AMP page on the web.
+    "ampproject.org",
+    "ampproject.net",
+    "yandexwebcache.net",
     "removepaywall.com",
     "smry.ai",
     "proxysite.com",
@@ -160,6 +169,48 @@ PROXY_ROOTS: tuple[str, ...] = (
 # (google.<tld>, yandex.<tld>), for every country domain at once.
 _PROXY_FAMILIES = ("google", "yandex")
 _PROXY_FAMILY_HEADS = ("translate", "webcache")
+
+# Public suffixes: names under which anyone may register or host a site
+# of their own, so that admitting one (`domain_matches` takes
+# subdomains) would admit every site under it, attacker pages included
+# -- the "allowlist becomes the web" case above, by another door. Not
+# the whole Public Suffix List, which the tree does not carry: the
+# second-level registries of country domains (`_SLD_LABELS` under any
+# two-letter top-level label: co.uk, com.au, org.ru) and the hosting
+# platforms below, which is where a suggestion or a candidate would
+# plausibly come from.
+_SLD_LABELS = frozenset({
+    "ac", "biz", "co", "com", "edu", "gen", "go", "gob", "gouv", "gov", "govt", "info",
+    "int", "ltd", "me", "mil", "ne", "net", "nhs", "nom", "or", "org", "plc", "sch",
+})
+PUBLIC_SUFFIXES: tuple[str, ...] = (
+    # Russian regional and open second-level names.
+    "msk.ru", "spb.ru", "msk.su", "spb.su", "pp.ru", "narod.ru", "ucoz.ru", "ucoz.net",
+    # Hosting and page platforms: every subdomain is someone's own site.
+    "github.io", "gitlab.io", "githubusercontent.com", "blogspot.com", "netlify.app",
+    "vercel.app", "pages.dev", "workers.dev", "web.app", "firebaseapp.com",
+    "appspot.com", "herokuapp.com", "azurewebsites.net", "cloudfront.net",
+    "amazonaws.com", "glitch.me", "onrender.com", "fly.dev", "neocities.org",
+    "ngrok.io", "ngrok-free.app", "surge.sh", "repl.co", "replit.app", "up.railway.app",
+    "deno.dev", "codeberg.page", "readthedocs.io", "gitbook.io",
+)
+
+
+def is_public_suffix(domain: str) -> bool:
+    """Whether `domain` is itself a public suffix (`PUBLIC_SUFFIXES`, or a
+    country registry's second level such as co.uk). A site *under* one
+    (forum.co.uk, someone.github.io) is not."""
+    domain = domain.strip().lower().rstrip(".")
+    if domain in PUBLIC_SUFFIXES:
+        return True
+    labels = domain.split(".")
+    return (
+        len(labels) == 2
+        and len(labels[1]) == 2
+        and labels[1].isalpha()
+        and labels[0] in _SLD_LABELS
+    )
+
 
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # The prefixes a page's host often carries in front of a site's own
@@ -194,7 +245,8 @@ def check_domain(raw) -> tuple[str | None, str]:
     """`(domain, OK)` for a domain a packet may hold, else `(None, code)`:
     `INVALID` (not a bare public domain: app/config.py's
     `normalize_packet_domain`, then no IP, no wildcard, no whitespace,
-    proper labels, a top-level label that starts with a letter) or
+    proper labels, a top-level label that starts with a letter, and not
+    a public suffix such as co.uk or github.io: `is_public_suffix`) or
     `PROXY` (`is_proxy`). Non-ASCII names are punycoded."""
     if not isinstance(raw, str):
         return None, INVALID
@@ -226,6 +278,8 @@ def check_domain(raw) -> tuple[str | None, str]:
         return None, INVALID
     if is_proxy(domain):
         return None, PROXY
+    if is_public_suffix(domain):
+        return None, INVALID
     return domain, OK
 
 
@@ -332,6 +386,12 @@ async def load_words(session: AsyncSession) -> Words:
     removed: dict[str, set[str]] = {}
     for packet, domain, action in rows:
         if action == ADD:
+            # Re-checked on every load: a domain stored before a rule
+            # refused it (a proxy or public suffix added to the lists
+            # above later) stops counting at once, not when the owner
+            # notices and removes it.
+            if check_domain(domain) != (domain, OK):
+                continue
             added.setdefault(packet, []).append(domain)
         else:
             removed.setdefault(packet, set()).add(domain)

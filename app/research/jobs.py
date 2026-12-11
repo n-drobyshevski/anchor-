@@ -135,7 +135,7 @@ from app.llm.provider import (
     with_max_tokens,
 )
 from app.research import crosscheck, distill, errors, search, sources
-from app.research.addresses import parse_target
+from app.research.addresses import domain_matches, parse_target
 from app.research.fetch import Clip, FetchFailure, fetch as default_fetch, make_robots_cache
 
 logger = logging.getLogger(__name__)
@@ -340,6 +340,16 @@ def _config_domains(settings: Settings, packet: str | None) -> tuple[str, ...]:
     if packet == LENS:
         return tuple(settings.PACKET_LENS)
     return packet_sites.env_lists(settings).get(packet or "", ())
+
+
+def _log_domain(settings: Settings, packet: str | None, domain: str) -> str:
+    """A fetched page's domain as a log line may carry it: for a packet
+    job, only when its env list (`_config_domains`) admits it, "" for a
+    site the owner added -- which sites they read says what they care
+    about. Unchanged for a lens job (PACKET_LENS is env-only) and /web."""
+    if packet not in packet_sites.PACKETS:
+        return domain
+    return domain if domain_matches(domain, _config_domains(settings, packet)) else ""
 
 
 async def _quota_used(
@@ -1099,7 +1109,7 @@ async def _distill_into_cards(
         extra={
             "job_id": job.id,
             "clip_id": clip.id,
-            "domain": clip.domain,
+            "domain": _log_domain(settings, job.packet, clip.domain),
             "cards": visible + hidden,
             "dropped": sum(distilled.dropped.values()),
             # A reply that did not parse looks like an empty page in the
@@ -1177,7 +1187,7 @@ async def _crosscheck(
             extra={
                 "job_id": job.id,
                 "clip_id": clip.id,
-                "domain": clip.domain,
+                "domain": _log_domain(settings, job.packet, clip.domain),
                 "cards": len(claims),
                 "supported": checked.count(crosscheck.SUPPORTED),
                 "contradicted": checked.count(crosscheck.CONTRADICTED),

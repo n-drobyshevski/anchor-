@@ -325,8 +325,11 @@ async def handle_callback(
                 now=clock.now_utc(),
             )
         if outcome.code == packets.OK:
+            # `_short`: a toast holds 200 characters, a domain up to 253,
+            # and a toast Telegram refuses would raise after the change
+            # is already committed.
             text = (ADDED_TEXT if parts[1] == packets.TAP_ADD else DISMISSED_TEXT).format(
-                domain=outcome.domain, packet=outcome.packet
+                domain=_short(outcome.domain or ""), packet=outcome.packet
             )
         else:
             text = DECIDE_TEXTS.get(outcome.code, STALE)

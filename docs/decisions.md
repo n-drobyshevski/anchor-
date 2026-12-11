@@ -5351,7 +5351,9 @@ a search. The subscription route searches with the CLI's own
 
 - **Two owners, still one call site.** `TOOL_KEY_OWNER` in
   tests/test_web_search_isolation.py names both modules, and
-  `ALLOWED_SITES` is still only `find_urls`. The provider handing a
+  `ALLOWED_SITES` was then only `find_urls` (it now holds `find_sites`
+  too: see "Packet sites the owner approves", which adds the second,
+  in the same module). The provider handing a
   caller's `web_search` on to the backend is not a new origin: the test
   accepts a pass-through only inside a function whose own `web_search`
   defaults to off.
@@ -5503,8 +5505,13 @@ needs `RESEARCH_ENABLED`).
   parent of such a host (archive.org, googleusercontent.com, google.com)
   is refused too. Every domain goes through the env lists' own
   normaliser (`normalize_packet_domain`: lowercase, no scheme, path or
-  port, a dot) plus: not an IP, valid labels, no wildcard. Checked on the
-  way in and again at the tap.
+  port, a dot) plus: not an IP, valid labels, no wildcard, and not a
+  public suffix (co.uk, com.au, spb.ru, github.io, blogspot.com,
+  netlify.app and the like: a short list, not the whole PSL), whose
+  subdomains are anyone's sites. Google's AMP cache (ampproject.org),
+  Yandex's web cache and 1ft.io are on the proxy list. Checked on the
+  way in, again at the tap, and on every load of the stored additions,
+  so a rule added later drops a site already stored.
 - **Caps.** Every packet at most 30 sites, `guides` at most 5 (its env
   cap); at most 50 open candidates a packet (the least seen go); 3
   «Подобрать сайты» runs a day, one at a time.
@@ -5520,7 +5527,11 @@ needs `RESEARCH_ENABLED`).
   subscription guard and waits for it like a research job
   (SubscriptionBusy → `run_after`, dropped past MAX_DEFER); a second
   sanctioned web-search call site, `find_sites`, sits next to
-  `find_urls`.
+  `find_urls`. On OpenRouter its web plugin gets its own search prompt
+  (answer the request in its JSON format), not research's «одним
+  словом: готово», which would talk the model out of the answer. A run
+  whose job fails for good is failed at once, and a failure after the
+  paid call ends the run rather than retrying (and paying) again.
 - **Two processes, one list.** A job reads its packet from the database
   when it starts and keeps that list for the whole run. The synchronous
   gates (the menu, the idle planner, the messages) read a per-process
@@ -5533,7 +5544,12 @@ needs `RESEARCH_ENABLED`).
 - **Data.** `packet_site`, `packet_candidate` and `site_suggest` are in
   /export and emptied by /delete. Their debug views carry ids, statuses,
   counts and times, never a domain or a packet (domains hint at what the
-  owner reads). Logs carry codes and counts, never a domain.
+  owner reads). Logs carry codes and counts, never a domain the owner
+  added: a fetched page's line («clip distilled») names its domain only
+  when the packet's env list admits it.
+- **Buttons.** The «➕» buttons ride only on a `no_results_filtered`
+  line, the one whose text points at them; other empty searches keep
+  their candidates in the lists silently.
 
 **Wrong if:** a site joins a packet without a tap, a proxy or archive
 host (or its parent) passes the check, «Подобрать сайты» sends anything

@@ -260,6 +260,14 @@ def validate(payload: Mapping) -> Validated:
 
 
 def parse_json(raw) -> dict | None:
+    """The reply as a JSON object, or None. One markdown fence around it
+    is tolerated: with LLM_STRUCTURED_OUTPUTS off nothing holds an
+    OpenRouter model to bare JSON, and a fenced object is still the
+    answer asked for."""
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped.startswith("```") and stripped.endswith("```") and "\n" in stripped:
+            raw = stripped[stripped.index("\n") + 1:-3]
     try:
         payload = json.loads(raw)
     except (json.JSONDecodeError, TypeError):
@@ -421,7 +429,10 @@ async def run_site_suggest(
     `SubscriptionBusy` propagates with the run still `queued` (the
     worker defers it, or `drop_busy` ends it). Another provider error
     fails it with the provider's code (`provider_code`), unpaid. A reply
-    that does not parse fails it as PARSE_FAIL, its cost kept."""
+    that does not parse fails it as PARSE_FAIL, its cost kept; anything
+    else going wrong after the call (storing the candidates) fails it as
+    INTERRUPTED, its cost kept, rather than raising into a retry that
+    would pay for the call again."""
     run = await session.get(SiteSuggest, suggest_id)
     if run is None:
         return SiteOutcome(suggest_id=suggest_id, status="failed", error_code=NOT_FOUND)
@@ -451,6 +462,29 @@ async def run_site_suggest(
     _ledger(session, settings, clock, timezone, run, response)
     await session.commit()
 
+    try:
+        return await _store(session, settings, clock, run, response)
+    except Exception as exc:  # noqa: BLE001 - paid for: end the run, never retry the call
+        # The call is paid and its spend committed. Raising would let the
+        # worker retry the job, paying for the call again, and leave the
+        # run `queued` (every tap «Уже подбираю») until it went stale.
+        await session.rollback()
+        run = await session.get(SiteSuggest, suggest_id)
+        if run is None or run.status != "queued":
+            return SiteOutcome(suggest_id=suggest_id, status="failed", error_code=NOT_FOUND)
+        logger.warning(
+            "site suggest store failed",
+            extra={"site_suggest_id": run.id, "event": type(exc).__name__},
+        )
+        return await _fail(session, clock, run, INTERRUPTED)
+
+
+async def _store(
+    session: AsyncSession, settings: Settings, clock: Clock, run: SiteSuggest, response
+) -> SiteOutcome:
+    """A paid run's reply: parsed, validated, its survivors stored as
+    candidates and the run `done`, in one commit; PARSE_FAIL when it
+    does not parse."""
     payload = parse_json(response.text)
     if payload is None or not isinstance(payload.get("sites"), list):
         logger.warning(
@@ -487,6 +521,19 @@ async def run_site_suggest(
         proposed=checked.proposed,
         dropped=checked.dropped,
     )
+
+
+async def fail_interrupted(session: AsyncSession, clock: Clock, suggest_id: int) -> SiteOutcome:
+    """A run whose job failed for good (app/worker.py, retries spent on
+    an unexpected error): `failed:interrupted` now, so «Подобрать сайты»
+    works again at once rather than answering «Уже подбираю» until
+    QUEUED_STALE. A run already finished is left alone."""
+    run = await session.get(SiteSuggest, suggest_id)
+    if run is None:
+        return SiteOutcome(suggest_id=suggest_id, status="failed", error_code=NOT_FOUND)
+    if run.status != "queued":
+        return SiteOutcome(suggest_id=run.id, status=run.status, error_code=run.error_code)
+    return await _fail(session, clock, run, INTERRUPTED)
 
 
 async def drop_busy(session: AsyncSession, clock: Clock, suggest_id: int) -> SiteOutcome:
@@ -582,6 +629,7 @@ __all__ = [
     "drop_busy",
     "enabled",
     "enqueue_site_suggest",
+    "fail_interrupted",
     "mark_sent",
     "parse_json",
     "prompt",

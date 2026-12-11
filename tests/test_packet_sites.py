@@ -136,7 +136,8 @@ def test_anything_else_is_invalid(raw):
         "board-example.translate.goog", "translate.goog", "translate.google.com",
         "translate.google.co.uk", "google.com", "google.fr", "webcache.google.de",
         "translate.yandex.ru", "yandex.ru", "r.jina.ai", "jina.ai", "12ft.io", "ghostarchive.org",
-        "WEB.ARCHIVE.ORG",
+        "WEB.ARCHIVE.ORG", "ampproject.org", "cdn.ampproject.org", "board-example.cdn.ampproject.org",
+        "ampproject.net", "yandexwebcache.net", "1ft.io",
     ],
 )
 def test_a_site_that_serves_copies_of_others_or_its_parent_is_refused(raw):
@@ -150,6 +151,42 @@ def test_a_site_that_serves_copies_of_others_or_its_parent_is_refused(raw):
 def test_ordinary_sites_are_not_proxies(raw):
     assert not packets.is_proxy(raw)
     assert packets.check_domain(raw)[1] == packets.OK
+
+
+@pytest.mark.parametrize(
+    "raw", ["co.uk", "com.au", "org.ru", "github.io", "GitHub.IO.", "blogspot.com", "netlify.app",
+            "pages.dev", "spb.ru", "narod.ru"],
+)
+def test_a_public_suffix_is_not_a_site(raw):
+    """Admitting one would admit every site under it (`domain_matches`
+    takes subdomains), attacker pages included."""
+    assert packets.check_domain(raw) == (None, packets.INVALID)
+
+
+@pytest.mark.parametrize(
+    "raw", ["forum.co.uk", "board.github.io", "forum.spb.ru", "web.de", "board.com.au"]
+)
+def test_a_site_under_a_public_suffix_is_one_site(raw):
+    assert packets.check_domain(raw) == (raw, packets.OK)
+
+
+def test_a_candidate_never_becomes_a_public_suffix():
+    assert packets.candidate_domain("www.co.uk") is None
+    assert packets.candidate_domain("www.board.github.io") == "board.github.io"
+
+
+async def test_a_stored_addition_a_later_rule_refuses_stops_counting(sessionmaker):
+    """`load_words` re-checks every stored `add` row: a proxy or public
+    suffix stored before its rule existed is not in any list, the job's
+    own included."""
+    settings = _settings()
+    async with sessionmaker() as session:
+        for domain in ("board.example", "cdn.ampproject.org", "github.io"):
+            session.add(PacketSite(packet="forums", domain=domain, action="add"))
+        await session.commit()
+    lists = await _effective(sessionmaker, settings)
+    assert lists["forums"] == ("reddit.com", "board.example")
+    assert packets.current(settings)["forums"] == ("reddit.com", "board.example")
 
 
 def test_a_candidate_is_the_site_behind_its_www_or_mobile_door():
@@ -516,3 +553,43 @@ async def test_no_log_line_names_a_domain(sessionmaker, clock, caplog, monkeypat
     rendered = caplog.text + " ".join(str(r.__dict__) for r in caplog.records)
     for domain in ("secretsite", "hiddenforum", "quietboard", "archive.org"):
         assert domain not in rendered
+
+
+async def test_a_page_read_from_an_added_site_is_logged_without_its_domain(
+    sessionmaker, clock, caplog, monkeypatch
+):
+    """The fetch-and-distill path, not only a filtered search: «clip
+    distilled» names an env site, never one the owner added."""
+    monkeypatch.setattr(logging.getLogger("app.research.jobs"), "disabled", False)
+    caplog.set_level(logging.DEBUG)
+    settings = _settings()
+    await _add(sessionmaker, settings, "secretboard.example")
+    payload = '{"cards": [{"kind": "technique", "text": "Совет.", "quote": "%s", "risk": "low"}]}' % SENTENCE
+
+    def fetcher_for(domain):
+        async def fetcher(raw_url, **kwargs):
+            body = " ".join([SENTENCE] * 3)
+            return Clip(url=raw_url, domain=domain, title="t", text=body,
+                        text_sha256=hashlib.sha256(body.encode()).hexdigest(), http_status=200)
+        return fetcher
+
+    for url, domain in (("https://secretboard.example/t/1", "secretboard.example"),
+                        ("https://reddit.com/r/sleep/1", "reddit.com")):
+        caplog.clear()
+        outcome = await _study(sessionmaker, clock, settings, _Search(sessionmaker, urls=(url,)),
+                               fetcher_for(domain), FakeLLMProvider(text=payload))
+        assert outcome.status == "done", outcome
+        (distilled,) = [r for r in caplog.records if r.getMessage() == "clip distilled"]
+        rendered = caplog.text + " ".join(str(r.__dict__) for r in caplog.records)
+        if domain == "reddit.com":
+            assert distilled.domain == "reddit.com"
+        else:
+            assert distilled.domain == ""
+            assert "secretboard" not in rendered
+
+
+def test_a_log_names_only_an_env_domain_of_a_packet_job():
+    settings = _settings()
+    assert jobs._log_domain(settings, "forums", "old.reddit.com") == "old.reddit.com"
+    assert jobs._log_domain(settings, "forums", "board.example") == ""
+    assert jobs._log_domain(settings, None, "board.example") == "board.example"

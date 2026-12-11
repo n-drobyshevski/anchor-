@@ -142,6 +142,33 @@ async def test_a_filtered_search_sends_its_line_with_the_top_three_candidates(se
     assert rows[-1][0].callback_data == "ps:l:forums"
 
 
+@pytest.mark.parametrize("code", [search.NO_RESULTS_PROVIDER, search.NO_RESULTS_RECENT])
+async def test_only_a_filtered_search_carries_the_buttons(sessionmaker, monkeypatch, code):
+    """Another empty search may have kept candidates too; its line does not
+    point at buttons, so it gets none (they wait in the lists)."""
+    await _user(sessionmaker)
+    settings = _settings()
+
+    async def fake_find_urls(provider, **kwargs):
+        usage = LLMUsage(input_tokens=1, cached_tokens=0, output_tokens=1, cost_usd=decimal.Decimal("0.001"))
+        response = LLMResponse(text="", usage=usage, model="fake", citations=(Citation(url="https://one.example/"),))
+        return search.SearchOutcome(urls=(), error_code=code, responses=(response,))
+
+    monkeypatch.setattr(search, "find_urls", fake_find_urls)
+    clock = FrozenClock(NOW)
+    async with sessionmaker() as session:
+        await jobs.enqueue_study(session, settings, clock, timezone=PARIS, packet="forums", topic="сон")
+        await session.commit()
+    bot, fake = make_bot()
+    provider = FakeLLMProvider()
+    assert await process_one_job(sessionmaker, settings, provider, clock, bot, provider, provider)
+    (message,) = fake.sent
+    assert message.reply_markup is None
+    assert "кнопками ниже" not in message.text
+    async with sessionmaker() as session:
+        assert [c.domain for c in await packets.open_candidates(session, "forums")] == ["one.example"]
+
+
 async def test_with_the_switch_off_the_line_is_todays_and_has_no_buttons(sessionmaker, monkeypatch):
     await _user(sessionmaker)
     settings = _settings(RESEARCH_SOURCES_ENABLED=False)
@@ -257,3 +284,18 @@ def test_without_keeps_the_other_buttons():
     assert [[b.callback_data for b in row] for row in left.inline_keyboard] == [
         ["ps:a:12:abcdef"], ["ps:l:forums"],
     ]
+
+
+async def test_a_very_long_domain_still_fits_the_toast(sessionmaker):
+    """Telegram refuses a toast over 200 characters; a domain may be 253."""
+    settings = _settings()
+    long_domain = ".".join(["a" * 60, "b" * 60, "c" * 60, "d" * 40, "example"])
+    assert packets.check_domain(long_domain) == (long_domain, packets.OK)
+    first, second = await _candidates(sessionmaker, settings, long_domain, "two." + long_domain[:-12] + ".example")
+    bot, fake = make_bot()
+    await _tap(sessionmaker, bot, settings, f"ps:a:{first.id}:{first.epoch}")
+    await _tap(sessionmaker, bot, settings, f"ps:x:{second.id}:{second.epoch}")
+    assert [len(a.text) <= 200 for a in fake.answered[-2:]] == [True, True]
+    assert fake.answered[-2].text.startswith("Добавил " + "a" * 39 + "…")
+    async with sessionmaker() as session:
+        assert long_domain in (await packets.effective(session, settings))["forums"]

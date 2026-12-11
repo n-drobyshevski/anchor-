@@ -154,6 +154,7 @@ from app.research import jobs as research_jobs
 from app.research.jobs import RESEARCH, build_research_provider, run_research_job
 from app.research.sweeps import RESEARCH_SWEEP, run_daily_sweep
 from app.research.suggest import INTEREST_SUGGEST, run_batch as run_suggest_batch
+from app.research import search as research_search
 from app.research import site_suggest
 from app.tg import packet_sites as packet_sites_ui
 from app.tg import interests as interests_ui
@@ -383,10 +384,14 @@ async def _run_job(
             user_state = await get_state(session)
             # Packet sites (app/core/packets.py): a search whose pages
             # were all off the list kept their sites as candidates; the
-            # three most seen ride on the failure line as «➕» buttons.
+            # three most seen ride on the failure line as «➕» buttons --
+            # on that failure only, the one whose text points at them
+            # (a search that found nothing new, or nothing at all, keeps
+            # its candidates in the lists without saying so).
             offer = None
             if (
-                outcome.candidates > 0
+                outcome.error_code == research_search.NO_RESULTS_FILTERED
+                and outcome.candidates > 0
                 and outcome.packet in packet_sites.PACKETS
                 and packet_sites.writable(settings)
             ):
@@ -767,6 +772,12 @@ async def process_one_job(
                 if bot is not None:
                     user_state = await get_state(session)
                     await bot.send_message(chat_id=user_state.chat_id, text=WRITE_ABANDONED_NOTICE)
+            # A «Подобрать сайты» run whose job is gone for good: failed
+            # now, so the button works again at once (not «Уже подбираю»
+            # until site_suggest.QUEUED_STALE); its one message goes out
+            # with the next heartbeat's send.
+            if terminal and kind == site_suggest.SITE_SUGGEST:
+                await site_suggest.fail_interrupted(session, clock, payload["suggest_id"])
         logger.warning(
             "job failed",
             extra={

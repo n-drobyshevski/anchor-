@@ -183,6 +183,85 @@ async def test_a_structured_searched_call_keeps_its_answer_and_needs_one():
         )
 
 
+# --- the OpenRouter route ---------------------------------------------------------------------
+
+
+class _CapturingCompletions:
+    def __init__(self, content: str):
+        self.content = content
+        self.kwargs: dict = {}
+
+    async def create(self, **kwargs):
+        from openai.types.chat import ChatCompletion
+
+        self.kwargs = kwargs
+        return ChatCompletion.construct(
+            id="gen-x", created=1, model="m", object="chat.completion",
+            choices=[{"index": 0, "finish_reason": "stop",
+                      "message": {"role": "assistant", "content": self.content}}],
+            usage={"prompt_tokens": 10, "completion_tokens": 5},
+        )
+
+
+class _CapturingClient:
+    def __init__(self, content: str):
+        self.chat = type("_Chat", (), {"completions": _CapturingCompletions(content)})()
+
+
+def _openrouter(content: str, *, structured: bool = True) -> tuple[OpenRouterProvider, _CapturingClient]:
+    client = _CapturingClient(content)
+    provider = OpenRouterProvider(
+        api_key="k", model="google/gemini-test", max_tokens=400, temperature=0.0,
+        data_collection="deny", client=client, structured_outputs=structured,
+    )
+    return provider, client
+
+
+@pytest.mark.parametrize("structured", [True, False])
+async def test_on_openrouter_the_search_prompt_asks_for_the_answer_not_one_word(sessionmaker, structured):
+    """The research role on OpenRouter (RESEARCH_MODEL empty or not
+    `claude-sub/`): the web plugin's search_prompt must not tell the
+    model to answer «готово», which would empty or break the answer this
+    call exists for -- with the schema on or off."""
+    from app.llm import openrouter
+
+    await _seed(sessionmaker, "бессонница")
+    settings = _settings()
+    run = await _enqueue(sessionmaker, settings)
+    reply = json.dumps(_reply(("board.example", "Форум о сне.")), ensure_ascii=False)
+    provider, client = _openrouter(reply if structured else f"```json\n{reply}\n```", structured=structured)
+
+    outcome = await _run(sessionmaker, settings, provider, run.suggest_id)
+
+    kwargs = client.chat.completions.kwargs
+    (plugin,) = kwargs["extra_body"]["plugins"]
+    assert plugin["search_prompt"] == openrouter.SCHEMA_SEARCH_PROMPT
+    assert "готово" not in plugin["search_prompt"]
+    assert ("response_format" in kwargs) is structured
+    assert (outcome.status, outcome.stored) == ("done", 1)
+    assert [c[0] for c in await _candidates(sessionmaker)] == ["board.example"]
+
+
+async def test_a_plain_searched_call_keeps_its_one_word_prompt():
+    from app.llm import openrouter
+    from app.llm.provider import LLMMessage as Message
+
+    provider, client = _openrouter("готово")
+    response = await provider.complete(
+        [Message("user", "u")], conversation_id="anchor-research-1", web_search=WebSearch()
+    )
+    (plugin,) = client.chat.completions.kwargs["extra_body"]["plugins"]
+    assert plugin["search_prompt"] == openrouter.RESEARCH_SEARCH_PROMPT
+    assert response.text == ""
+
+
+def test_a_fenced_reply_parses_and_anything_else_does_not():
+    assert site_suggest.parse_json('```json\n{"sites": []}\n```') == {"sites": []}
+    assert site_suggest.parse_json('{"sites": []}') == {"sites": []}
+    assert site_suggest.parse_json("готово") is None
+    assert site_suggest.parse_json("```") is None
+
+
 # --- validation ----------------------------------------------------------------------------
 
 
@@ -354,3 +433,61 @@ async def test_logs_name_no_domain_and_no_topic(sessionmaker, caplog, monkeypatc
     rendered = caplog.text + " ".join(str(r.__dict__) for r in caplog.records)
     assert "hiddenboard" not in rendered and "секретная" not in rendered
     assert any(getattr(r, "site_suggest_id", None) == run.suggest_id for r in caplog.records)
+
+
+# --- a run that breaks -----------------------------------------------------------------------
+
+
+async def test_a_failure_after_the_paid_call_ends_the_run_and_is_not_retried(sessionmaker, monkeypatch):
+    """Storing the candidates fails: the run is `failed:interrupted` with
+    its one spend row, nothing raises into the worker's retry (which
+    would pay for the call again), and the button works again."""
+    await _seed(sessionmaker, "бессонница")
+    settings = _settings()
+    run = await _enqueue(sessionmaker, settings)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(packets, "add_suggested", broken)
+    query = FakeQuery(_searched(_reply(("board.example", "Форум о сне."))))
+    outcome = await _run(sessionmaker, settings, _sub_provider(query), run.suggest_id)
+
+    assert (outcome.status, outcome.error_code) == ("failed", site_suggest.INTERRUPTED)
+    async with sessionmaker() as session:
+        ledger = (await session.execute(select(SpendLedger))).scalars().all()
+        row = await session.get(SiteSuggest, run.suggest_id)
+    assert len(ledger) == 1 and row.status == "failed"
+    assert await _candidates(sessionmaker) == []
+    assert (await _enqueue(sessionmaker, settings)).refusal is None
+
+
+async def test_a_job_that_fails_for_good_fails_its_run_at_once(sessionmaker, monkeypatch):
+    """An unexpected error every attempt: when the worker gives the job
+    up, the run is `failed:interrupted` then and there, not `queued`
+    («Уже подбираю») until QUEUED_STALE."""
+    from app.db.queue import MAX_ATTEMPTS
+
+    await _seed(sessionmaker, "бессонница")
+    settings = _settings()
+    run = await _enqueue(sessionmaker, settings)
+    calls = 0
+
+    async def broken(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(site_suggest, "run_site_suggest", broken)
+    provider = _sub_provider(FakeQuery())
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        assert await process_one_job(sessionmaker, settings, provider, FrozenClock(NOW), None, None, provider)
+        async with sessionmaker() as session:
+            status = (await session.get(SiteSuggest, run.suggest_id)).status
+        assert status == ("failed" if attempt == MAX_ATTEMPTS else "queued")
+    assert calls == MAX_ATTEMPTS
+    async with sessionmaker() as session:
+        row = await session.get(SiteSuggest, run.suggest_id)
+        job = (await session.execute(select(Job))).scalar_one()
+    assert (row.error_code, job.status) == (site_suggest.INTERRUPTED, "failed")
+    assert (await _enqueue(sessionmaker, settings)).refusal is None
