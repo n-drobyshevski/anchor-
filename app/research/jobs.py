@@ -88,6 +88,10 @@ verbatim, kept as `kind='web'` cards. Only the question leaves for the
 search provider. The answer goes out as its own message once the job
 is done (app/tg/web_search.py, from app/worker.py), held like a report
 by quiet hours and a pause, and marked with the job's `offered_at`.
+With WEB_AUTO_ENABLED, chat may queue the same job on its own
+(app/core/web_auto.py): `auto=True`, counted against WEB_AUTO_PER_DAY
+and never against /web's allowance (`_web_quota_used` matches the flag
+both ways, as `_quota_used` matches `manual`).
 
 **Why no safety_events row.** `app/core/extract.py` records one on
 every run of its own job, and this module's docstring template asked
@@ -573,31 +577,55 @@ def web_enabled(settings: Settings) -> bool:
     return settings.RESEARCH_ENABLED and settings.WEB_SEARCH_ENABLED
 
 
-async def _web_quota_used(session: AsyncSession, local_date) -> int:
+def web_auto_enabled(settings: Settings) -> bool:
+    """The search chat starts on its own (app/core/web_auto.py): its own
+    switch on top of /web's two."""
+    return web_enabled(settings) and settings.WEB_AUTO_ENABLED
+
+
+async def _web_quota_used(session: AsyncSession, local_date, *, auto: bool = False) -> int:
+    """Today's web jobs, /web's (`auto` false) or chat's own (`auto`
+    true). Matched both ways, as `_quota_used` matches `manual`: neither
+    side spends the other's allowance."""
     result = await session.execute(
         select(func.count())
         .select_from(StudyJob)
-        .where(StudyJob.kind == WEB, StudyJob.local_date == local_date)
+        .where(
+            StudyJob.kind == WEB,
+            StudyJob.local_date == local_date,
+            StudyJob.auto.is_(auto),
+        )
     )
     return result.scalar_one()
 
 
-async def web_used_today(session: AsyncSession, local_date) -> int:
-    """Today's /web questions, against WEB_SEARCH_PER_DAY, for display."""
-    return await _web_quota_used(session, local_date)
+async def web_used_today(session: AsyncSession, local_date, *, auto: bool = False) -> int:
+    """Today's /web questions, against WEB_SEARCH_PER_DAY, for display;
+    with `auto`, the searches chat started, against WEB_AUTO_PER_DAY."""
+    return await _web_quota_used(session, local_date, auto=auto)
 
 
 async def web_refusal(
-    session: AsyncSession, settings: Settings, clock: Clock, *, timezone: str, query: str
+    session: AsyncSession,
+    settings: Settings,
+    clock: Clock,
+    *,
+    timezone: str,
+    query: str,
+    auto: bool = False,
 ) -> str | None:
     """Why a /web question would be refused now, or None: `DISABLED`,
     `EMPTY_TOPIC`, `TOPIC_TOO_LONG` (the question goes in `query`, under
     its 200-character cap), `QUOTA` (WEB_SEARCH_PER_DAY), `CAP`.
 
+    With `auto`, the same for a search chat started on its own
+    (app/core/web_auto.py): WEB_AUTO_ENABLED as well, and its own quota,
+    WEB_AUTO_PER_DAY.
+
     Asked before the question's welfare check (app/tg/web_search.py), so
     a question that would be refused anyway costs no classifier call;
     `enqueue_web` asks again, since the check runs in between."""
-    if not web_enabled(settings):
+    if not (web_auto_enabled(settings) if auto else web_enabled(settings)):
         return DISABLED
     query = query.strip()
     if not query:
@@ -605,7 +633,8 @@ async def web_refusal(
     if len(query) > QUERY_MAX:
         return TOPIC_TOO_LONG
     local_date = clock_module.local_date(clock, timezone)
-    if await _web_quota_used(session, local_date) >= settings.WEB_SEARCH_PER_DAY:
+    allowance = settings.WEB_AUTO_PER_DAY if auto else settings.WEB_SEARCH_PER_DAY
+    if await _web_quota_used(session, local_date, auto=auto) >= allowance:
         return QUOTA
     if await check_cap(session, settings, clock, timezone):
         return CAP
@@ -626,7 +655,13 @@ class WebRun:
 
 
 async def enqueue_web(
-    session: AsyncSession, settings: Settings, clock: Clock, *, timezone: str, query: str
+    session: AsyncSession,
+    settings: Settings,
+    clock: Clock,
+    *,
+    timezone: str,
+    query: str,
+    auto: bool = False,
 ) -> WebRun:
     """Queue a /web job for `query`, or refuse it.
 
@@ -638,11 +673,15 @@ async def enqueue_web(
     instead, since the worker would drop the job at that point anyway.
 
     The job is `kind='web'`, its question in `query`, no packet (any
-    public site may answer: `_run_web`). One commit for the job and its
-    queue row (`enqueue_job`'s). Logs the job id only, never the
-    question.
+    public site may answer: `_run_web`). `auto` marks a search chat
+    started on its own (app/core/web_auto.py), which counts against
+    WEB_AUTO_PER_DAY and not /web's allowance; the job is the same. One
+    commit for the job and its queue row (`enqueue_job`'s). Logs the
+    job id only, never the question.
     """
-    refusal = await web_refusal(session, settings, clock, timezone=timezone, query=query)
+    refusal = await web_refusal(
+        session, settings, clock, timezone=timezone, query=query, auto=auto
+    )
     if refusal is not None:
         return WebRun(refusal=refusal)
 
@@ -653,7 +692,9 @@ async def enqueue_web(
             return WebRun(refusal=SUB_BUSY, wait_until=wait_until)
 
     local_date = clock_module.local_date(clock, timezone)
-    job = StudyJob(kind=WEB, status="queued", query=query.strip(), local_date=local_date)
+    job = StudyJob(
+        kind=WEB, status="queued", query=query.strip(), local_date=local_date, auto=auto
+    )
     session.add(job)
     await session.flush()  # need job.id before enqueue_job's own commit
     await enqueue_job(
@@ -1676,13 +1717,17 @@ class WebSentence:
 @dataclass(frozen=True)
 class WebAnswer:
     """A finished /web job whose message has not gone out: its outcome,
-    its visible sentences in order and how many were hidden."""
+    its visible sentences in order and how many were hidden. `auto` is a
+    search chat started on its own, whose message names its `query`
+    (the user did not type it as one)."""
 
     job_id: int
     status: str
     error_code: str | None
     sentences: tuple[WebSentence, ...]
     hidden: int
+    auto: bool = False
+    query: str | None = None
 
 
 async def web_answer(session: AsyncSession, job_id: int) -> WebAnswer | None:
@@ -1706,6 +1751,8 @@ async def web_answer(session: AsyncSession, job_id: int) -> WebAnswer | None:
             if card.status != "hidden"
         ),
         hidden=sum(1 for card in cards if card.status == "hidden"),
+        auto=job.auto,
+        query=job.query,
     )
 
 

@@ -1213,6 +1213,11 @@ class StudyJob(Base):
     there is no packet, since any public site may be read, as for
     /read. Its own daily quota, `WEB_SEARCH_PER_DAY`. `offered_at` is
     when its answer (or the line saying why there is none) went out.
+    `auto` marks a web job chat started on its own (app/core/web_auto.py,
+    behind WEB_AUTO_ENABLED): the same job, counted against its own
+    quota, `WEB_AUTO_PER_DAY`, and never against /web's; the quota
+    helpers filter on it both ways, as on `manual`. Only a web job can
+    be auto (`ck_study_job_auto`).
     """
 
     __tablename__ = "study_job"
@@ -1246,10 +1251,14 @@ class StudyJob(Base):
     manual: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    auto: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
     __table_args__ = (
         CheckConstraint("kind in ('study', 'read', 'web')", name="ck_study_job_kind"),
         CheckConstraint("not manual or kind = 'study'", name="ck_study_job_manual"),
+        CheckConstraint("not auto or kind = 'web'", name="ck_study_job_auto"),
         CheckConstraint(
             "lens_gap_id is null or (kind = 'study' and packet = 'lens')",
             name="ck_study_job_lens",

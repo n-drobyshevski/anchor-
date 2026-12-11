@@ -900,6 +900,15 @@ class Settings(BaseSettings):
     # Questions per local day, its own allowance beside /study's and
     # /read's: a /web is a search, two fetches and one distill.
     WEB_SEARCH_PER_DAY: int = 5
+    # Chat may start the same search on its own (app/core/web_auto.py):
+    # a detector on the research role reads the latest message alone and
+    # says whether it asks for something to look up, and with what
+    # query. The answer comes as its own «🔎» message after the reply;
+    # the persona never sees it and never gets a tool. Needs the two
+    # switches above too. Off by default.
+    WEB_AUTO_ENABLED: bool = False
+    # Searches chat may start per local day, apart from /web's allowance.
+    WEB_AUTO_PER_DAY: int = 3
 
     # --- Grok access (docs/grok-access.md) ---
     #
@@ -1630,6 +1639,7 @@ GARDEN_MAX_TOKENS_RANGE = (1000, 8000)
 INTEREST_SUGGEST_MAX_RANGE = (1, 8)
 INTEREST_SUGGEST_PER_DAY_RANGE = (0, 10)
 WEB_SEARCH_PER_DAY_RANGE = (0, 50)
+WEB_AUTO_PER_DAY_RANGE = (0, 20)
 INTEREST_SUGGEST_MAX_CHARS_RANGE = (2000, 20000)
 INTEREST_SUGGEST_MAX_TOKENS_RANGE = (500, 4000)
 # A distill's output cap: under 1000 tokens six cards do not fit; over
@@ -1918,6 +1928,7 @@ def check_vault_settings(settings: Settings) -> None:
         ("RESEARCH_DISTILL_MAX_TOKENS", RESEARCH_DISTILL_MAX_TOKENS_RANGE),
         ("INTEREST_SUGGEST_PER_DAY", INTEREST_SUGGEST_PER_DAY_RANGE),
         ("WEB_SEARCH_PER_DAY", WEB_SEARCH_PER_DAY_RANGE),
+        ("WEB_AUTO_PER_DAY", WEB_AUTO_PER_DAY_RANGE),
         ("INTEREST_SUGGEST_MAX", INTEREST_SUGGEST_MAX_RANGE),
         ("INTEREST_SUGGEST_MAX_CHARS", INTEREST_SUGGEST_MAX_CHARS_RANGE),
         ("INTEREST_SUGGEST_MAX_TOKENS", INTEREST_SUGGEST_MAX_TOKENS_RANGE),

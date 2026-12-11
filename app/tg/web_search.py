@@ -39,6 +39,10 @@ stored as an out-of-character canned row, so it stays out of the
 persona transcript, the extractor and the summaries, and goes in
 /export. The job's `offered_at` says it went out.
 
+A web job chat started on its own (app/core/web_auto.py, behind
+WEB_AUTO_ENABLED) is answered the same way, from the same place; its
+message opens with the query it searched.
+
 **«Сохранить карточкой»** (`ws:s:<job_id>`) adopts the answer's
 sentences through the ordinary adopt path (app/core/cards.py): one
 `technique` memory each, deduplicated, audited, a hidden one never.
@@ -95,6 +99,9 @@ SOURCES = "Источники:"
 NOTHING = f"{ANSWER_MARK} Ничего надёжного не нашлось."
 HIDDEN_NOTE = "Часть ответа скрыта: она касается здоровья или рисков."
 HIDDEN_ALL = f"{ANSWER_MARK} Ответ касается здоровья или рисков — не показываю его."
+# A search chat started on its own (app/core/web_auto.py): the message
+# names the query, since the user did not type it as one.
+AUTO_HEAD = "Поиск в сети по твоему сообщению: «{query}»."
 FAILED = f"{ANSWER_MARK} " + research_ui.FAILED_TEXT
 
 SAVE_LABEL = "💾 Сохранить карточкой"
@@ -251,7 +258,17 @@ def answer_text(answer: research_jobs.WebAnswer) -> str:
     listed, numbered in the order they are first cited.
 
     A job that failed says why, in research's words (never the raw
-    code); one that found nothing, or nothing safe to show, says that."""
+    code); one that found nothing, or nothing safe to show, says that.
+    A search chat started on its own opens with the query it searched
+    (`AUTO_HEAD`)."""
+    text = _answer_body(answer)
+    if answer.auto and answer.query:
+        head = f"{ANSWER_MARK} " + AUTO_HEAD.format(query=answer.query)
+        text = head + "\n\n" + text.removeprefix(f"{ANSWER_MARK} ")
+    return text
+
+
+def _answer_body(answer: research_jobs.WebAnswer) -> str:
     if answer.status != "done":
         if answer.error_code in research_ui.SUBSCRIPTION_RU:
             return f"{ANSWER_MARK} " + research_ui.subscription_notice(answer.error_code)

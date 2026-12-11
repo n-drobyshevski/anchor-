@@ -111,6 +111,12 @@ Milestone 4a (2026-09) removed it: it reached the tree without a plan
 behind it (see README's former "Hardening H3" section), and a real
 research path -- explicit, budgeted, logged -- belongs in
 app/research/ instead of as a raw plugin on a persona turn.
+
+S2 keeps it that way. With WEB_AUTO_ENABLED, a turn may *start* a web
+search (app/core/web_auto.py), but only through a separate single-shot
+detector that reads the user's latest message alone, and only as /web's
+own job, after the reply is delivered. The persona's call still gets no
+tool, and the answer goes out as its own out-of-character message.
 """
 
 from __future__ import annotations
@@ -134,7 +140,7 @@ from app.core import boundaries, safety_events, welfare_terms
 from app.core import attention, callbacks
 from app.core.clock import Clock
 from app.core.outbound import cancel_outbound, record_welfare
-from app.core import checkin, memory, orders, welfare, welfare_shadow
+from app.core import checkin, memory, orders, web_auto, welfare, welfare_shadow
 from app.core import persona_context as persona_context_module
 from app.core.prompt import build_messages, build_neutral_messages, persona_path_for
 from app.core.scene import bump_message_count, ensure_open_scene, recent_summaries
@@ -797,6 +803,52 @@ async def run(
     safety_provider: LLMProvider | None = None,
     welfare_decider: DecisionProvider | None = None,
 ) -> None:
+    """Run one idempotent chat turn (`_run_turn`).
+
+    The wrapper exists for the web-search detector (app/core/web_auto.py),
+    which the turn starts beside the persona's call and reads only after
+    the reply is delivered: whichever way the turn ends -- a welfare
+    turn, a failed or refused reply, an exception -- a detector it never
+    read is dropped here, cancelled if still running, ledgered if it came
+    back.
+    """
+    detection = web_auto.Detection()
+    try:
+        await _run_turn(
+            sessionmaker,
+            bot,
+            settings,
+            provider,
+            clock=clock,
+            chat_id=chat_id,
+            update_id=update_id,
+            user_text=user_text,
+            kind=kind,
+            extra_flags=extra_flags,
+            safety_provider=safety_provider,
+            welfare_decider=welfare_decider,
+            detection=detection,
+        )
+    finally:
+        await detection.drop(sessionmaker, settings, clock)
+
+
+async def _run_turn(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    bot: Bot,
+    settings: Settings,
+    provider: LLMProvider,
+    *,
+    clock: Clock,
+    chat_id: int,
+    update_id: int,
+    user_text: str,
+    kind: str,
+    extra_flags: list[str] | None,
+    safety_provider: LLMProvider | None,
+    welfare_decider: DecisionProvider | None,
+    detection: web_auto.Detection,
+) -> None:
     """Run one idempotent chat turn. See module and plan sections 7/8 docs.
 
     1d reorders the top of this function: pause.match() is computed and
@@ -1115,6 +1167,30 @@ async def run(
             and planner_active
             and planner_intent.prefilter_hit(user_text)
         )
+        # S2: the web-search detector (app/core/web_auto.py) -- the same
+        # gate as welfare, no pause word of either level, an ordinary
+        # chat message (never a check-in's synthetic line), the switches,
+        # the prefilter and room left in today's quota. It sees the
+        # user's latest message alone and runs as a task beside this
+        # turn's calls, never in front of the reply: read after delivery,
+        # below, or dropped by run() when the turn ends early.
+        if (
+            run_welfare
+            and level is None
+            and kind == CHAT_KIND
+            and web_auto.wanted(settings, user_text)
+        ):
+            async with sessionmaker() as session:
+                room = await web_auto.has_room(
+                    session, settings, clock, timezone=user_state.timezone
+                )
+            if room:
+                detection.start(
+                    web_auto.research_provider(settings, safety_provider),
+                    settings,
+                    user_text=user_text,
+                    timezone=user_state.timezone,
+                )
         welfare_context = []
         intent_result: planner_intent.IntentResult | None = None
         intent_response = None
@@ -1437,3 +1513,21 @@ async def run(
                 action_id=action_id,
                 timezone=user_state.timezone,
             )
+
+    # S2: the detector started beside this turn (app/core/web_auto.py),
+    # read only now, with the reply delivered. A search it asks for is
+    # /web's own job; its answer comes later as a message of its own
+    # («🔎»), stored out of character -- it never reaches the persona,
+    # in this turn or any later one.
+    if detection.started:
+        await web_auto.after_reply(
+            sessionmaker,
+            bot,
+            settings,
+            clock,
+            detection=detection,
+            chat_id=chat_id,
+            timezone=user_state.timezone,
+            update_id=update_id,
+            welfare_outcome=welfare_outcome,
+        )

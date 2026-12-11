@@ -134,7 +134,7 @@ async def test_the_card_view_shows_the_cross_check_verdict_but_not_its_quote(ses
 async def test_the_job_view_shows_the_manual_flag_but_not_the_topic(sessionmaker):
     async with sessionmaker() as session:
         columns = (await _debug_columns(session))["study_job"]
-    assert "manual" in columns
+    assert {"manual", "auto"} <= columns
     assert not {"packet", "query"} & columns
 
 
