@@ -29,6 +29,14 @@ answer is re-filtered in code regardless (plan section 2: "code
 ignores the hint, changes its semantics, or falls back to another
 engine changes nothing about what we will fetch.
 
+**`/web` searches the open web, and says so with `None`.** A /web
+question (app/research/jobs.py's `enqueue_web`) has no packet: any
+public site may answer it, as any public page may be /read. It passes
+`allowed_domains=None`, which skips the allowlist and the site hint
+and nothing else -- `parse_target` still refuses what the fetcher would
+refuse. An *empty* allowlist still admits nothing: `None` is said on
+purpose, `()` is a packet with nothing in it.
+
 No database access here. The "already clipped recently" set is passed
 in, so the whole module is exercisable against a scripted provider.
 """
@@ -83,7 +91,7 @@ def build_prompt(topic: str, domains: Sequence[str] | None) -> str:
     return PROMPT_TOPIC_ONLY.format(topic=topic)
 
 
-def _admissible(citation: Citation, allowed_domains: Sequence[str]) -> Target | None:
+def _admissible(citation: Citation, allowed_domains: Sequence[str] | None) -> Target | None:
     """The normalised target for a citation we would be willing to fetch.
 
     Four rules from plan section 6, applied to a URL a model handed us:
@@ -98,10 +106,15 @@ def _admissible(citation: Citation, allowed_domains: Sequence[str]) -> Target | 
 
     The fourth -- "not clipped recently" -- needs the database and is
     applied by the caller in `filter_citations`.
+
+    `allowed_domains=None` is /web's open web (module docstring): rule
+    2 is skipped, rules 1 and 3 are not.
     """
     target = parse_target(citation.url)
     if isinstance(target, str):
         return None
+    if allowed_domains is None:
+        return target
     # Fails closed. An empty allowlist means a packet with nothing in it,
     # and the one thing it must never mean is "no restriction" -- that
     # would turn a misconfigured packet into a search of the open web,
@@ -116,7 +129,7 @@ def _admissible(citation: Citation, allowed_domains: Sequence[str]) -> Target | 
 def filter_citations(
     citations: Sequence[Citation],
     *,
-    allowed_domains: Sequence[str],
+    allowed_domains: Sequence[str] | None,
     recent_urls: Collection[str] = (),
 ) -> list[str]:
     """Provider order in, our order out -- minus everything inadmissible.
@@ -147,7 +160,7 @@ async def find_urls(
     provider: LLMProvider,
     *,
     topic: str,
-    allowed_domains: Sequence[str],
+    allowed_domains: Sequence[str] | None,
     recent_urls: Collection[str] = (),
     job_id: int,
     max_calls: int,
@@ -164,12 +177,16 @@ async def find_urls(
     job, so a job that has already searched cannot get two more tries
     by asking again.
 
+    With `allowed_domains=None` (/web, module docstring) there is one
+    search only, topic only: with no site hint to drop, a reformulation
+    would ask the same question again.
+
     Every call made is returned in `responses`, whether or not it
     produced a usable URL. A search that found nothing still cost a
     plugin fee and a prompt.
     """
     responses: list[LLMResponse] = []
-    attempts = [list(allowed_domains), []]
+    attempts = [[]] if allowed_domains is None else [list(allowed_domains), []]
 
     for attempt, domains in enumerate(attempts):
         if len(responses) >= max_calls:

@@ -154,6 +154,7 @@ from app.research.sweeps import RESEARCH_SWEEP, run_daily_sweep
 from app.research.suggest import INTEREST_SUGGEST, run_batch as run_suggest_batch
 from app.tg import interests as interests_ui
 from app.tg import research as research_ui
+from app.tg import web_search as web_search_ui
 from app.tg import vault as vault_ui
 from app.tg import garden as garden_ui
 from app.tg import access_windows as access_windows_ui
@@ -372,11 +373,14 @@ async def _run_job(
             if job is not None and busy.resets_at <= job.created_at + research_jobs.MAX_DEFER:
                 raise Deferred(busy.resets_at) from None
             outcome = await research_jobs.drop_busy_job(session, clock, payload["job_id"])
-        if bot is not None:
+        if bot is not None and not payload.get("web"):
             # Reloaded: a rollback on the way (busy, or an unavailable
             # subscription) expired the row read above.
             user_state = await get_state(session)
             await _send_research_done(bot, settings, clock, user_state, outcome)
+        # A /web job's answer is a message of its own, sent once the job
+        # is marked done (process_one_job's _send_web_answers), not this
+        # completion line.
         return ExtractOutcome()
 
     if kind == INTEREST_SUGGEST:
@@ -770,6 +774,10 @@ async def process_one_job(
             )
         if kind == IDLE_RUN and bot is not None:
             await _send_interest_suggestions(sessionmaker, bot, settings, clock)
+        # /web: the answer, right after its job (app/tg/web_search.py),
+        # held by quiet hours and a pause like any report.
+        if kind == RESEARCH and payload.get("web") and bot is not None:
+            await _send_web_answers(sessionmaker, bot, settings, clock)
     if (kind in LEASED_KINDS or kind == SEND_OUTBOUND) and bot is not None:
         # The subscription refused for a reason waiting will not mend:
         # one message per outage, whichever job ran into it (a weekly
@@ -991,6 +999,23 @@ async def _send_research_results(
         logger.warning("lens research send failed", extra={"event": type(exc).__name__})
 
 
+async def _send_web_answers(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    bot: Bot,
+    settings: Settings,
+    clock: Clock,
+) -> None:
+    """Every finished /web answer not yet sent (app/tg/web_search.py's
+    `send_web_answers`, which holds them while `may_report_now` says
+    no). A failure is logged by type only and never fails the job or the
+    heartbeat tick: the answer is stored on its job and stays unsent
+    (`offered_at` null) for the next pass."""
+    try:
+        await web_search_ui.send_web_answers(sessionmaker, bot, settings, clock)
+    except Exception as exc:  # noqa: BLE001 - a failed send must not fail the job
+        logger.warning("web answer send failed", extra={"event": type(exc).__name__})
+
+
 async def _send_amendment_result(
     sessionmaker: async_sessionmaker[AsyncSession], bot: Bot, amendment_id: int
 ) -> None:
@@ -1173,6 +1198,9 @@ async def _heartbeat_loop(
             logger.warning("heartbeat failed", extra={"event": type(exc).__name__})
         if bot is not None:
             await _send_interest_suggestions(sessionmaker, bot, settings, clock)
+            # /web: an answer held by quiet hours or a pause goes out on
+            # the first tick after the hold ends, like a suggestion batch.
+            await _send_web_answers(sessionmaker, bot, settings, clock)
 
 
 WATCHDOG_INTERVAL_SECONDS = 60

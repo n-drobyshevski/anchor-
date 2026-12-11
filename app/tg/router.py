@@ -128,6 +128,7 @@ from app.tg import orders as orders_ui
 from app.tg import planner as planner_ui
 from app.tg import proposals as proposals_ui
 from app.tg import research as research_ui
+from app.tg import web_search as web_search_ui
 from app.tg import state_view
 from app.tg import vault as vault_ui
 from app.tg import review as review_ui
@@ -251,6 +252,8 @@ BOT_COMMANDS = [
     # hand rather than offering a picker).
     BotCommand(command="study", description="Найти карточки по теме"),
     BotCommand(command="read", description="Прочитать страницу"),
+    # /web (docs/decisions.md S2): a question answered from the open web.
+    BotCommand(command="web", description="Поискать ответ в сети"),
     BotCommand(command="notes", description="Карточки исследований"),
     BotCommand(command="card", description="Карточка по id"),
     BotCommand(command="adopt", description="Принять карточку"),
@@ -771,6 +774,7 @@ def build_router(
         credential = None
         overview = None
         research_used = None
+        web_used = None
         lens_counts = None
         grok_grants = None
         web_sessions = None
@@ -793,6 +797,10 @@ def build_router(
                     used[research_jobs.MANUAL],
                     used[research_jobs.READ],
                 )
+                if research_jobs.web_enabled(settings):
+                    web_used = await research_jobs.web_used_today(
+                        session, clock_module.local_date(clock, user_state.timezone)
+                    )
             if section == "links" and not web:
                 if settings.GROK_ACCESS_ENABLED:
                     grok_grants = len(
@@ -826,6 +834,7 @@ def build_router(
             knowledge_notes=overview.knowledge if overview is not None else None,
             personal_notes=overview.personal if overview is not None else None,
             research_used=research_used,
+            web_used=web_used,
             lens_size=lens_counts[0] if lens_counts else None,
             lens_code=lens_counts[1] if lens_counts else None,
             lens_today_reads=lens_counts[2] if lens_counts else None,
@@ -2082,6 +2091,52 @@ def build_router(
         # some other means.
         await _reply_once(message, event_update.update_id, reply)
 
+    # /web (app/tg/web_search.py): a question answered from the open web.
+    # The switch and a bare /web answer before the replay gate, like
+    # /read; everything after it -- the pause word, the pause, the quota,
+    # the welfare check and the job -- is web_search.run_web's, whose
+    # replies all key on this update, so a replay sends nothing twice.
+    # The web chat may ask too (ingress does not block it); the answer
+    # goes to Telegram, like a /read's completion line.
+
+    @router.message(Command("web"))
+    async def web_command(
+        message: Message, event_update: Update, command: CommandObject
+    ) -> None:
+        if not research_jobs.web_enabled(settings):
+            await _reply_once(message, event_update.update_id, web_search_ui.DISABLED)
+            return
+        query = (command.args or "").strip()
+        if not query:
+            await _reply_once(message, event_update.update_id, web_search_ui.USAGE)
+            return
+        if not await _once(event_update.update_id):
+            return
+        await web_search_ui.run_web(
+            sessionmaker,
+            message.bot,
+            settings,
+            clock,
+            safety_provider=safety_provider,
+            chat_id=message.chat.id,
+            update_id=event_update.update_id,
+            query=query,
+            scene_id=await turn.ensure_scene(sessionmaker, settings, clock),
+        )
+
+    @router.callback_query(F.data.startswith(web_search_ui.SAVE_PREFIX))
+    async def web_save(callback: CallbackQuery) -> None:
+        """`ws:s:<job_id>` -- «Сохранить карточкой» under a /web answer."""
+        await web_search_ui.handle_save_callback(
+            sessionmaker,
+            callback.bot,
+            clock,
+            callback_id=callback.id,
+            chat_id=callback.message.chat.id,
+            message_id=callback.message.message_id,
+            data=callback.data,
+        )
+
     @router.message(Command("notes"))
     async def notes_command(message: Message, event_update: Update) -> None:
         if not settings.RESEARCH_ENABLED:
@@ -2883,6 +2938,7 @@ def build_router(
         "study_guides": _typed(study_command, "study", "guides"),
         "study_ref": _typed(study_command, "study", "ref"),
         "read": _typed(read_command, "read"),
+        "web": _typed(web_command, "web"),
         "card": _typed_id(card_command, "card", research_ui.CARD_MISSING),
         "claude_connect": _menu_claude_connect_input,
         "tz": _typed(timezone_command, "tz"),

@@ -1207,6 +1207,12 @@ class StudyJob(Base):
     research, lens taps) stays untouched; the quota helpers in
     app/research/jobs.py filter on this flag both ways. Only a study job
     can be manual (`ck_study_job_manual`), never a /read.
+
+    **`/web`**: `kind='web'` is a question answered from the open web
+    (app/research/jobs.py's `enqueue_web`). The question is the `query`;
+    there is no packet, since any public site may be read, as for
+    /read. Its own daily quota, `WEB_SEARCH_PER_DAY`. `offered_at` is
+    when its answer (or the line saying why there is none) went out.
     """
 
     __tablename__ = "study_job"
@@ -1242,7 +1248,7 @@ class StudyJob(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("kind in ('study', 'read')", name="ck_study_job_kind"),
+        CheckConstraint("kind in ('study', 'read', 'web')", name="ck_study_job_kind"),
         CheckConstraint("not manual or kind = 'study'", name="ck_study_job_manual"),
         CheckConstraint(
             "lens_gap_id is null or (kind = 'study' and packet = 'lens')",
@@ -1341,6 +1347,11 @@ class StudyCard(Base):
     memory: adopting them writes one knowledge note into the vault's
     inbox, and each adopted card points at that write's
     `echo_changeset` instead. /notes never lists them.
+
+    **`/web`**: the sentences of a web answer are `kind='web'` cards,
+    set by code, each quoting the page it came from. They are shown in
+    the answer message, not in /notes, and «Сохранить карточкой» adopts
+    them like any other card.
     """
 
     __tablename__ = "study_card"
@@ -1388,7 +1399,7 @@ class StudyCard(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "kind in ('technique', 'routine', 'checkin_format', 'definition', 'lens')",
+            "kind in ('technique', 'routine', 'checkin_format', 'definition', 'lens', 'web')",
             name="ck_study_card_kind",
         ),
         CheckConstraint(

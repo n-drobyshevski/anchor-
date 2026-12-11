@@ -59,7 +59,8 @@ off at deploy level is not drawn and not reachable):
                     amendments, the background digest (24h, 7d)
       research      (RESEARCH_ENABLED) topics, a new topic ✏️ (via
                     packet_interest), run next / run № ✏️, suggest,
-                    study ✏️ (via packet_study), read ✏️, cards, card № ✏️
+                    study ✏️ (via packet_study), read ✏️, web ✏️
+                    (WEB_SEARCH_ENABLED), cards, card № ✏️
         packet_interest / packet_study   forums / guides / ref, only the
                     packets that have sites
       knowledge     (VAULT_MODE != off) notes consent, vault status,
@@ -287,6 +288,12 @@ def _skills(settings: Settings) -> bool:
 
 def _research(settings: Settings) -> bool:
     return settings.RESEARCH_ENABLED
+
+
+def _web(settings: Settings) -> bool:
+    """/web's switches (app/research/jobs.py's `web_enabled`, spelled out
+    here: this module stays free of the research package)."""
+    return settings.RESEARCH_ENABLED and settings.WEB_SEARCH_ENABLED
 
 
 def _vault(settings: Settings) -> bool:
@@ -550,6 +557,7 @@ ACTIONS: dict[str, Action] = {
     "interests_suggest": _run("💡 Предложить темы", "interests", args="suggest", gate=_research),
     **{f"study_{p}": _prompt(p, "study", args=p, gate=_packet(p)) for p in PACKETS},
     "read": _prompt("✏️ Прочитать страницу", "read", gate=_research),
+    "web": _prompt("🔎 Поискать в сети", "web", gate=_web),
     "notes": _run("🗃 Карточки", "notes", gate=_research),
     "card": _prompt("✏️ Карточка №", "card", "adopt", "reject", gate=_research),
     # knowledge
@@ -748,6 +756,7 @@ _PROMPTS = {
     "mind_add": "Что записать в заметки Echo? " + _ONE_MESSAGE,
     "interests_run_id": "Какую тему искать? Напиши её номер из списка тем.",
     "read": "Какую страницу прочитать? Пришли ссылку.",
+    "web": "Что найти в сети? Напиши вопрос одним сообщением.",
     "card": "Какую карточку показать? Напиши её номер.",
     "claude_connect": "Пришли код со страницы подключения на claude.ai.",
     "tz": "Какой часовой пояс? Например: Europe/Paris.",
@@ -1050,7 +1059,8 @@ class MenuView:
 
     The menu redesign's counts, each None when not fetched: today's
     research use as `(study, manual, read)` (app/research/jobs.py's
-    `used_today`), the lens's note count, whether Claude Code may log in
+    `used_today`) and today's /web questions (`web_used_today`, read
+    only while /web is on), the lens's note count, whether Claude Code may log in
     (`lens.code_access`: None when the role is missing) and today's lens
     reads, the open Grok grants and the live web sessions. Counts and
     switches only -- never a title, a note or a token.
@@ -1080,6 +1090,7 @@ class MenuView:
     knowledge_notes: int | None = None
     personal_notes: int | None = None
     research_used: tuple[int, int, int] | None = None
+    web_used: int | None = None
     lens_size: int | None = None
     lens_code: bool | None = None
     lens_today_reads: int | None = None
@@ -1481,6 +1492,8 @@ def _render_research(settings: Settings, *, web: bool, view: MenuView, origin: s
             f"ручной поиск {manual}/{settings.RESEARCH_MANUAL_PER_DAY} · "
             f"/read {read}/{settings.RESEARCH_READS_PER_DAY}"
         )
+        if view.web_used is not None:
+            hint += f" · /web {view.web_used}/{settings.WEB_SEARCH_PER_DAY}"
     has_packets = section_exists("packet_interest", settings, web=web)
     rows: list[list[Btn]] = []
     first = _row(settings, web, "interests")
@@ -1491,6 +1504,7 @@ def _render_research(settings: Settings, *, web: bool, view: MenuView, origin: s
     _add(rows, _row(settings, web, "interests_suggest"))
     study_row = [_section_btn("packet_study", "✏️ Найти по теме ›")] if has_packets else []
     _add(rows, study_row + _row(settings, web, "read"))
+    _add(rows, _row(settings, web, "web"))
     _add(rows, _row(settings, web, "notes", "card"))
     rows.append(_nav_row("research"))
     return Section(title=RESEARCH_TITLE, hint=hint, table_rows=None, rows=rows)

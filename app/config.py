@@ -889,6 +889,18 @@ class Settings(BaseSettings):
     # the persona is not a reference manual.
     RESEARCH_TECHNIQUES_IN_PROMPT: int = 2
 
+    # --- /web: a question answered from the open web (docs/decisions.md S2) ---
+    #
+    # The research pipeline with a question instead of a topic: one
+    # search on the research role, up to two pages of any public site
+    # read by our own fetcher (as /read reads, so the address and robots
+    # rules still hold), and a short answer whose every sentence quotes
+    # its page. Also needs RESEARCH_ENABLED. Off by default.
+    WEB_SEARCH_ENABLED: bool = False
+    # Questions per local day, its own allowance beside /study's and
+    # /read's: a /web is a search, two fetches and one distill.
+    WEB_SEARCH_PER_DAY: int = 5
+
     # --- Grok access (docs/grok-access.md) ---
     #
     # Opt-in read access for an outside assistant (grok.com's custom MCP
@@ -1617,6 +1629,7 @@ GARDEN_MAX_TOKENS_RANGE = (1000, 8000)
 # is a runaway.
 INTEREST_SUGGEST_MAX_RANGE = (1, 8)
 INTEREST_SUGGEST_PER_DAY_RANGE = (0, 10)
+WEB_SEARCH_PER_DAY_RANGE = (0, 50)
 INTEREST_SUGGEST_MAX_CHARS_RANGE = (2000, 20000)
 INTEREST_SUGGEST_MAX_TOKENS_RANGE = (500, 4000)
 # A distill's output cap: under 1000 tokens six cards do not fit; over
@@ -1904,6 +1917,7 @@ def check_vault_settings(settings: Settings) -> None:
         ("GARDEN_MAX_TOKENS", GARDEN_MAX_TOKENS_RANGE),
         ("RESEARCH_DISTILL_MAX_TOKENS", RESEARCH_DISTILL_MAX_TOKENS_RANGE),
         ("INTEREST_SUGGEST_PER_DAY", INTEREST_SUGGEST_PER_DAY_RANGE),
+        ("WEB_SEARCH_PER_DAY", WEB_SEARCH_PER_DAY_RANGE),
         ("INTEREST_SUGGEST_MAX", INTEREST_SUGGEST_MAX_RANGE),
         ("INTEREST_SUGGEST_MAX_CHARS", INTEREST_SUGGEST_MAX_CHARS_RANGE),
         ("INTEREST_SUGGEST_MAX_TOKENS", INTEREST_SUGGEST_MAX_TOKENS_RANGE),

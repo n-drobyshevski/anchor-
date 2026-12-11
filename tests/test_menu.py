@@ -133,6 +133,8 @@ def _settings(
         PLANNER_FLOWS=planner_flows,
         BOARD_SYNC_ENABLED=boards,
         RESEARCH_ENABLED=research,
+        # /web rides on research: on and off with it here.
+        WEB_SEARCH_ENABLED=research,
         VAULT_MODE=vault_mode,
         VAULT_API_TOKEN="x" * 32,
         VAULT_KNOWLEDGE_ENABLED=True,
@@ -719,6 +721,7 @@ def test_research_layout():
         ["mn:a:interests_run", "mn:i:interests_run_id"],
         ["mn:a:interests_suggest"],
         ["mn:s:packet_study", "mn:i:read"],
+        ["mn:i:web"],
         ["mn:a:notes", "mn:i:card"],
         ["mn:s:main", "mn:x"],
     ]
@@ -726,6 +729,18 @@ def test_research_layout():
 
 def test_research_quota_hint_absent_until_the_counts_are_read():
     assert "Сегодня:" not in _text("research", view=menu.MenuView())
+
+
+def test_research_web_button_and_its_count_follow_its_switch():
+    view = menu.MenuView(research_used=(0, 0, 0), web_used=2)
+    assert "/web 2/5" in _text("research", view=view)
+    assert menu.ACTIONS["web"].label == "🔎 Поискать в сети"
+    assert menu.action_kind("web") == menu.PROMPT
+    assert menu.prompt_text("web").startswith("Что найти в сети?")
+    assert "mn:i:web" not in _data(_markup("research", _settings(WEB_SEARCH_ENABLED=False)))
+    # The web chat may ask too.
+    assert "web" not in menu.TELEGRAM_ONLY
+    assert "web" in _offered("research", web=True)
 
 
 def test_research_hides_the_packet_buttons_when_no_packet_has_sites():
@@ -1263,9 +1278,9 @@ def test_data_layout_and_the_sensitive_acts_are_telegram_only():
 def test_action_count_and_kinds():
     # 91 before runtime model choice (92 with PLANNER_FLOWS' «Потоки»,
     # 95 with board sync's status, preview and undo, 96 with recall's
-    # «Найти в прошлом», 98 with memory confirmation's on/off), plus a
-    # pick, ✏️ and ↩️ per role.
-    assert len(menu.ACTIONS) == 99 + 3 * len(llm_models.ROLES)
+    # «Найти в прошлом», 98 with memory confirmation's on/off, 99 with
+    # /web's «Поискать в сети»), plus a pick, ✏️ and ↩️ per role.
+    assert len(menu.ACTIONS) == 100 + 3 * len(llm_models.ROLES)
     assert menu.KINDS == (menu.RUN, menu.PROMPT, menu.CONFIRM)
     for key, action in menu.ACTIONS.items():
         assert action.kind in menu.KINDS, key

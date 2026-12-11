@@ -75,6 +75,20 @@ every paid call, exactly as for /study. Running a topic stamps its
 `last_run_at`, which is what idle's rotation orders on, so a topic the
 user just ran by hand goes to the back of idle's queue too.
 
+**`/web`: a question answered from the open web** (docs/decisions.md
+S2). `enqueue_web` queues a `kind='web'` job with the question as its
+`query`, under its own daily quota (`WEB_SEARCH_PER_DAY`) and the money
+caps; when the research role runs on the Claude subscription and its
+guard says "not now", the queue row waits for the reset (`run_after`).
+`_run_web` searches with no allowlist -- any public site, as /read
+reads, the fetcher's address and robots rules unchanged -- reads up to
+`WEB_MAX_PAGES` pages, and distills them together in answer mode
+(app/research/distill.py): two to four sentences, each quoting its page
+verbatim, kept as `kind='web'` cards. Only the question leaves for the
+search provider. The answer goes out as its own message once the job
+is done (app/tg/web_search.py, from app/worker.py), held like a report
+by quiet hours and a pause, and marked with the job's `offered_at`.
+
 **Why no safety_events row.** `app/core/extract.py` records one on
 every run of its own job, and this module's docstring template asked
 for the same here. But `app/core/safety_events.py`'s `kind` column is
@@ -106,6 +120,7 @@ from app.core.spend import check_cap, priced
 from app.db.jobs import enqueue_job
 from app.db.models import InterestTopic, SpendLedger, StudyCard, StudyClip, StudyJob
 from app.llm import claude_sub
+from app.llm import models as llm_models
 from app.llm.provider import (
     LLMError,
     LLMProvider,
@@ -128,6 +143,18 @@ RESEARCH = "research"
 # study_job.kind values (ck_study_job_kind). Only READ is used in 4b.
 READ = "read"
 STUDY = "study"
+# /web (module docstring): a question answered from the open web.
+WEB = "web"
+# study_card.kind of a /web answer's sentence, set by code
+# (distill.ANSWER_KIND).
+WEB_CARD = distill.ANSWER_KIND
+# Pages one /web reads at most: an answer from two sources is one that
+# can disagree with itself, which is the point of reading a second.
+WEB_MAX_PAGES = 2
+# A /web answer held by quiet hours or a pause goes out when the hold
+# ends -- unless it is older than this by then, when it is not sent at
+# all: yesterday's answer to a question asked in passing is noise.
+WEB_ANSWER_TTL = datetime.timedelta(hours=24)
 
 # Refusal codes from enqueue_read. A closed set, same convention as
 # app/research/errors.py: these are what a caller (Worker B's /read
@@ -539,6 +566,108 @@ async def enqueue_read(
     )
     logger.info("read job queued", extra={"job_id": job.id})
     return job.id, None
+
+
+def web_enabled(settings: Settings) -> bool:
+    """/web's switches: its own and research's, whose pipeline it runs."""
+    return settings.RESEARCH_ENABLED and settings.WEB_SEARCH_ENABLED
+
+
+async def _web_quota_used(session: AsyncSession, local_date) -> int:
+    result = await session.execute(
+        select(func.count())
+        .select_from(StudyJob)
+        .where(StudyJob.kind == WEB, StudyJob.local_date == local_date)
+    )
+    return result.scalar_one()
+
+
+async def web_used_today(session: AsyncSession, local_date) -> int:
+    """Today's /web questions, against WEB_SEARCH_PER_DAY, for display."""
+    return await _web_quota_used(session, local_date)
+
+
+async def web_refusal(
+    session: AsyncSession, settings: Settings, clock: Clock, *, timezone: str, query: str
+) -> str | None:
+    """Why a /web question would be refused now, or None: `DISABLED`,
+    `EMPTY_TOPIC`, `TOPIC_TOO_LONG` (the question goes in `query`, under
+    its 200-character cap), `QUOTA` (WEB_SEARCH_PER_DAY), `CAP`.
+
+    Asked before the question's welfare check (app/tg/web_search.py), so
+    a question that would be refused anyway costs no classifier call;
+    `enqueue_web` asks again, since the check runs in between."""
+    if not web_enabled(settings):
+        return DISABLED
+    query = query.strip()
+    if not query:
+        return EMPTY_TOPIC
+    if len(query) > QUERY_MAX:
+        return TOPIC_TOO_LONG
+    local_date = clock_module.local_date(clock, timezone)
+    if await _web_quota_used(session, local_date) >= settings.WEB_SEARCH_PER_DAY:
+        return QUOTA
+    if await check_cap(session, settings, clock, timezone):
+        return CAP
+    return None
+
+
+@dataclass(frozen=True)
+class WebRun:
+    """What `enqueue_web` answered. `refusal` is one of `web_refusal`'s
+    codes or `SUB_BUSY`, or None for a queued job, whose id is `job_id`.
+    `wait_until` is set when the job waits for the Claude subscription
+    (queued with that `run_after`), and with `SUB_BUSY` it is how long
+    the wait would have been."""
+
+    refusal: str | None
+    job_id: int | None = None
+    wait_until: datetime.datetime | None = None
+
+
+async def enqueue_web(
+    session: AsyncSession, settings: Settings, clock: Clock, *, timezone: str, query: str
+) -> WebRun:
+    """Queue a /web job for `query`, or refuse it.
+
+    `web_refusal`'s checks first, in its order. Then the subscription:
+    when the research role runs on the Claude subscription
+    (app/llm/claude_sub.py) and its guard says "not now", the job is
+    queued with `run_after` at the reset, and the caller says so («поищу
+    тогда»); a reset further off than MAX_DEFER refuses it as `SUB_BUSY`
+    instead, since the worker would drop the job at that point anyway.
+
+    The job is `kind='web'`, its question in `query`, no packet (any
+    public site may answer: `_run_web`). One commit for the job and its
+    queue row (`enqueue_job`'s). Logs the job id only, never the
+    question.
+    """
+    refusal = await web_refusal(session, settings, clock, timezone=timezone, query=query)
+    if refusal is not None:
+        return WebRun(refusal=refusal)
+
+    wait_until = None
+    if claude_sub.is_claude_sub(llm_models.effective_model(settings, "research")):
+        wait_until = await claude_sub.busy_now(session, settings, clock)
+        if wait_until is not None and wait_until > clock.now_utc() + MAX_DEFER:
+            return WebRun(refusal=SUB_BUSY, wait_until=wait_until)
+
+    local_date = clock_module.local_date(clock, timezone)
+    job = StudyJob(kind=WEB, status="queued", query=query.strip(), local_date=local_date)
+    session.add(job)
+    await session.flush()  # need job.id before enqueue_job's own commit
+    await enqueue_job(
+        session,
+        RESEARCH,
+        {"job_id": job.id, "web": True},
+        dedup_key=f"research:{job.id}",
+        run_after=wait_until,
+    )
+    logger.info(
+        "web job queued",
+        extra={"job_id": job.id, "event": "deferred" if wait_until is not None else "queued"},
+    )
+    return WebRun(refusal=None, job_id=job.id, wait_until=wait_until)
 
 
 async def _card_counts(session: AsyncSession, job_id: int) -> tuple[int, int]:
@@ -1103,6 +1232,11 @@ async def run_research_job(
                 session, settings, provider, clock, timezone, job, url,
                 robots=robots, fetch_fn=fetch_fn,
             )
+        if job.kind == WEB:
+            return await _run_web(
+                session, settings, provider, clock, timezone, job,
+                robots=robots, fetch_fn=fetch_fn, search_fn=search_fn,
+            )
         return await _run_study(
             session, settings, provider, clock, timezone, job,
             robots=robots, fetch_fn=fetch_fn, search_fn=search_fn,
@@ -1371,6 +1505,263 @@ async def _run_study(
         return _cancelled_outcome(job.id, visible, hidden)
     return await _finish(
         session, clock, job, status="done", error_code=None, visible=visible, hidden=hidden
+    )
+
+
+async def _run_web(
+    session, settings, provider, clock, timezone, job, *, robots, fetch_fn, search_fn
+) -> ResearchOutcome:
+    """A /web question: one search of the open web, up to WEB_MAX_PAGES
+    pages read, one answer (module docstring).
+
+    `_run_study`'s steps, with three differences. The search has no
+    allowlist (`allowed_domains=None`: any public site, as /read reads,
+    the address and robots rules still enforced by the fetcher) and no
+    recent-page dedupe, since a page read last week may be just the one
+    that answers. The pages are distilled together, in answer mode
+    (distill.call_answer), once, after they are all read: one answer,
+    each sentence quoting its page. And the sentences are `WEB_CARD`
+    cards, `source_url` set by code from the page each one quotes.
+    """
+    job_created_at = job.created_at
+
+    job.status = "searching"
+    await session.commit()
+
+    if await _capped(session, settings, clock, timezone, job):
+        return await _finish(
+            session, clock, job, status="failed", error_code=CAP, visible=0, hidden=0
+        )
+    if not await _still_ours(session, job.id, job_created_at):
+        return _cancelled_outcome(job.id, 0, 0)
+    outcome = await search_fn(
+        provider,
+        topic=job.query or "",
+        allowed_domains=None,
+        recent_urls=(),
+        job_id=job.id,
+        max_calls=settings.RESEARCH_MAX_SEARCHES,
+    )
+    for response in outcome.responses:
+        await _ledger(session, settings, clock, timezone, job, response)
+    job.searches_used = outcome.calls
+    if outcome.responses:
+        await safety_events.record_in(
+            session,
+            clock=clock,
+            timezone=timezone,
+            kind=safety_events.SEARCH,
+            outcome="error" if not outcome.urls else "ok",
+            model=outcome.responses[-1].model,
+        )
+    await session.commit()
+
+    if outcome.error_code is not None or not outcome.urls:
+        return await _finish(
+            session, clock, job,
+            status="failed", error_code=outcome.error_code or search.NO_RESULTS,
+            visible=0, hidden=0,
+        )
+
+    job.status = "fetching"
+    await session.commit()
+
+    last_error: str | None = None
+    read: list[StudyClip] = []
+    for candidate in sources.reading_order(outcome.urls):
+        if len(read) >= WEB_MAX_PAGES:
+            break
+        if not await _still_ours(session, job.id, job_created_at):
+            return _cancelled_outcome(job.id, 0, 0)
+        clip, error = await _fetch_into_clip(
+            session, settings, clock, job, candidate,
+            allowed_domains=None, robots=robots, fetch_fn=fetch_fn,
+        )
+        await session.commit()
+        if error is not None:
+            last_error = error
+            continue
+        read.append(clip)
+
+    if not read:
+        return await _finish(
+            session, clock, job, status="failed", error_code=last_error or search.NO_RESULTS,
+            visible=0, hidden=0,
+        )
+    if not await _still_ours(session, job.id, job_created_at):
+        return _cancelled_outcome(job.id, 0, 0)
+    if await _capped(session, settings, clock, timezone, job):
+        return await _finish(
+            session, clock, job, status="failed", error_code=CAP, visible=0, hidden=0
+        )
+
+    job.pins_used = len(read)
+    job.status = "distilling"
+    await session.commit()
+    response = await distill.call_answer(
+        with_max_tokens(provider, settings.RESEARCH_DISTILL_MAX_TOKENS),
+        question=job.query or "",
+        pages=[(clip.title, clip.text or "") for clip in read],
+        job_id=job.id,
+    )
+    await _ledger(session, settings, clock, timezone, job, response)
+    await session.commit()
+
+    payload = distill.parse_json(response.text)
+    await safety_events.record_in(
+        session,
+        clock=clock,
+        timezone=timezone,
+        kind=safety_events.DISTILL,
+        outcome=safety_events.PARSE_FAIL if payload is None else "ok",
+        model=response.model,
+    )
+    await session.commit()
+
+    answered = distill.validate_answer(payload, page_texts=[clip.text or "" for clip in read])
+    if not await _still_ours(session, job.id, job_created_at):
+        return _cancelled_outcome(job.id, 0, 0)
+    visible = hidden = 0
+    for sentence in answered.cards:
+        clip = read[sentence.source]
+        session.add(
+            StudyCard(
+                job_id=job.id,
+                clip_id=clip.id,
+                kind=WEB_CARD,
+                text=sentence.text,
+                quote=sentence.quote,
+                # Set by code, from the page the sentence quotes.
+                source_url=clip.url,
+                risk_model=sentence.risk_model,
+                risk_rules=sentence.risk_rules,
+                risk_final=sentence.risk_final,
+                rule_hits=list(sentence.rule_hits),
+                status="hidden" if sentence.hidden else "pending",
+            )
+        )
+        if sentence.hidden:
+            hidden += 1
+        else:
+            visible += 1
+    logger.info(
+        "web answer distilled",
+        extra={
+            "job_id": job.id,
+            "cards": visible + hidden,
+            "dropped": sum(answered.dropped.values()),
+            "event": "parse_fail" if answered.parse_failed else "ok",
+            "reason": response.native_finish_reason or response.finish_reason or "",
+        },
+    )
+    return await _finish(
+        session, clock, job, status="done", error_code=None, visible=visible, hidden=hidden
+    )
+
+
+# --- /web's answer, as its message needs it (app/tg/web_search.py) -------------------
+
+
+@dataclass(frozen=True)
+class WebSentence:
+    """One visible sentence of a /web answer: its card's id and text, and
+    the page it quotes (`source_url`, set by code)."""
+
+    card_id: int
+    text: str
+    source_url: str
+    status: str
+
+
+@dataclass(frozen=True)
+class WebAnswer:
+    """A finished /web job whose message has not gone out: its outcome,
+    its visible sentences in order and how many were hidden."""
+
+    job_id: int
+    status: str
+    error_code: str | None
+    sentences: tuple[WebSentence, ...]
+    hidden: int
+
+
+async def web_answer(session: AsyncSession, job_id: int) -> WebAnswer | None:
+    """One /web job's answer, sent or not, or None for a job that is not
+    a finished /web job."""
+    job = await session.get(StudyJob, job_id)
+    if job is None or job.kind != WEB or job.status not in ("done", "failed"):
+        return None
+    cards = (
+        await session.execute(
+            select(StudyCard).where(StudyCard.job_id == job_id).order_by(StudyCard.id)
+        )
+    ).scalars().all()
+    return WebAnswer(
+        job_id=job.id,
+        status=job.status,
+        error_code=job.error_code,
+        sentences=tuple(
+            WebSentence(card.id, card.text, card.source_url, card.status)
+            for card in cards
+            if card.status != "hidden"
+        ),
+        hidden=sum(1 for card in cards if card.status == "hidden"),
+    )
+
+
+async def unsent_web_answers(session: AsyncSession, now: datetime.datetime) -> list[int]:
+    """Finished /web jobs whose message has not gone out (`offered_at`
+    null) and that finished within WEB_ANSWER_TTL, oldest first."""
+    return list(
+        (
+            await session.execute(
+                select(StudyJob.id)
+                .where(
+                    StudyJob.kind == WEB,
+                    StudyJob.status.in_(("done", "failed")),
+                    StudyJob.offered_at.is_(None),
+                    StudyJob.finished_at >= now - WEB_ANSWER_TTL,
+                )
+                .order_by(StudyJob.id)
+            )
+        ).scalars().all()
+    )
+
+
+async def mark_web_offered(session: AsyncSession, job_id: int, now: datetime.datetime) -> bool:
+    """Stamp `offered_at` on a finished /web job, once. True iff this call
+    stamped it. Flushes, never commits."""
+    marked = (
+        await session.execute(
+            update(StudyJob)
+            .where(
+                StudyJob.id == job_id,
+                StudyJob.kind == WEB,
+                StudyJob.offered_at.is_(None),
+            )
+            .values(offered_at=now)
+        )
+    ).rowcount or 0
+    await session.flush()
+    return bool(marked)
+
+
+async def web_card_ids(session: AsyncSession, job_id: int) -> list[int]:
+    """The pending sentences of a /web answer, for «Сохранить карточкой»."""
+    return list(
+        (
+            await session.execute(
+                select(StudyCard.id)
+                .join(StudyJob, StudyCard.job_id == StudyJob.id)
+                .where(
+                    StudyCard.job_id == job_id,
+                    StudyCard.kind == WEB_CARD,
+                    StudyJob.kind == WEB,
+                    StudyCard.status == "pending",
+                )
+                .order_by(StudyCard.id)
+            )
+        ).scalars().all()
     )
 
 

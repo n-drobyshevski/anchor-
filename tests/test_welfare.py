@@ -9,8 +9,10 @@ a summary, memory or the journal).
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import inspect
+import textwrap
 
 import pytest
 from aiogram import Bot, Dispatcher
@@ -377,9 +379,25 @@ async def test_build_router_threads_the_safety_provider_into_every_turn(sessionm
     gets: every turn.run() in the router has to pass it explicitly."""
     from app.tg import router as router_module
 
-    source = inspect.getsource(router_module.build_router)
-    run_calls = source.count("await turn.run(")
-    threaded = source.count("safety_provider=safety_provider")
+    tree = ast.parse(textwrap.dedent(inspect.getsource(router_module.build_router)))
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "run"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "turn"
+    ]
+    run_calls = len(calls)
+    threaded = sum(
+        any(
+            k.arg == "safety_provider"
+            and isinstance(k.value, ast.Name)
+            and k.value.id == "safety_provider"
+            for k in call.keywords
+        )
+        for call in calls
+    )
     assert run_calls > 0
     assert threaded == run_calls, (
         f"{run_calls} turn.run() call sites but only {threaded} pass safety_provider"

@@ -68,6 +68,12 @@ PAGE_SIZE = 5
 # LENS_CARD; spelled out rather than imported, as this module needs
 # nothing else from the research pipeline).
 LENS_KIND = "lens"
+# study_card.kind of a /web answer's sentence (app/research/jobs.py's
+# WEB_CARD). Adoptable like any card -- «Сохранить карточкой» under the
+# answer does exactly that -- but not listed by /notes: the answer
+# message is where they are shown.
+WEB_KIND = "web"
+UNLISTED_KINDS = (LENS_KIND, WEB_KIND)
 
 ADOPTED = "adopted"
 REJECTED = "rejected"
@@ -82,7 +88,8 @@ async def pending_page(session: AsyncSession, *, page: int) -> tuple[list[StudyC
     Filtering on `status == 'pending'` is what keeps a hidden card off
     every page by construction -- there is no offset or filter flag
     that could ever surface one, unlike a "show hidden" toggle would
-    invite. Lens cards are left out the same way (module docstring).
+    invite. Lens cards are left out the same way (module docstring), and
+    so are a /web answer's (`WEB_KIND`).
     Newest first (plan section 9's /notes row), unlike
     app/tg/memory.py's oldest-first /memories: a freshly finished job's
     cards are what the user came to look at, not the oldest backlog.
@@ -90,11 +97,11 @@ async def pending_page(session: AsyncSession, *, page: int) -> tuple[list[StudyC
     total = await session.scalar(
         select(func.count())
         .select_from(StudyCard)
-        .where(StudyCard.status == "pending", StudyCard.kind != LENS_KIND)
+        .where(StudyCard.status == "pending", StudyCard.kind.not_in(UNLISTED_KINDS))
     )
     rows = await session.execute(
         select(StudyCard)
-        .where(StudyCard.status == "pending", StudyCard.kind != LENS_KIND)
+        .where(StudyCard.status == "pending", StudyCard.kind.not_in(UNLISTED_KINDS))
         .order_by(StudyCard.created_at.desc(), StudyCard.id.desc())
         .offset(page * PAGE_SIZE)
         .limit(PAGE_SIZE)
