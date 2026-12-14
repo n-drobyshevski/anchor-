@@ -94,6 +94,18 @@ RESEARCH_SEARCH_PROMPT = (
     "Ниже результаты поиска. Ответь одним словом: готово."
 )
 
+# A searched call with a JSON schema (app/research/search.py's
+# `find_sites`, «Подобрать сайты») is the other case: its answer *is*
+# read, so RESEARCH_SEARCH_PROMPT's «one word» would talk the model out
+# of the very thing asked for -- with LLM_STRUCTURED_OUTPUTS off it
+# answers «готово» and the run fails to parse; with the schema on it
+# leans to an empty list. This one sends the model back to the request
+# above and its format instead.
+SCHEMA_SEARCH_PROMPT = (
+    "Ниже результаты поиска. Используй их, чтобы выполнить запрос выше, и "
+    "ответь только JSON в заданном там формате, без пояснений."
+)
+
 
 def build_client(api_key: str) -> AsyncOpenAI:
     """Construct the AsyncOpenAI client pointed at OpenRouter.
@@ -435,7 +447,9 @@ class OpenRouterProvider:
                 "id": "web",
                 "engine": WEB_SEARCH_ENGINE,
                 "max_results": web_search.max_results,
-                "search_prompt": RESEARCH_SEARCH_PROMPT,
+                "search_prompt": (
+                    RESEARCH_SEARCH_PROMPT if json_schema is None else SCHEMA_SEARCH_PROMPT
+                ),
             }
             if web_search.include_domains:
                 plugin["include_domains"] = list(web_search.include_domains)
@@ -479,7 +493,11 @@ class OpenRouterProvider:
         # attached by OpenRouter regardless. _extract_text raises on an
         # empty completion, which is right for every other caller and
         # wrong for this one.
-        text = "" if web_search is not None else _extract_text(response)
+        # A searched call with a schema (app/research/search.py's
+        # `find_sites`) keeps its structured answer: that is the result.
+        text = (
+            "" if web_search is not None and json_schema is None else _extract_text(response)
+        )
         usage = _extract_usage(response)
         return LLMResponse(
             text=text,

@@ -267,7 +267,7 @@ def test_every_job_code_looks_like_a_code():
 # distiller and the risk rules all run on data the caller must not
 # describe, and none of them has anything to say that is not about
 # that data.
-LOGGING_ALLOWED = {"jobs.py", "sweeps.py", "suggest.py"}
+LOGGING_ALLOWED = {"jobs.py", "sweeps.py", "suggest.py", "site_suggest.py"}
 
 
 @pytest.mark.parametrize(

@@ -193,6 +193,7 @@ from aiogram.types import (
 
 from app.config import Settings
 from app.core import orders as orders_core
+from app.core import packets as packet_sites
 from app.llm import models as llm_models
 from app.llm.catalog import choices_for
 from app.llm.models import ModelPrices
@@ -361,14 +362,12 @@ PACKETS = ("forums", "guides", "ref")
 
 
 def packet_domains(settings: Settings, packet: str) -> tuple[str, ...]:
-    """The sites behind a packet (app/research/jobs.py's `packet_domains`,
-    duplicated rather than imported, like `_table` below: this module
-    stays free of the research package)."""
-    return {
-        "forums": settings.PACKET_FORUMS,
-        "guides": settings.PACKET_GUIDES,
-        "ref": settings.PACKET_REF,
-    }[packet]
+    """The sites behind a packet: its effective list (app/core/packets.py,
+    the env list plus the owner's added and minus their removed sites, as
+    this process last loaded them -- app/tg/router.py reloads them before
+    it draws a menu). A read of a snapshot, no I/O; this module stays
+    free of the research package."""
+    return packet_sites.domains(settings, packet) or ()
 
 
 def _packet(packet: str) -> Callable[[Settings], bool]:
@@ -384,6 +383,13 @@ def _packet(packet: str) -> Callable[[Settings], bool]:
 
 def _any_packet(settings: Settings) -> bool:
     return any(_packet(p)(settings) for p in PACKETS)
+
+
+def _sources(settings: Settings) -> bool:
+    """The owner's packet sites (app/core/packets.py's `writable`): the
+    sites list and «Подобрать сайты», with RESEARCH_SOURCES_ENABLED on
+    top of research."""
+    return settings.RESEARCH_ENABLED and settings.RESEARCH_SOURCES_ENABLED
 
 
 @dataclass(frozen=True)
@@ -556,6 +562,13 @@ ACTIONS: dict[str, Action] = {
     # buttons start paid searches.
     "interests_suggest": _run("💡 Предложить темы", "interests", args="suggest", gate=_research),
     **{f"study_{p}": _prompt(p, "study", args=p, gate=_packet(p)) for p in PACKETS},
+    # Packet sites (app/core/packets.py): a packet's sites and open
+    # candidates as one message with «➕» / «✖», and «Подобрать сайты»,
+    # which queues a paid search. No command behind either (the router's
+    # runners call app/tg/packet_sites.py); Telegram only, like
+    # `interests_suggest`: their buttons decide what research may read.
+    **{f"sites_{p}": _run(f"🌐 {p}", gate=_sources) for p in PACKETS},
+    **{f"sites_suggest_{p}": _run("💡 Подобрать сайты", gate=_sources) for p in PACKETS},
     "read": _prompt("✏️ Прочитать страницу", "read", gate=_research),
     "web": _prompt("🔎 Поискать в сети", "web", gate=_web),
     "notes": _run("🗃 Карточки", "notes", gate=_research),
@@ -695,6 +708,8 @@ TELEGRAM_ONLY = frozenset(
         "claude_connect",
         "interests_suggest",
         "hide_kb",
+        *(f"sites_{p}" for p in PACKETS),
+        *(f"sites_suggest_{p}" for p in PACKETS),
     }
 )
 
@@ -1237,6 +1252,7 @@ _PARENT = {
     "order_weekday": "order_cadence",
     "packet_interest": "research",
     "packet_study": "research",
+    "sites": "research",
     "lens": "knowledge",
     "planner": "links",
     "claude": "links",
@@ -1296,6 +1312,11 @@ ORDER_WEEKDAY_TITLE = "В какой день?"
 MEM_TITLE = "🧠 Память"
 RESEARCH_TITLE = "🔎 Исследования"
 PACKET_TITLE = "Какой пакет сайтов?"
+SITES_TITLE = "🌐 Сайты пакетов"
+SITES_HINT = (
+    "Список сайтов каждого пакета и кандидаты: ➕ добавляет, ✖ убирает из кандидатов. "
+    "«Подобрать сайты» ищет новые по твоим темам."
+)
 KNOWLEDGE_TITLE = "📚 Хранилище и знания"
 LENS_TITLE = "🔭 Линза"
 LINKS_TITLE = "🔌 Подключения"
@@ -1506,8 +1527,22 @@ def _render_research(settings: Settings, *, web: bool, view: MenuView, origin: s
     _add(rows, study_row + _row(settings, web, "read"))
     _add(rows, _row(settings, web, "web"))
     _add(rows, _row(settings, web, "notes", "card"))
+    if section_exists("sites", settings, web=web):
+        rows.append([_section_btn("sites", "🌐 Сайты пакетов ›")])
     rows.append(_nav_row("research"))
     return Section(title=RESEARCH_TITLE, hint=hint, table_rows=None, rows=rows)
+
+
+def _render_sites(settings: Settings, *, web: bool, view: MenuView, origin: str | None) -> Section:
+    """One row per packet: its sites and candidates (`sites_<p>`) and
+    «Подобрать сайты» (`sites_suggest_<p>`). The hint counts each
+    packet's sites (its effective list); no domain is drawn here."""
+    counts = " · ".join(f"{p} {len(packet_domains(settings, p))}" for p in PACKETS)
+    rows: list[list[Btn]] = []
+    for p in PACKETS:
+        _add(rows, _row(settings, web, f"sites_{p}", f"sites_suggest_{p}"))
+    rows.append(_nav_row("sites"))
+    return Section(title=SITES_TITLE, hint=f"{SITES_HINT}\nСайтов: {counts}", table_rows=None, rows=rows)
 
 
 def _render_packets(prefix: str, section: str, hint: str):
@@ -1796,6 +1831,7 @@ _SECTION_BUILDERS = {
     "research": _render_research,
     "packet_interest": _render_packets("interests_add_", "packet_interest", PACKET_INTEREST_HINT),
     "packet_study": _render_packets("study_", "packet_study", PACKET_STUDY_HINT),
+    "sites": _render_sites,
     "knowledge": _render_knowledge,
     "lens": _render_lens,
     "links": _render_links,
@@ -1811,12 +1847,13 @@ _SECTION_BUILDERS = {
 SECTIONS = frozenset(_SECTION_BUILDERS)
 
 # A section the web sink never shows: everything in it is Telegram only.
-_TELEGRAM_ONLY_SECTIONS = frozenset({"lens", "claude", MODELS_SECTION, *MODEL_SECTIONS})
+_TELEGRAM_ONLY_SECTIONS = frozenset({"lens", "claude", "sites", MODELS_SECTION, *MODEL_SECTIONS})
 
 _SECTION_GATES: dict[str, Callable[[Settings], bool]] = {
     "research": _research,
     "packet_interest": _any_packet,
     "packet_study": _any_packet,
+    "sites": _sources,
     "knowledge": _vault,
     "lens": _lens_card,
     "planner": _planner,

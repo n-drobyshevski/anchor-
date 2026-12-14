@@ -126,6 +126,8 @@ BLOCKED_COMMANDS = frozenset(
 # ✖ / ↩️ (app/tg/skills.py, R3): both only ever exist in Telegram.
 BLOCKED_CALLBACK_PREFIX = (
     "d:", "g:", "cl:", "v:", "cu:", "cw:", "lg:", "gp:", "is:", "vc:", "aw:", "sk:",
+    # Packet sites (app/tg/packet_sites.py): what research may read.
+    "ps:",
 )
 
 # Subcommands blocked where the command itself is not (CW1): `/vault`

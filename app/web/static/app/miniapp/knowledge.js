@@ -290,6 +290,8 @@ function Research() {
       </div>
     </section>
 
+    ${r.sites && html`<${Sites} reloadResearch=${reload} />`}
+
     ${r.cards.length > 0 &&
     html`<section class="stack">
       <div class="label"><span>Карточки · <span class="mono">${r.cards_total}</span></span></div>
@@ -324,6 +326,90 @@ function Research() {
         )}
       </div>
       <div class="note">Итог каждого запуска приходит в чат.</div>
+    </section>`}
+  `;
+}
+
+// Сайты пакетов (RESEARCH_SOURCES_ENABLED): what each packet may search, the
+// owner's own additions and removals, and the candidates found off the list
+// or by «Подобрать сайты». Nothing joins a packet without a tap here or in
+// the chat.
+const ORIGIN_MARK = { env: 'из настроек', add: 'добавлен' };
+const CANDIDATE_MARK = { filtered: 'встречался в поиске', suggested: 'подобран' };
+
+function Sites({ reloadResearch }) {
+  const { data, failed, reload } = useLoad(get, ['/api/miniapp/research/sites']);
+  const [busy, setBusy] = useState(false);
+  const [picked, setPicked] = useState(null);
+  const [domain, setDomain] = useState('');
+  if (!data) return failed ? html`<div class="note">Сайты не загрузились</div>` : html`<${Loading} />`;
+  const [s] = data;
+  const names = s.packets.map((p) => p.name);
+  const name = names.includes(picked) ? picked : names[0];
+  const p = s.packets.find((x) => x.name === name);
+  const suggestLeft = left(s.suggest);
+  const both = async () => {
+    await reload();
+    await reloadResearch();
+  };
+
+  async function run(path, body, after) {
+    setBusy(true);
+    const ok = await act(path, body || {}, both);
+    setBusy(false);
+    if (ok && after) after();
+  }
+
+  return html`
+    <section class="stack">
+      <div class="label">
+        <span>Сайты пакетов · <span class="mono">${p.domains.length}/${p.cap}</span></span>
+        <button class="link" disabled=${busy || suggestLeft === 0}
+          onClick=${() => run(`/api/miniapp/research/sites/${name}/suggest`)}>Подобрать сайты · ${suggestLeft}</button>
+      </div>
+      <${Packets} packets=${names} value=${name} onChange=${setPicked} />
+      <div class="list">
+        ${p.domains.length === 0 && html`<div class="empty">В пакете нет сайтов. Добавь ниже или подбери.</div>`}
+        ${p.domains.map(
+          (d) => html`<div class="row" key=${d.domain}>
+            <span class="row-text"><span class="mono">${d.domain}</span>
+              <span class="row-sub">${ORIGIN_MARK[d.origin] || d.origin}</span>
+            </span>
+            <span class="row-end">
+              <button class="icon-btn" aria-label="Убрать сайт" disabled=${busy}
+                onClick=${() => run(`/api/miniapp/research/sites/${name}/remove`, { domain: d.domain })}><${Icon} name="x" /></button>
+            </span>
+          </div>`,
+        )}
+      </div>
+      ${p.domains.length < p.cap &&
+      html`<div class="line">
+        <input class="field mono" value=${domain} maxlength="253" placeholder="example.com" aria-label="Новый сайт"
+          inputmode="url" autocomplete="off" spellcheck="false" onInput=${(e) => setDomain(e.currentTarget.value)} />
+        <button class="btn" disabled=${busy || !domain.trim()}
+          onClick=${() => run(`/api/miniapp/research/sites/${name}/add`, { domain }, () => setDomain(''))}>Добавить</button>
+      </div>`}
+      ${p.removed.length > 0 && html`<div class="note">Убраны: <span class="mono">${p.removed.join(', ')}</span></div>`}
+    </section>
+
+    ${p.candidates.length > 0 &&
+    html`<section class="stack">
+      <div class="label"><span>Кандидаты · <span class="mono">${p.candidates.length}</span></span></div>
+      <div class="list">
+        ${p.candidates.map(
+          (c) => html`<div class="row" key=${c.id}>
+            <span class="row-text"><span class="mono">${c.domain}</span>
+              <span class="row-sub">${c.why || CANDIDATE_MARK[c.origin] || c.origin}${c.seen > 1 ? ` · ×${c.seen}` : ''}</span>
+            </span>
+            <span class="row-end btns">
+              <button class="btn" disabled=${busy || p.domains.length >= p.cap}
+                onClick=${() => run(`/api/miniapp/research/candidates/${c.id}/add`, { epoch: c.epoch })}>Добавить</button>
+              <button class="icon-btn" aria-label="Не предлагать" disabled=${busy}
+                onClick=${() => run(`/api/miniapp/research/candidates/${c.id}/dismiss`, { epoch: c.epoch })}><${Icon} name="x" /></button>
+            </span>
+          </div>`,
+        )}
+      </div>
     </section>`}
   `;
 }

@@ -44,6 +44,12 @@ CONTENT_COLUMNS = {
     # token, kept out like the Telegram message id.
     "interest_suggest_batch": {"epoch", "message_id"},
     "interest_suggestion": {"text", "packet", "why", "topic_id"},
+    # Packet sites: a domain (and which packet it is for) hints at the
+    # owner's interests; a candidate's `why` is web-derived text; the
+    # epoch is a callback token; message_id is a Telegram id.
+    "packet_site": {"packet", "domain"},
+    "site_suggest": {"packet", "message_id"},
+    "packet_candidate": {"packet", "domain", "why", "epoch"},
     "study_clip": {"text", "url", "title", "text_sha256"},
     # Cross-checking: the other page's verbatim quote is web text too;
     # the verdict and the page's id are not.

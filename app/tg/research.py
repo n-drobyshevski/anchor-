@@ -262,6 +262,25 @@ PACKET_ERROR_RU = {
         "которые уже читались за последние 30 дней"
     ),
 }
+# The same two codes while the owner's packet sites are on
+# (app/core/packets.py, RESEARCH_SOURCES_ENABLED): where to add sites is
+# then a menu, not an env var -- or, when the job kept the sites the
+# search found off the list, the buttons under the line itself.
+SITES_MENU = "/menu → Исследования → Сайты пакетов"
+PACKET_ERROR_SOURCES_RU = {
+    search.NO_RESULTS_PROVIDER: (
+        "поиск не вернул ни одной страницы с сайтов набора ({where}); "
+        f"другие сайты можно добавить: {SITES_MENU}"
+    ),
+    search.NO_RESULTS_FILTERED: (
+        "поиск вернул страницы только с других сайтов, не из набора ({where}); "
+        f"их можно добавить: {SITES_MENU}"
+    ),
+}
+FILTERED_OFFER_RU = (
+    "поиск вернул страницы только с других сайтов, не из набора ({where}); "
+    "найденные сайты — кнопками ниже"
+)
 # Sites a «({where})» names before it says how many more there are.
 WHERE_MAX_DOMAINS = 5
 
@@ -314,10 +333,24 @@ def where(packet: str, domains) -> str:
     return f"{packet}: {shown}"
 
 
-def error_phrase(code: str | None, *, packet: str | None = None, domains=()) -> str:
+def error_phrase(
+    code: str | None,
+    *,
+    packet: str | None = None,
+    domains=(),
+    sources: bool = False,
+    offer: bool = False,
+) -> str:
     """The phrase for a failed job's code: with its packet's sites for a
     search that found nothing, ERROR_RU's otherwise, the fallback (with
-    the code) for one neither knows."""
+    the code) for one neither knows. With `sources` (the owner's packet
+    sites are on) the two codes that call for other sites point at the
+    menu instead of the env var; with `offer` too, `no_results_filtered`
+    points at the buttons under the line."""
+    if packet and sources and code == search.NO_RESULTS_FILTERED and offer:
+        return FILTERED_OFFER_RU.format(where=where(packet, domains))
+    if packet and sources and code in PACKET_ERROR_SOURCES_RU:
+        return PACKET_ERROR_SOURCES_RU[code].format(where=where(packet, domains))
     if packet and code in PACKET_ERROR_RU:
         return PACKET_ERROR_RU[code].format(
             where=where(packet, domains), setting=f"PACKET_{packet.upper()}"
@@ -336,6 +369,8 @@ def completion_text(
     visible_cards: int,
     packet: str | None = None,
     domains=(),
+    sources: bool = False,
+    offer: bool = False,
 ) -> str:
     """The one message a finished job earns (plan section 9).
 
@@ -345,7 +380,9 @@ def completion_text(
     constants above, but keeping the completion path duck-typed means
     it is exercised by a plain dict in tests without constructing one.
     `packet` and `domains` (its sites, from config) let a search that
-    found nothing say where it looked.
+    found nothing say where it looked; `sources` and `offer` are
+    `error_phrase`'s (the owner's packet sites, and buttons under the
+    line).
     """
     if status == "done":
         if visible_cards > 0:
@@ -357,7 +394,11 @@ def completion_text(
         return CANCELLED_TEXT
     if error_code in SUBSCRIPTION_RU:
         return subscription_notice(error_code)
-    return FAILED_TEXT.format(error=error_phrase(error_code, packet=packet, domains=domains))
+    return FAILED_TEXT.format(
+        error=error_phrase(
+            error_code, packet=packet, domains=domains, sources=sources, offer=offer
+        )
+    )
 
 
 # --- rendering ---

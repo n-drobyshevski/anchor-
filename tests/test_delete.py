@@ -46,6 +46,9 @@ from app.db.models import (
     IdleRun,
     InterestSuggestBatch,
     InterestSuggestion,
+    PacketCandidate,
+    PacketSite,
+    SiteSuggest,
     InterestTopic,
     Job,
     Journal,
@@ -375,6 +378,21 @@ async def _seed_everything(sessionmaker, *update_ids: int) -> None:
                 why="рядом с темой про сон",
                 status="added",
                 topic_id=topic.id,
+            )
+        )
+        # Packet sites: an added site, a «Подобрать сайты» run and a
+        # candidate it left (synthetic domains).
+        session.add(PacketSite(packet="forums", domain="forum.example", action="add"))
+        site_run = SiteSuggest(packet="forums", status="done", local_date=today)
+        session.add(site_run)
+        await session.flush()
+        session.add(
+            PacketCandidate(
+                packet="forums",
+                domain="board.example",
+                origin="suggested",
+                why="форум по теме",
+                suggest_id=site_run.id,
             )
         )
         session.add(

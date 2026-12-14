@@ -187,6 +187,28 @@ def filter_citations(
     return kept
 
 
+def off_list_hosts(
+    responses: Sequence[LLMResponse], allowed_domains: Sequence[str] | None
+) -> list[str]:
+    """The hosts of the pages the allowlist refused, every call summed, in
+    the provider's order, each once: what app/core/packets.py may keep as
+    a candidate for the packet (the host only -- never a path or a
+    query). Pages `parse_target` refuses are not hosts at all. Empty for
+    /web's open web (`None`), which refuses nothing for its site."""
+    if allowed_domains is None:
+        return []
+    hosts: list[str] = []
+    for response in responses:
+        for citation in response.citations:
+            target = parse_target(citation.url)
+            if isinstance(target, str) or target.literal_ip is not None:
+                continue
+            if domain_matches(target.host, allowed_domains) or target.host in hosts:
+                continue
+            hosts.append(target.host)
+    return hosts
+
+
 def _recent_only(
     citations: Sequence[Citation],
     *,
@@ -288,4 +310,36 @@ async def find_urls(
             responses, allowed_domains=allowed_domains, recent_urls=recent_urls
         ),
         responses=tuple(responses),
+    )
+
+
+# «Подобрать сайты» (app/research/site_suggest.py): sites for a packet,
+# asked of the same research model with its web search on. The second
+# sanctioned search call site (tests/test_web_search_isolation.py), and
+# for the same reason this module holds the first: one file says every
+# way a search leaves. Only the packet's kind and the saved topic names
+# are in its messages; site_suggest.py builds them, and the structured
+# answer it gets back is re-validated there, domain by domain.
+SITES_MAX_RESULTS = 10
+
+
+async def find_sites(
+    provider: LLMProvider,
+    messages: Sequence[LLMMessage],
+    *,
+    schema,
+    suggest_id: int,
+) -> LLMResponse:
+    """One searched call that answers in `schema` (a JSONSchema): the
+    sites the model found, each with one line on why. Unlike `find_urls`
+    the model's structured answer is kept -- it is the result -- and is
+    trusted for nothing: every domain is checked in code and every line
+    screened (app/research/site_suggest.py). No site hint: the point is
+    to find sites outside the packet. A provider error, or the Claude
+    subscription's `SubscriptionBusy`, propagates."""
+    return await provider.complete(
+        list(messages),
+        conversation_id=f"anchor-site-suggest-{suggest_id}",
+        json_schema=schema,
+        web_search=WebSearch(max_results=SITES_MAX_RESULTS),
     )

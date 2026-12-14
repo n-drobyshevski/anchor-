@@ -27,6 +27,7 @@ import decimal
 import re
 from typing import Callable, Mapping, NamedTuple
 
+from app.core import packets
 from app.core.clock import within_window
 from app.core.idle import (
     BACKFILL,
@@ -295,7 +296,10 @@ def config_from_settings(settings) -> IdleConfig:
         ),
         lens_packet=bool(settings.PACKET_LENS),
         suggest_weekly=settings.INTEREST_SUGGEST_WEEKLY,
-        suggest_packets=bool(settings.PACKET_FORUMS or settings.PACKET_GUIDES or settings.PACKET_REF),
+        # The packets as the owner has them (app/core/packets.py): env
+        # plus approved sites, from this process's snapshot, which the
+        # heartbeat re-reads every minute.
+        suggest_packets=any(packets.current(settings).values()),
         skills_enabled=settings.SKILLS_ENABLED,
         sub_kinds=frozenset(
             kind
