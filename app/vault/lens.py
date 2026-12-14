@@ -1884,12 +1884,15 @@ class ResearchTarget:
     note's, else None), and the current titles of the lens notes it
     names, in the gap's order -- a note that has left the lens is
     skipped, so the note never links (or names) one that is no longer
-    the user's lens."""
+    the user's lens. `domains` holds each of those notes' (`domain`,
+    `domain2`) from `vault_file`, in the same order
+    (anchor-vault-org-plan.md section 7): nothing else about any note."""
 
     gap_id: int
     kind: str
     title: str | None
     titles: tuple[str, ...]
+    domains: tuple[tuple[str | None, str | None], ...] = ()
 
 
 async def request_research(
@@ -2050,11 +2053,22 @@ async def research_target(
         return None
     kind, title, note_ids = row
     ids = [int(i) for i in (note_ids or ())]
-    current = dict(
-        (await session.execute(select(LensNote.id, LensNote.title).where(LensNote.id.in_(ids)))).all()
-    ) if ids else {}
-    titles = tuple(current[i] for i in dict.fromkeys(ids) if i in current)
-    return ResearchTarget(gap_id=gap_id, kind=kind, title=title, titles=titles)
+    current = {
+        note_id: (note_title, (domain, domain2))
+        for note_id, note_title, domain, domain2 in await session.execute(
+            select(LensNote.id, LensNote.title, VaultFile.domain, VaultFile.domain2)
+            .join(VaultFile, VaultFile.id == LensNote.vault_file_id)
+            .where(LensNote.id.in_(ids))
+        )
+    } if ids else {}
+    shown = [current[i] for i in dict.fromkeys(ids) if i in current]
+    return ResearchTarget(
+        gap_id=gap_id,
+        kind=kind,
+        title=title,
+        titles=tuple(t for t, _ in shown),
+        domains=tuple(d for _, d in shown),
+    )
 
 
 async def mark_research_adopted(
@@ -2193,6 +2207,9 @@ class DraftTarget:
     # named after the missing note.
     gap_kind: str = "link"
     gap_title: str | None = None
+    # Each lens note's (`domain`, `domain2`) from `vault_file`, in the
+    # order of `titles` (anchor-vault-org-plan.md section 7).
+    domains: tuple[tuple[str | None, str | None], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2612,10 +2629,16 @@ async def draft_target(
         return None
     ids = [int(i) for i in (draft.note_ids or ())]
     notes = {
-        note_id: (title, updated_at, path, sha)
-        for note_id, title, updated_at, path, sha in await session.execute(
+        note_id: (title, updated_at, path, sha, (domain, domain2))
+        for note_id, title, updated_at, path, sha, domain, domain2 in await session.execute(
             select(
-                LensNote.id, LensNote.title, LensNote.updated_at, VaultFile.path, VaultFile.disk_sha256
+                LensNote.id,
+                LensNote.title,
+                LensNote.updated_at,
+                VaultFile.path,
+                VaultFile.disk_sha256,
+                VaultFile.domain,
+                VaultFile.domain2,
             )
             .join(VaultFile, VaultFile.id == LensNote.vault_file_id)
             .where(LensNote.id.in_(ids))
@@ -2647,6 +2670,7 @@ async def draft_target(
         shas=shas,
         gap_kind=gap_kind,
         gap_title=gap_title,
+        domains=tuple(notes[i][4] for i in ids),
     )
 
 

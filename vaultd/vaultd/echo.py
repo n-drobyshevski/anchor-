@@ -19,8 +19,12 @@ before a byte is written:
 3. **The content is Echo's shape and nothing else.** At most
    `ECHO_WRITE_MAX_BYTES`, UTF-8, frontmatter that vaultd's strict
    loader parses, whose keys are exactly `anchor`, `source_urls` and
-   `gap` (`frontmatter_keys` otherwise: no `aliases`, no provenance
-   of its own, no `anchor_edited_*`), with `anchor: knowledge`
+   `gap`, plus at most the three keys V4 added (anchor-vault-org-plan.md
+   section 7): `domain` and `domain2`, each one of frontmatter.py's six
+   DOMAINS as a plain string, `domain2` only beside a `domain` and never
+   equal to it, and `tags` exactly `[resource]` (`frontmatter_keys`
+   otherwise: no `aliases`, no provenance of its own, no
+   `anchor_edited_*`, no other tag), with `anchor: knowledge`
    (`content_not_knowledge` otherwise: never `lens`, which only the
    user sets) and `source_urls` a list of strings, `gap` a positive
    integer. The note's resolved class must be knowledge. The check is
@@ -59,6 +63,10 @@ from vaultd.knowledge import Refused, _safe_segment
 from vaultd.store import Conflict, Store
 
 FRONTMATTER_KEYS = frozenset({frontmatter.MARK_KEY, "source_urls", "gap"})
+# anchor-vault-org-plan.md section 7: keys an Echo note may add, each
+# checked by `_check_org_keys`. Old bots send none of them.
+OPTIONAL_KEYS = frozenset({"domain", "domain2", "tags"})
+ECHO_TAGS = ["resource"]
 _SUFFIX = ".md"
 
 
@@ -109,8 +117,9 @@ def check_content(data: bytes) -> None:
     if frontmatter.note_mark(data) == "unknown":
         raise Refused("bad_frontmatter")
     loaded = frontmatter.load(data)
-    if loaded is None or set(loaded) != FRONTMATTER_KEYS:
+    if loaded is None or not FRONTMATTER_KEYS <= set(loaded) <= FRONTMATTER_KEYS | OPTIONAL_KEYS:
         raise Refused("frontmatter_keys")
+    _check_org_keys(loaded)
     urls, gap = loaded["source_urls"], loaded["gap"]
     if not isinstance(urls, list) or not all(isinstance(u, str) for u in urls):
         raise Refused("frontmatter_keys")
@@ -118,6 +127,22 @@ def check_content(data: bytes) -> None:
         raise Refused("frontmatter_keys")
     if loaded[frontmatter.MARK_KEY] != "knowledge":
         raise Refused("content_not_knowledge")
+
+
+def _check_org_keys(loaded: dict) -> None:
+    """`domain`, `domain2` and `tags`, when present (module docstring, 3).
+    Exact values only: Echo writes them lowercase, so a stray case or a
+    list is not Echo's shape."""
+    domain, domain2 = loaded.get("domain"), loaded.get("domain2")
+    for value in (domain, domain2):
+        if value is not None and not (isinstance(value, str) and value in frontmatter.DOMAINS):
+            raise Refused("frontmatter_keys")
+    if ("domain" in loaded and domain is None) or ("domain2" in loaded and domain2 is None):
+        raise Refused("frontmatter_keys")
+    if domain2 is not None and (domain is None or domain2 == domain):
+        raise Refused("frontmatter_keys")
+    if "tags" in loaded and loaded["tags"] != ECHO_TAGS:
+        raise Refused("frontmatter_keys")
 
 
 def _missing_folders(root: Path, inbox: str) -> tuple[str, ...]:

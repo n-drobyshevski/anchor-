@@ -106,8 +106,18 @@ def _response(cost: str = "0.003") -> LLMResponse:
     )
 
 
-async def _note(session, title: str, *, summary: str | None = None, body: str | None = None) -> LensNote:
-    file = VaultFile(path=f"Lens/{title}.md", role="note", note_class="knowledge")
+async def _note(
+    session,
+    title: str,
+    *,
+    summary: str | None = None,
+    body: str | None = None,
+    domain: str | None = None,
+    domain2: str | None = None,
+) -> LensNote:
+    file = VaultFile(
+        path=f"Lens/{title}.md", role="note", note_class="knowledge", domain=domain, domain2=domain2
+    )
     session.add(file)
     await session.flush()
     text_ = body or f"{title}: длинный текст заметки."
@@ -124,7 +134,7 @@ async def _garden(sessionmaker, *, sent: bool = True) -> dict[str, int]:
     """Two lens notes and one gap of each kind, sent in one garden message."""
     async with sessionmaker() as session:
         session.add(UserState(id=1, chat_id=555, notes_consent=True, vault_epoch=EPOCH, timezone=TZ))
-        ashby = await _note(session, "Ashby", summary="Кибернетик, закон разнообразия.")
+        ashby = await _note(session, "Ashby", summary="Кибернетик, закон разнообразия.", domain="technics")
         beer = await _note(session, "Beer", body="Бир   о   жизнеспособных   системах.\n" * 30)
         await session.commit()
         ids = {"ashby": ashby.id, "beer": beer.id}
@@ -435,7 +445,9 @@ async def test_research_target_mark_sent_adopted_and_reopened(sessionmaker):
         await session.commit()
     async with sessionmaker() as session:
         target = await lens.research_target(session, g["tension"], EPOCH, message_id=RESULT_MESSAGE)
-        assert target == lens.ResearchTarget(g["tension"], "tension", None, ("Ashby", "Beer"))
+        assert target == lens.ResearchTarget(
+            g["tension"], "tension", None, ("Ashby", "Beer"), (("technics", None), (None, None))
+        )
         assert await lens.research_target(session, g["tension"], "zzzzzz", message_id=RESULT_MESSAGE) is None
         assert await lens.research_target(session, g["tension"], EPOCH, message_id=GARDEN_MESSAGE) is None
         (shown,) = (await lens.research_gaps(session, [g["tension"], 9999])).values()
@@ -723,7 +735,7 @@ def test_the_note_has_echos_frontmatter_and_nothing_else():
     content = echo_note.render(gap_id=12, titles=("Ashby", "Beer"), cards=[_Card(CARD_TEXT), _Card("Второе.")])
     head, _sep, body = content.partition("\n---\n")
     front = yaml.safe_load(head.removeprefix("---\n"))
-    assert front == {"anchor": "knowledge", "source_urls": [URL], "gap": 12}
+    assert front == {"anchor": "knowledge", "tags": ["resource"], "source_urls": [URL], "gap": 12}
     assert body.startswith(echo_note.INBOX_NOTICE + "\n")
     assert "Линза: [[Ashby]] · [[Beer]]" in body
     assert f"## {CARD_TEXT}" in body
@@ -808,6 +820,8 @@ async def test_adopt_writes_one_note_adopts_the_cards_and_closes_the_gap(session
     ((path, (note_class, content)),) = vault.notes.items()
     assert (path, note_class) == (f"Echo/Inbox/{PROPOSED}.md", "knowledge")
     assert CARD_TEXT in content and "Второе." in content and "[[Ashby]]" in content
+    # anchor-vault-org-plan.md section 7: the lens note's domain, typed a resource.
+    assert "\ndomain: technics\ntags: [resource]\n" in content and "domain2" not in content
     async with sessionmaker() as session:
         row = (await session.execute(select(EchoChangeset))).scalar_one()
         assert (row.lens_gap_id, row.study_job_id, sorted(row.card_ids), row.confirmed_at) == (

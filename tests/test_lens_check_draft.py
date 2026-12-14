@@ -374,12 +374,12 @@ def test_render_draft_is_the_inbox_shape():
         gap_id=7, titles=["Ashby", "A|B"], body="Первый [[x]] абзац.\n\n# не заголовок\n<b>нет</b>"
     )
     lines = content.splitlines()
-    assert lines[:5] == ["---", "anchor: knowledge", "source_urls: []", "gap: 7", "---"]
-    assert lines[5] == echo_note.DRAFT_NOTICE
-    assert lines[7].startswith("Линза: [[Ashby]] · ") and "[[A|B]]" not in content
-    body = "\n".join(lines[9:])
+    assert lines[:6] == ["---", "anchor: knowledge", "tags: [resource]", "source_urls: []", "gap: 7", "---"]
+    assert lines[6] == echo_note.DRAFT_NOTICE
+    assert lines[8].startswith("Линза: [[Ashby]] · ") and "[[A|B]]" not in content
+    body = "\n".join(lines[10:])
     assert "[[" not in body and "\n#" not in "\n" + body and "<b>" not in body
-    assert "" in lines[9:]  # the paragraph break is kept
+    assert "" in lines[10:]  # the paragraph break is kept
     assert content.endswith("\n") and "\n\n\n" not in content
 
 
@@ -388,8 +388,12 @@ def test_render_draft_keys_are_what_vaultd_takes():
 
     content = echo_note.render_draft(gap_id=3, titles=["Ashby"], body="Текст.")
     front = yaml.safe_load(content.split("---")[1])
-    assert set(front) == {"anchor", "source_urls", "gap"}
-    assert front == {"anchor": "knowledge", "source_urls": [], "gap": 3}
+    assert set(front) == {"anchor", "tags", "source_urls", "gap"}
+    assert front == {"anchor": "knowledge", "tags": ["resource"], "source_urls": [], "gap": 3}
+    with_domain = echo_note.render_draft(gap_id=3, titles=["Ashby"], body="Текст.", domains=[("mind", "art")])
+    front = yaml.safe_load(with_domain.split("---")[1])
+    # One note: its domain2 is held by one note only, so no domain2.
+    assert front == {"anchor": "knowledge", "domain": "mind", "tags": ["resource"], "source_urls": [], "gap": 3}
 
 
 # --- «в Inbox» --------------------------------------------------------------------------
@@ -408,12 +412,46 @@ async def rows(sessionmaker) -> list[EchoChangeset]:
         return list((await session.execute(select(EchoChangeset).order_by(EchoChangeset.id))).scalars())
 
 
+async def set_domains(sessionmaker, note_id: int, domain: str | None, domain2: str | None = None) -> None:
+    """The vault pass stored a lens note's domains (V1)."""
+    async with sessionmaker() as session:
+        file_id = (await session.get(LensNote, note_id)).vault_file_id
+        await session.execute(
+            update(VaultFile).where(VaultFile.id == file_id).values(domain=domain, domain2=domain2)
+        )
+        await session.commit()
+
+
+async def test_draft_target_gives_the_lens_notes_domains_in_title_order(sessionmaker):
+    # anchor-vault-org-plan.md section 7: the domains ride alongside the titles.
+    vault = FakeVault()
+    ids = await drafted(sessionmaker, vault)
+    await set_domains(sessionmaker, ids["a"], "mind", "philosophy")
+    await set_domains(sessionmaker, ids["b"], "technics")
+    async with sessionmaker() as session:
+        target = await lens.draft_target(session, ids["missing"], EPOCH)
+    assert target.titles == ("Ashby",) and target.domains == (("mind", "philosophy"),)
+
+
+async def test_in_inbox_writes_the_lens_notes_domain(sessionmaker):
+    vault = FakeVault()
+    ids = await drafted(sessionmaker, vault)
+    await set_domains(sessionmaker, ids["a"], "mind", "philosophy")
+    assert await write(sessionmaker, vault, ids["missing"]) == echo_write.OK
+    content = vault.notes["Echo/Inbox/Разнообразие.md"][1]
+    assert content == echo_note.render_draft(
+        gap_id=ids["missing"], titles=["Ashby"], body=BODY, domains=[("mind", "philosophy")]
+    )
+    assert content.startswith("---\nanchor: knowledge\ndomain: mind\ntags: [resource]\nsource_urls: []\n")
+
+
 async def test_in_inbox_writes_the_note_under_the_missing_title(sessionmaker):
     vault = FakeVault()
     ids = await drafted(sessionmaker, vault)
     assert await write(sessionmaker, vault, ids["missing"]) == echo_write.OK
     content = vault.notes["Echo/Inbox/Разнообразие.md"][1]
     assert content == echo_note.render_draft(gap_id=ids["missing"], titles=["Ashby"], body=BODY)
+    assert "\ntags: [resource]\n" in content and "domain" not in content  # the lens note has none
     (row,) = await rows(sessionmaker)
     assert row.purpose == "note" and row.confirmed_at == NOW and row.lens_gap_draft_id == ids["draft"]
     after = await draft(sessionmaker, ids["missing"])
