@@ -16,12 +16,15 @@ synthetic. What is pinned:
 
 from __future__ import annotations
 
+import hashlib
+import json
+
 from sqlalchemy import select
 
 from app.db.models import NoteLink, VaultFile
 from app.vault import lens
 from app.vault.client import Graph, GraphEdge, GraphNode
-from tests.test_lens_sync import ASHBY, BEER, _lens_vault, _link_key, _pass, _seed
+from tests.test_lens_sync import ASHBY, BEER, _lens_vault, _link_key, _pass, _seed, _versions
 
 VARIETY = "Lens/Concepts/Requisite variety.md"
 BEER_PATH = "Lens/People/Beer.md"
@@ -132,6 +135,48 @@ async def test_typed_edges_from_an_untracked_source_are_left_out(sessionmaker):
     )
     await _pass(sessionmaker, vault)
     assert await _typed_links(sessionmaker) == [(BEER_PATH, VARIETY, None, False, "author")]
+
+
+# --- the lens version hash -----------------------------------------------------------
+
+
+def test_version_hash_keeps_body_link_pairs_as_before_v1():
+    """A lens with body links only hashes exactly as before V1, so the
+    deploy records no new version for it."""
+    edges = [("A", "B"), ("B", "A")]
+    before_v1 = hashlib.sha256(
+        json.dumps(
+            {"notes": ["h1", "h2"], "edges": sorted([list(e) for e in edges])},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    assert lens.version_hash(["h1", "h2"], edges) == before_v1
+
+
+def test_version_hash_counts_the_edge_type():
+    plain = lens.version_hash(["h1"], [("A", "B")])
+    extends = lens.version_hash(["h1"], [("A", "B"), ("A", "B", "extends")])
+    opposes = lens.version_hash(["h1"], [("A", "B"), ("A", "B", "opposes")])
+    assert len({plain, extends, opposes}) == 3
+    # Order still does not matter, typed or not.
+    assert extends == lens.version_hash(["h1"], [("A", "B", "extends"), ("A", "B")])
+
+
+async def test_retyping_a_lens_edge_records_a_new_version(sessionmaker):
+    """`extends` to `opposes` between the same two lens notes is a new
+    lens version (V2 reads `opposes` pairs as written-down tensions)."""
+    await _seed(sessionmaker)
+    vault = _lens_vault()
+    vault.typed_links[BEER_PATH] = [("extends", "Requisite variety")]
+    assert (await _pass(sessionmaker, vault)).lens_changed is True
+    assert (await _pass(sessionmaker, vault)).lens_changed is False
+    count = len(await _versions(sessionmaker))
+
+    vault.typed_links[BEER_PATH] = [("opposes", "Requisite variety")]
+    result = await _pass(sessionmaker, vault)
+    assert result.links_rewritten is True and result.lens_changed is True
+    assert len(await _versions(sessionmaker)) == count + 1
 
 
 # --- domains -------------------------------------------------------------------------

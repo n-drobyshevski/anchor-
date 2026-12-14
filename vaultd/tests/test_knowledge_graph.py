@@ -494,6 +494,20 @@ async def test_other_keys_and_other_shapes_are_ignored(client, vault: Path):
     assert _edges_of(await _graph(client), "Lens/Cybernetics.md") == []
 
 
+@pytest.mark.parametrize("value", ["[[Ashby]]", "[[[Ashby]], [[Beer]]]", "\n  - [[Ashby]]"])
+async def test_an_unquoted_typed_link_is_ignored(client, vault: Path, value):
+    """Unquoted, `[[Ashby]]` is YAML for a nested list, not a string, so
+    it gives no edge (plan section 3.1: anything else is ignored
+    silently). The README tells the user to quote it."""
+    write(vault, "Lens/Cybernetics.md", note(None, "Body.\n", props=f"author: {value}\n"))
+    write(vault, "Lens/People/Ashby.md", note())
+    write(vault, "Lens/People/Beer.md", note())
+    graph = await _graph(client)
+    # The note parses and is visible: its empty edge list is a real result.
+    assert "Lens/Cybernetics.md" in {node["path"] for node in graph["nodes"]}
+    assert _edges_of(graph, "Lens/Cybernetics.md") == []
+
+
 async def test_a_hidden_notes_typed_properties_are_never_edges(client, vault: Path):
     write(vault, "Library/CCRU.md", note())
     write(vault, "Life/Партнёр.md", note(None, props='author: "[[CCRU]]"\nopposes: "[[Wanted from personal]]"\n'))

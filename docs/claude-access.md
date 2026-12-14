@@ -344,8 +344,10 @@ counted. Use plain `-c` (autocommit); a call inside a transaction you
 roll back is still reported, as a read without a record. `debug.lens_note`, `debug.note_link`, `debug.lens_version` and
 `debug.lens_read` carry ids, hashes, lengths, booleans and counts only:
 no title, summary, body or link text. Since V1, `debug.note_link` also
-has each link's `type` and `debug.vault_file` each note's `domain` and
-`domain2`, all closed vocabularies. `debug.lens_round` (L2) has every
+has each link's `type` (`link`, `author`, `extends`, `opposes`,
+`answers`). A note's `domain` and `domain2` stay out of
+`debug.vault_file`: they are the user's own label for what the note is
+about; the sync pass logs only how many changed (`domains=`). `debug.lens_round` (L2) has every
 column but the selector's rationale (and, since L5, `idle_run_id`:
 there is no `idle_run` view to join it to). L2 also adds `debug.review_proposal`
 (new in L2): ids, kind, status, times, `lens_round_id`, `lens_note_ids`

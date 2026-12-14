@@ -22,12 +22,17 @@ frontmatter.py).
   id taken from the sequence before the query and row inserted after
   (e4c7a2d9b1f3's docstring), then REVOKE from PUBLIC and GRANT EXECUTE
   to `anchor_lens` again when the role exists.
-- Debug views: `debug.note_link` gains `type` and `debug.vault_file`
-  gains `domain, domain2` -- closed vocabularies, no content. Appended
-  with CREATE OR REPLACE, which keeps the grants.
+- Debug view: `debug.note_link` gains `type` -- a link's kind, like
+  the `outside` and `unresolved` flags beside it, so production can
+  check that typed edges arrive (`select type, count(*) ...`). Appended
+  with CREATE OR REPLACE, which keeps the grant. `debug.vault_file`
+  does not gain `domain`/`domain2`: a domain is the user's own label
+  for what a note is about, and plan section 3.3 does not ask for it
+  there (tests/test_debug_views.py lists both as content). The sync
+  pass logs how many notes' domains changed, as a count.
 
 Reversible: the downgrade restores e4c7a2d9b1f3's exact functions and
-grants, the views' old columns and their grant, and drops the columns.
+grants, the view's old columns and its grant, and drops the columns.
 
 Revision ID: a6c1e9d4b7f2
 Revises: f3a8c1d6b2e4
@@ -51,18 +56,12 @@ LENS_ROLE = 'anchor_lens'
 DOMAINS = "('philosophy', 'mind', 'technics', 'politics', 'art', 'religion')"
 EDGE_TYPES = "('link', 'author', 'extends', 'opposes', 'answers')"
 
-# The views as e4c7a2d9b1f3 and c3e8f5a1d2b6 left them.
+# The view as e4c7a2d9b1f3 left it.
 NOTE_LINK_VIEW_BEFORE = (
     'id, src_file_id, dst_file_id, outside, unresolved_text is not null as unresolved'
 )
-VAULT_FILE_VIEW_BEFORE = (
-    'id, role, state, reason, memory_id, local_date, hold_id, '
-    'disk_sha256 is not null as seen, render_digest is not null as rendered, '
-    'missing_since, created_at, updated_at, note_class'
-)
 VIEWS = {
     'note_link': (NOTE_LINK_VIEW_BEFORE, NOTE_LINK_VIEW_BEFORE + ', type'),
-    'vault_file': (VAULT_FILE_VIEW_BEFORE, VAULT_FILE_VIEW_BEFORE + ', domain, domain2'),
 }
 
 FUNCTIONS = ('lens.notes()', 'lens.graph()')

@@ -55,7 +55,9 @@ CONTENT_COLUMNS = {
     "oauth_request": {"client_id", "redirect_uri", "resource", "scope", "code_challenge", "code_sha256"},
     # 8a. A path is a file name the user chose, a note's title is
     # content, and a hash of a short fact confirms a guess at its text.
-    "vault_file": {"path", "disk_sha256", "render_digest"},
+    # V1 (anchor-vault-org-plan.md section 3.3): a domain is the
+    # user's own label for what a note is about.
+    "vault_file": {"path", "disk_sha256", "render_digest", "domain", "domain2"},
     "vault_hold": {"payload"},
     "note_chunk_personal": {"heading", "text", "tsv"},
     "note_chunk_knowledge": {"heading", "text", "tsv"},

@@ -489,10 +489,15 @@ async def delete_links(session: AsyncSession) -> int:
 # --- versions --------------------------------------------------------------------
 
 
-def version_hash(body_hashes: Iterable[str], edges: Iterable[tuple[str, str]]) -> str:
+def version_hash(body_hashes: Iterable[str], edges: Iterable[tuple[str, ...]]) -> str:
     """sha256 over the sorted body hashes and the sorted lens-to-lens
     edges (src title, dst title): the same lens in any order hashes the
-    same (plan section 5)."""
+    same (plan section 5).
+
+    A typed edge (anchor-vault-org-plan.md section 3.1) is (src title,
+    dst title, type), so changing a property's type (`extends` to
+    `opposes`) is a new version. A body link stays a pair, so a lens
+    with no typed edges hashes exactly as it did before V1."""
     payload = json.dumps(
         {"notes": sorted(body_hashes), "edges": sorted([list(edge) for edge in edges])},
         ensure_ascii=False,
@@ -506,9 +511,9 @@ async def _current_version(session: AsyncSession) -> tuple[str, int]:
     body_hashes = list((await session.execute(select(LensNote.body_hash))).scalars())
     src, dst = aliased(LensNote), aliased(LensNote)
     edges = [
-        (s, d)
-        for s, d in await session.execute(
-            select(src.title, dst.title)
+        (s, d) if kind == "link" else (s, d, kind)
+        for s, d, kind in await session.execute(
+            select(src.title, dst.title, NoteLink.type)
             .select_from(NoteLink)
             .join(src, src.vault_file_id == NoteLink.src_file_id)
             .join(dst, dst.vault_file_id == NoteLink.dst_file_id)

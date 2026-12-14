@@ -6,7 +6,8 @@
   note's `domain` and `domain2`, after every column they had before, in
   the same order, and each call still leaves its `lens_read` row --
   run as `anchor_lens` itself, as tests/test_lens_db.py does.
-- The debug views gain the new columns (no content), and `anchor_lens`
+- `debug.note_link` gains `type`; `debug.vault_file` does not gain the
+  domains (a note's own label, tests/test_debug_views.py). `anchor_lens`
   still sees nothing outside its functions.
 - The migration round-trips: the downgrade restores e4c7a2d9b1f3's
   functions, their grants and the views as they were.
@@ -142,16 +143,17 @@ async def test_vault_file_domains_are_closed(sessionmaker, column):
                 await session.commit()
 
 
-async def test_debug_views_carry_type_and_domains(sessionmaker):
+async def test_debug_link_view_carries_the_type_and_not_the_domains(sessionmaker):
     await _seed(sessionmaker)
     _keys, rows = await _as(sessionmaker, "anchor_debug", "select type from debug.note_link order by id")
     assert [r.type for r in rows] == ["link", "author", "answers", "opposes", "extends"]
-    _keys, rows = await _as(
-        sessionmaker, "anchor_debug", "select domain, domain2 from debug.vault_file order by id"
-    )
-    assert [tuple(r) for r in rows] == [("technics", "mind"), ("politics", None), ("art", None)]
     _keys, dumped = await _as(sessionmaker, "anchor_debug", "select * from debug.note_link")
     assert "Dark room problem" not in repr(dumped)
+    keys, dumped = await _as(sessionmaker, "anchor_debug", "select * from debug.vault_file")
+    assert len(dumped) == 3
+    assert not {"domain", "domain2"} & set(keys)
+    for domain in ("technics", "mind", "politics", "art"):
+        assert f"'{domain}'" not in repr(dumped)
 
 
 @pytest.mark.parametrize("table", ["public.note_link", "public.vault_file", "debug.note_link", "debug.vault_file"])
@@ -204,7 +206,7 @@ def test_migration_round_trip(scratch_database):  # noqa: F811
     assert _columns(scratch_database, "public", "note_link")[-1] == "type"
     assert _columns(scratch_database, "public", "vault_file")[-2:] == ["domain", "domain2"]
     assert _columns(scratch_database, "debug", "note_link") == views_before["note_link"] + ["type"]
-    assert _columns(scratch_database, "debug", "vault_file") == views_before["vault_file"] + ["domain", "domain2"]
+    assert _columns(scratch_database, "debug", "vault_file") == views_before["vault_file"]
     assert _function_result(scratch_database, "notes") == notes_before[: -1] + ", domain text, domain2 text)"
     assert _function_result(scratch_database, "graph") == graph_before[: -1] + ", type text)"
     assert _grants(scratch_database) == grants_before

@@ -5489,10 +5489,11 @@ they find notes.
 
 ## Vault organisation: only the domain rule and Videos are enforced on writes
 
-From the vault-org plan (section 12). Of the vault's rules, Claude's
-write tools will refuse only two: a note under `Library/` without a
-valid single `domain` (hubs, catalogs and the Vault Policy note
-exempt), and any write under `Videos/`. The link grammar (3 to 6
+From the vault-org plan (section 12); the refusals land in V3 (plan
+section 6.2), not yet built. Of the vault's rules, Claude's write tools
+will refuse only two: a note under `Library/` without a valid single
+`domain` (hubs, catalogs and the Vault Policy note exempt), and any
+write under `Videos/`. The link grammar (3 to 6
 contextual links, at most 2 cross-domain links under «Мостики», no
 upward links from concepts) is prompt guidance only: counting links in
 a write is easy to get wrong, and a refused write over a link count
@@ -5504,8 +5505,9 @@ meant to leave without one.
 
 ## Vault organisation: rule refusals may name the rule
 
-From the vault-org plan (section 12). A write refused for breaking one
-of the vault's rules (`no_domain`, `domain_list`, `raw_folder`) gets
+From the vault-org plan (section 12); lands with the rule refusals in
+V3 (plan section 6.2), not yet built. A write refused for breaking one
+of the vault's rules (`no_domain`, `domain_list`, `raw_folder`) will get
 its own short text, which names the rule and carries no path and no
 content: Claude can fix the note and try again. Every safety refusal
 (injection, secrets, caps, compare-and-swap, the knowledge boundary)
@@ -5517,13 +5519,14 @@ looks for, or a rule refusal's text has to name a path to be useful.
 
 ## Vault organisation: Videos is excluded from search, not demoted
 
-From the vault-org plan (section 12). Raw transcripts under `Videos`
-compete with the notes made from them in `search_library`. They are
-left out of search results altogether, in the same SQL statement and
-before `LIMIT`, rather than ranked lower: a demoted transcript still
-crowds out notes whenever it matches better. They stay indexed, so
-consent and deletion work as for any knowledge note, and `get_note`
-still reads them by path.
+From the vault-org plan (section 12); lands in V4 (plan section 8,
+`search_exclude`), not yet built. Raw transcripts under `Videos`
+compete with the notes made from them in `search_library`. From V4
+they will be left out of search results altogether, in the same SQL
+statement and before `LIMIT`, rather than ranked lower: a demoted
+transcript still crowds out notes whenever it matches better. They
+stay indexed, so consent and deletion work as for any knowledge note,
+and `get_note` still reads them by path.
 
 **Wrong if:** the user wants a transcript found by search when no note
 covers it yet, or excluded chunks start leaking into results through a
