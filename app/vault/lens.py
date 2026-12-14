@@ -2105,7 +2105,7 @@ async def reopen_researched(session: AsyncSession, gap_id: int) -> bool:
 # --- L6a: the garden's «применить» (docs/decisions.md, L6a) ---------------------------
 
 # A gap kind -> the kind of draft the garden can make for it: a `link`
-# gap's line for the «## Связи» footer of its two notes («применить»),
+# gap's link sentence for its two notes («применить»),
 # a `missing_note` gap's drafted knowledge note for the inbox
 # («набросать»).
 DRAFT_KINDS = {"link": "link", "missing_note": "note"}

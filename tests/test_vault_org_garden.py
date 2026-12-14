@@ -23,13 +23,13 @@ import datetime
 import json
 import logging
 
+from conftest import FakeLLMProvider
 from sqlalchemy import select
 
 from app.core import lens_graph as g
 from app.core.idle import lens_garden
 from app.db.models import LensNote, NoteLink, VaultFile
 from app.vault import lens
-from conftest import FakeLLMProvider
 from tests.test_lens_garden_idle import KNOWLEDGE_TITLE, _reply, _run, _seed
 
 NOW = datetime.datetime(2026, 9, 30, 12, 0, tzinfo=datetime.timezone.utc)
@@ -359,7 +359,11 @@ def test_version_hash_without_domains_is_unchanged():
     assert lens.version_hash(["h1"], [], [("A", "art", None)]) != lens.version_hash(["h1"], [])
 
 
-async def test_a_run_drops_a_one_source_missing_note_logs_a_count_and_records_the_rest(sessionmaker, caplog):
+async def test_a_run_drops_a_one_source_missing_note_logs_a_count_and_records_the_rest(
+    sessionmaker, caplog, monkeypatch
+):
+    # Alembic's in-process run disables existing loggers: re-enable.
+    monkeypatch.setattr(logging.getLogger(lens_garden.__name__), "disabled", False)
     seeded = await _seed(sessionmaker)
     ids = seeded.ids
     await _set_domains(sessionmaker, {seeded.files["Кибернетика"]: ("philosophy", None)})

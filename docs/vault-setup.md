@@ -380,13 +380,24 @@ the inbox.
 knowledge notes, yours) and forgets which ones Echo wrote, so
 `/lens undo` can no longer take them back.
 
-### «Применить»: a link line in two lens notes (L6a)
+### «Применить»: a link sentence in two lens notes (L6a, link grammar since vault-org V2)
 
 Under a garden `link` gap, «применить» has the garden's model write one
 line on why the two notes connect, sends it as its own card, and «Да,
-записать» appends `- [[Other]] — line` to the footer section of both
-notes (`footer_heading` in `Anchor/graph.md`, section 11; default
-`## Связи`). Nothing is written before that tap; the line is written
+записать» writes it into both notes as one sentence with the link
+inside, `[[Other]] — line`, following the vault's link grammar
+(docs/decisions.md, «Применить» follows the link grammar):
+
+- the two notes have different `domain`s: an item `- [[Other]] — line`
+  under `## Мостики` (the heading is added at the end of the note when
+  it has none). If either note that would get it already holds two
+  links there, nothing is written and Echo says «В «Мостиках» уже две
+  ссылки»: make room and tap «применить» again;
+- the same `domain`, or either note without one: a paragraph of its own
+  at the end of the note's text (before its «Мостики» section).
+
+`## Связи` is never written, and `Anchor/graph.md` (section 11) does
+not affect it. Nothing is written before that tap; the line is written
 only if neither note changed since Echo read it.
 
 **Deploy the vault service first** and set its switch:
@@ -410,7 +421,7 @@ Echo notes a day. Set `LENS_DRAFT_ENABLED=true` on the bot;
 no setting at all: it reads only the bot's own copy of the lens.
 
 **What the vault service allows Echo** here: exactly two existing lens
-notes per write, one footer line each, compare-and-swap on the versions
+notes per write, one link sentence each, compare-and-swap on the versions
 the bot read, `anchor_edited_by: echo` stamped, both notes or neither.
 A knowledge, personal or `never` note, anything under `Anchor/`, a
 symlink or a note whose name cannot be a link is refused. A note that

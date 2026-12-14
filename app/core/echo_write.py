@@ -5,8 +5,10 @@ only module that writes or undoes anything in the vault on Echo's own
 behalf (a test pins it): «в Inbox» on a research's result message
 becomes one knowledge note in vaultd's `echo_inbox`, and `/lens undo`
 takes the newest one back. «Да, записать» on the garden's link card
-(L6a, docs/decisions.md) appends one line to the «## Связи» footer of
-two lens notes, and «в Inbox» on its drafted note writes one knowledge
+(L6a, docs/decisions.md) writes one sentence linking each of two lens
+notes to the other -- placed by vaultd by the vault's link grammar: a
+paragraph at the end of the text, or an item under «## Мостики» when
+their domains differ -- and «в Inbox» on its drafted note writes one knowledge
 note into the inbox, as research adoption does. It never writes a memory: a lens card is material to
 read, not something Echo knows about the user.
 
@@ -51,9 +53,11 @@ app/core/lens_assist.py made the line, and never writes):
    `written` (its text cleared), the gap `done`. Both notes already
    link each other: no changeset, the row is deleted, the gap `done`
    (EXISTS). A note changed since (412): the row is deleted, the draft
-   stale (CHANGED_SINCE). A refusal: the row is deleted, the draft
-   failed (REFUSED). No answer: everything stays, and the next tap
-   replays (UNAVAILABLE).
+   stale (CHANGED_SINCE). «Мостики» already full (vaultd's rule
+   refusal, 409 `bridges_full`): the row is deleted, the draft failed,
+   the gap stays open (BRIDGES_FULL). Any other refusal: the row is
+   deleted, the draft failed (REFUSED). No answer: everything stays,
+   and the next tap replays (UNAVAILABLE).
 
 **`write_gap_note`**, «в Inbox» on the garden's drafted note (L6a,
 «набросать»): the same steps through `write_gap_draft`, with the note
@@ -161,6 +165,10 @@ PARTIAL = "partial"
 # already link each other (vaultd wrote nothing).
 CHANGED_SINCE = "changed_since"
 EXISTS = "exists"
+# A link whose notes' domains differ goes under «Мостики», and one of
+# them already holds two links there (vaultd's 409 `bridges_full`,
+# anchor-vault-org-plan.md section 1.4): nothing written, the gap open.
+BRIDGES_FULL = "bridges_full"
 # The draft's kind is switched off: nothing written, the draft kept.
 OFF = "off"
 # decline_gap_draft's outcomes besides STALE and UNAVAILABLE.
@@ -327,7 +335,7 @@ async def write_gap_draft(
     (`write_gap_link`'s steps), «в Inbox» on a drafted note
     (`write_gap_note`'s) -- module docstring. `kind` (`link` or `note`)
     restricts it to one; None takes the gap's draft as it is. Returns
-    `OK`, `EXISTS` (a link only), `STALE`, `OFF` (the draft's kind is
+    `OK`, `EXISTS` and `BRIDGES_FULL` (a link only), `STALE`, `OFF` (the draft's kind is
     switched off: nothing written, the draft kept), `CHANGED_SINCE`, `REFUSED`
     (vaultd, or the content check, said no: nothing was written) or
     `UNAVAILABLE` (the vault did not answer; the next tap replays).
@@ -483,6 +491,14 @@ async def _post_link(
         _log("link_" + outcome, changeset_id=row_id)
         return outcome
     now = clock.now_utc()
+    if put.refused == BRIDGES_FULL:
+        # A rule refusal: nothing written, no changeset. The draft is
+        # failed (the next «применить» asks again once there is room).
+        await session.delete(row)
+        await lens.finish_draft(session, draft_id, "failed", now)
+        await session.commit()
+        _log("link_" + BRIDGES_FULL, changeset_id=row_id)
+        return BRIDGES_FULL
     if put.files == 0 and not put.replayed:
         # Both notes already link each other: vaultd recorded nothing.
         await session.delete(row)

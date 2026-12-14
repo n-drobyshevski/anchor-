@@ -152,10 +152,10 @@ function Gap({ gap, busy, run, left, applyLeft, draftLeft }) {
     </div>`}
     ${assist && assist.kind !== 'note' && assist.can_write && assist.text &&
     html`<div class="stack">
-      <div class="quote small">- [[${gap.titles[1]}]] — ${assist.text} <span class="muted">(в «${gap.titles[0]}»)</span></div>
-      <div class="quote small">- [[${gap.titles[0]}]] — ${assist.text} <span class="muted">(в «${gap.titles[1]}»)</span></div>
+      <div class="quote small">[[${gap.titles[1]}]] — ${assist.text} <span class="muted">(в «${gap.titles[0]}»)</span></div>
+      <div class="quote small">[[${gap.titles[0]}]] — ${assist.text} <span class="muted">(в «${gap.titles[1]}»)</span></div>
       ${confirming
-        ? html`<span class="small">Точно? Допишу в «${gap.titles[0]}» и «${gap.titles[1]}».</span>
+        ? html`<span class="small">Точно? Допишу в «${gap.titles[0]}» и «${gap.titles[1]}» — в конец текста, а если у заметок разные domain, в «Мостики».</span>
             <div class="btns">
               <button class="btn primary" disabled=${busy} onClick=${() => { setConfirming(false); run(`${base}/write`); }}>Да, записать</button>
               <button class="btn ghost" disabled=${busy} onClick=${() => setConfirming(false)}>Нет</button>

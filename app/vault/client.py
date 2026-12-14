@@ -286,12 +286,22 @@ class EchoPut:
 @dataclass(frozen=True)
 class LensLinkPut:
     """`POST /v1/echo/links`'s body (L6a): how many of the two lens notes
-    got the footer line (0 when both already linked each other, and
+    got the link sentence (0 when both already linked each other, and
     nothing was written), and whether this was a replay of a changeset
-    vaultd had already written."""
+    vaultd had already written. `refused` is the one rule refusal vaultd
+    names (`LENS_LINK_RULE_REFUSALS`: «Мостики» already holds two links),
+    with nothing written; None otherwise."""
 
     files: int
     replayed: bool
+    refused: str | None = None
+
+
+# The rule refusals `POST /v1/echo/links` answers with their code (409
+# `{"error": code}`), unlike its safety refusals (the bare 403):
+# anchor-vault-org-plan.md section 1.4's two links under «Мостики».
+LENS_LINK_BRIDGES_FULL = "bridges_full"
+LENS_LINK_RULE_REFUSALS = frozenset({LENS_LINK_BRIDGES_FULL})
 
 
 @dataclass(frozen=True)
@@ -723,6 +733,21 @@ def _count(value: Any) -> int:
     return value
 
 
+def _rule_code(raw: bytes, codes: frozenset[str]) -> str | None:
+    """The rule code of a 409 body `{"error": code}`, when it is exactly
+    that and `code` is one of `codes`; else None."""
+    if len(raw) > 256:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict) or set(parsed) != {"error"}:
+        return None
+    code = parsed["error"]
+    return code if isinstance(code, str) and code in codes else None
+
+
 def _status_error(status: int) -> str:
     if status == 401:
         return errors.UNAUTHORIZED
@@ -796,10 +821,14 @@ class VaultClient:
         params: dict[str, str] | None = None,
         body: dict | None = None,
         conflict_ok: bool = False,
+        rule_codes: frozenset[str] = frozenset(),
     ) -> dict | None:
         """The answer's JSON object. With `conflict_ok`, a 409 is not an
         error: it returns None, for the one route where a conflict is an
-        expected outcome rather than a failure (`post_board`)."""
+        expected outcome rather than a failure (`post_board`). With
+        `rule_codes`, a 409 whose body is exactly `{"error": code}` for
+        one of them returns `{"refused": code}` (`post_lens_link`'s rule
+        refusal); any other 409 is still CONFLICT."""
         headers = {"Authorization": f"Bearer {self._token}"}
         try:
             async with self._opener() as session:
@@ -819,6 +848,10 @@ class VaultClient:
             raise VaultError(errors.UNAVAILABLE) from None
         if status == 409 and conflict_ok:
             return None
+        if status == 409 and rule_codes:
+            code = _rule_code(raw, rule_codes)
+            if code is not None:
+                return {"refused": code}
         if status != 200:
             raise VaultError(_status_error(status))
         _require(len(raw) <= MAX_RESPONSE_BYTES)
@@ -1150,19 +1183,22 @@ class VaultClient:
         _require(isinstance(replayed, bool))
         return PruneApplied(files=_count(data.get("files")), removed=_count(data.get("removed")), replayed=replayed)
 
-    # -- L6a: Echo's footer line in two lens notes ------------------------------------
+    # -- L6a: Echo's link sentence in two lens notes ---------------------------------
 
     async def post_lens_link(
         self, notes: list[tuple[str, str]], reason: str, changeset: str
     ) -> LensLinkPut:
-        """Append `- [[Other]] — reason` to the «## Связи» footer of each
-        of two lens notes (`notes`: `(path, if_sha256)` twice, the hashes
-        the bot read), as one Echo changeset. CONFLICT (412) when either
-        note changed since; NOT_FOUND for a missing note, or a vaultd
-        whose VAULT_LENS_LINKS is off; REFUSED for every other refusal;
-        UNAVAILABLE for a transport failure, after which the same
-        `changeset` replays safely. Called by app/core/echo_write.py
-        only."""
+        """Write the sentence `[[Other]] — reason` into each of two lens
+        notes (`notes`: `(path, if_sha256)` twice, the hashes the bot
+        read), as one Echo changeset; vaultd places it by the link
+        grammar (a paragraph at the end of the text, or an item under
+        «## Мостики» when the notes' domains differ). CONFLICT (412)
+        when either note changed since; NOT_FOUND for a missing note, or
+        a vaultd whose VAULT_LENS_LINKS is off; `refused` set to
+        `bridges_full` (409) when «Мостики» already holds two links,
+        nothing written; REFUSED for every other refusal; UNAVAILABLE
+        for a transport failure, after which the same `changeset`
+        replays safely. Called by app/core/echo_write.py only."""
         data = await self._request(
             "POST",
             "/v1/echo/links",
@@ -1171,7 +1207,10 @@ class VaultClient:
                 "reason": reason,
                 "changeset": changeset,
             },
+            rule_codes=LENS_LINK_RULE_REFUSALS,
         )
+        if set(data) == {"refused"} and data["refused"] in LENS_LINK_RULE_REFUSALS:
+            return LensLinkPut(files=0, replayed=False, refused=data["refused"])
         replayed = data.get("replayed")
         _require(isinstance(replayed, bool) and isinstance(data.get("written"), list))
         return LensLinkPut(files=_count(data.get("files")), replayed=replayed)

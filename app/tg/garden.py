@@ -89,8 +89,10 @@ the two notes connect (the daily quota LENS_APPLY_PER_DAY, the budget,
 and vaultd's own VAULT_LENS_LINKS are checked first), and the item reads
 «— пишу строку связи…». `send_assist_results`, called after the job and
 after every vault pass under the same holds, sends the line as its own
-card: how it will read in each note's «## Связи», «Точно?», and «Да,
-записать» (`lg:w:`) / «Нет» (`lg:q:`). Only «Да, записать» writes,
+card: how the sentence will read in each note (at the end of its text,
+or under «Мостики» when the two notes' domains differ: vaultd places it
+by the vault's link grammar), «Точно?», and «Да, записать» (`lg:w:`) /
+«Нет» (`lg:q:`). Only «Да, записать» writes,
 through app/core/echo_write.py's `write_gap_draft` (vaultd's `POST
 /v1/echo/links`, compare-and-swap on the versions Echo read, one Echo
 changeset for both notes, `/lens undo` takes it back); the gap moves to
@@ -295,8 +297,11 @@ UNAVAILABLE_ANSWER = "Хранилище не ответило. Попробуй
 
 # L6a: the link card «применить» leads to, and its two buttons.
 LINK_HEADER = "Сад линзы: связь."
-LINK_INTRO = "Допишу в обе заметки, в раздел «## Связи»:"
-LINK_ITEM = "- [[{other}]] — {line} (в «{note}»)"
+LINK_INTRO = (
+    "Допишу в обе заметки фразу со ссылкой — в конец текста, "
+    "а если у заметок разные domain, в раздел «Мостики»:"
+)
+LINK_ITEM = "[[{other}]] — {line} (в «{note}»)"
 LINK_CONFIRM = "Точно?"
 LINK_FAILED_LINE = "Не получилось написать строку: {error}. Пункт открыт — можно нажать «применить» ещё раз."
 WRITE_BUTTON = "Да, записать"
@@ -307,6 +312,13 @@ LINK_DECLINED = "— не нужно"
 LINK_CHANGED = "— заметку меняли после чтения; нажми «применить» снова"
 LINK_EXISTS = "— связь уже есть"
 LINK_REFUSED = "— хранилище отказало; ничего не записано"
+# vaultd's rule refusal `bridges_full` (anchor-vault-org-plan.md section
+# 1.4): no path, no note content, just the rule and what to do.
+LINK_BRIDGES_FULL = (
+    "— в «Мостиках» одной из заметок уже две ссылки; ничего не записано. "
+    "Освободи место — и нажми «применить» снова"
+)
+BRIDGES_FULL_ANSWER = "В «Мостиках» уже две ссылки."
 WRITTEN_ANSWER = "Дописано."
 EXISTS_ANSWER = "Связь уже есть."
 CHANGED_ANSWER = "Заметку меняли после чтения."
@@ -319,7 +331,8 @@ DRAFT_WRITE_LINE = "Запишу в Inbox как «{name}». Отменить п
 DRAFT_FAILED_LINE = "Не получилось набросать заметку: {error}. Пункт открыт — можно нажать «набросать» ещё раз."
 DRAFT_CHANGED = "— заметки линзы меняли после чтения; нажми «набросать» снова"
 _LINK_CARD_OUTCOMES = (
-    LINK_WRITTEN, LINK_DECLINED, LINK_CHANGED, LINK_EXISTS, LINK_REFUSED, DRAFT_CHANGED,
+    LINK_WRITTEN, LINK_DECLINED, LINK_CHANGED, LINK_EXISTS, LINK_REFUSED, LINK_BRIDGES_FULL,
+    DRAFT_CHANGED,
 )
 # Why a line was not made (`lens_gap_draft.error_code`), in plain words;
 # any other code reads as research's error phrase, which carries the
@@ -745,8 +758,9 @@ def assist_error(code: str | None) -> str:
 
 
 def render_link_card(card: lens.DraftCard, *, limit: int = MESSAGE_LIMIT) -> str:
-    """The card «применить» leads to (L6a): the gap line, then the line
-    as it will read in each note's «## Связи», and «Точно?»; or, for a
+    """The card «применить» leads to (L6a): the gap line, then the
+    sentence as it will read in each note (at the end of its text, or
+    under «Мостики»), and «Точно?»; or, for a
     draft that failed, why. The line is the model's, already cleaned and
     made inert (app/core/lens_assist.py); titles are shortened if the
     card would not fit. Plain text, like every message this bot sends."""
@@ -1513,6 +1527,7 @@ _LINK_OUTCOMES = {
     echo_write.EXISTS: (EXISTS_ANSWER, LINK_EXISTS),
     echo_write.CHANGED_SINCE: (CHANGED_ANSWER, LINK_CHANGED),
     echo_write.REFUSED: (LINK_REFUSED_ANSWER, LINK_REFUSED),
+    echo_write.BRIDGES_FULL: (BRIDGES_FULL_ANSWER, LINK_BRIDGES_FULL),
     echo_write.DECLINED: (DISMISSED_ANSWER, LINK_DECLINED),
     echo_write.ADOPTED_BEFORE: (WRITTEN_ANSWER, LINK_WRITTEN),
     echo_write.UNAVAILABLE: (UNAVAILABLE_ANSWER, None),
@@ -1548,8 +1563,9 @@ async def _handle_draft_card(
     """The confirm or decline on a draft's card (L6a): «Да, записать» /
     «Нет» on a link card, «в Inbox» / «не нужно» on a drafted note.
 
-    The confirm is app/core/echo_write.py's `write_gap_draft`: the line
-    goes into both lens notes' «## Связи» through vaultd, or the note
+    The confirm is app/core/echo_write.py's `write_gap_draft`: the
+    sentence goes into both lens notes through vaultd (at the end of
+    the text, or under «Мостики»), or the note
     into the inbox, under one Echo changeset that `/lens undo` takes
     back, and the gap moves to done. The decline is `decline_gap_draft`
     (after settling a write whose answer was lost: written after all
