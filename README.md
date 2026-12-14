@@ -1505,8 +1505,9 @@ vault service first** (docs/vault-setup.md, section 10).
    not returned.
 4. **«в Inbox»** writes one note, named after the proposed title (a
    missing note) or «A — B», into `echo_inbox` (`Echo/Inbox` by
-   default): frontmatter `anchor: knowledge`, `source_urls`, `gap`,
-   stamped `anchor_edited_by: echo`; «Исследование Echo; это не
+   default): frontmatter `anchor: knowledge`, `domain` (and
+   `domain2`) from its lens notes, `tags: [resource]`, `source_urls`,
+   `gap`, stamped `anchor_edited_by: echo`; «Исследование Echo; это не
    линза.»; links to the gap's lens notes; each card with its verbatim
    quote and URL. The gap becomes done, and the next garden checks it.
    `/lens undo` takes the newest note back within 14 days, unless you
@@ -2277,6 +2278,13 @@ exempt, a note moved there included) and `Videos/` is read-only,
 renames into or out of it included. A write that breaks one of them is
 refused with a text naming the rule; every other refusal still says
 only «Запись отклонена.» (anchor-vault-org-plan.md §5 and §6).
+
+Raw material stays out of search: a folder listed under `search_exclude`
+in `Anchor/settings.md` (inside `knowledge_folders`; for the raw video
+transcripts, `search_exclude: [Videos]`) is still indexed, exported and
+deleted like any knowledge note and `get_note` reads it by path, but
+`search_library` never returns its chunks (anchor-vault-org-plan.md §8;
+docs/vault-setup.md, section 7).
 
 Claude sees the tree of knowledge folders and note titles
 (`list_tree`) and decides where a note belongs. It creates missing

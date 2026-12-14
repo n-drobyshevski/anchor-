@@ -6,6 +6,8 @@ visible pending card of the gap, one section per distilled point:
 
     ---
     anchor: knowledge
+    domain: mind
+    tags: [resource]
     source_urls:
       - "https://plato.stanford.edu/entries/..."
     gap: 12
@@ -25,8 +27,23 @@ visible pending card of the gap, one section per distilled point:
     > <the other page's verbatim quote>
 
 - **The frontmatter keys are exactly** `anchor`, `source_urls` and
-  `gap`: vaultd refuses any other set (`frontmatter_keys`) and stamps
-  `anchor_edited_by: echo` itself. `anchor: knowledge`, never `lens`:
+  `gap`, plus `domain`, `domain2` and `tags` (anchor-vault-org-plan.md
+  section 7): vaultd refuses any other set or value (`frontmatter_keys`)
+  and stamps `anchor_edited_by: echo` itself.
+- **Domain and type** (`pick_domains`, section 7). `domain` is the most
+  common `domain` among the lens notes the note is about, ties to the
+  first in `titles` order, and no key when none has one. `domain2` is
+  the most common other domain held by **at least 2** of those notes,
+  where a note holds a domain as its `domain` or its `domain2` (a
+  note's own `domain2` is evidence the second domain is present; a note
+  counts once per domain), ties again to the first note in `titles`
+  order holding it (within one note, its `domain` before its
+  `domain2`); no key when no other domain reaches 2, and never
+  without a `domain`. Only the six words of section 1.2 count (the bot
+  stores nothing else, and anything else is dropped here again). Both
+  are plain strings, never lists. `tags: [resource]` always: the note
+  is a resource the user may file into the library. The «Линза:» line
+  stays: `Echo/Inbox` is outside the user's graph filter. `anchor: knowledge`, never `lens`:
   the note is material to read, and only the user promotes it (move it
   into a lens folder *and* mark it `anchor: lens`).
 - **The first line says so**: research by Echo, not the lens.
@@ -82,6 +99,14 @@ NAME_MAX_CHARS = 100
 # cannot be a wikilink target as is.
 _LINK_UNSAFE = ("[", "]", "|", "#", "^", "\n", "\r")
 _SAFE_URL = re.compile(r"https?://[^\s<>\[\]|`\"\\]+")
+# Section 1.2's six domains (app/core/note_checks.py's DOMAINS).
+DOMAINS = note_checks.DOMAINS
+# A second domain is "clearly present" when at least this many notes hold it.
+DOMAIN2_MIN_NOTES = 2
+# Every Echo note's type (section 1.3).
+TAGS_LINE = "tags: [resource]"
+# One lens note's (domain, domain2), each a word of DOMAINS or None.
+Domains = tuple[str | None, str | None]
 
 
 class Card(Protocol):
@@ -118,6 +143,49 @@ def note_name(*, gap_id: int, kind: str, title: str | None, titles: Sequence[str
         return f"Исследование {gap_id}.md"
 
 
+def _clean(value: str | None) -> str | None:
+    return value if isinstance(value, str) and value in DOMAINS else None
+
+
+def _most_common(counts: dict[str, int], first: dict[str, int]) -> str | None:
+    if not counts:
+        return None
+    return min(counts, key=lambda d: (-counts[d], first[d]))
+
+
+def pick_domains(domains: Sequence[Domains]) -> Domains:
+    """The note's (`domain`, `domain2`) from its lens notes' domains, in
+    `titles` order (module docstring, «Domain and type»)."""
+    primary: dict[str, int] = {}
+    held: dict[str, int] = {}
+    first_primary: dict[str, int] = {}
+    first_held: dict[str, int] = {}
+    for index, (domain, domain2) in enumerate(domains):
+        domain, domain2 = _clean(domain), _clean(domain2)
+        if domain is not None:
+            primary[domain] = primary.get(domain, 0) + 1
+            first_primary.setdefault(domain, index)
+        for value in dict.fromkeys(v for v in (domain, domain2) if v is not None):
+            held[value] = held.get(value, 0) + 1
+            first_held.setdefault(value, index)
+    chosen = _most_common(primary, first_primary)
+    if chosen is None:
+        return None, None
+    others = {d: n for d, n in held.items() if d != chosen and n >= DOMAIN2_MIN_NOTES}
+    return chosen, _most_common(others, first_held)
+
+
+def _org_lines(domains: Sequence[Domains]) -> list[str]:
+    """`domain`, `domain2` (when picked) and the tags line."""
+    domain, domain2 = pick_domains(domains)
+    lines = []
+    if domain is not None:
+        lines.append(f"domain: {domain}")
+    if domain2 is not None:
+        lines.append(f"domain2: {domain2}")
+    return lines + [TAGS_LINE]
+
+
 def _link(title: str) -> str | None:
     if not title.strip():
         return None
@@ -144,13 +212,20 @@ def _corroboration(card: Card) -> list[str]:
     return lines
 
 
-def render(*, gap_id: int, titles: Sequence[str], cards: Sequence[Card]) -> str:
+def render(
+    *,
+    gap_id: int,
+    titles: Sequence[str],
+    cards: Sequence[Card],
+    domains: Sequence[Domains] = (),
+) -> str:
     """The whole note (module docstring). `titles` are the lens notes'
-    current titles (app/vault/lens.py's `research_target`), `cards` the
+    current titles and `domains` their (domain, domain2), in the same
+    order (app/vault/lens.py's `research_target`), `cards` the
     research's visible pending cards in order."""
     if gap_id <= 0:
         raise ValueError("gap_id must be positive")
-    lines = ["---", "anchor: knowledge"]
+    lines = ["---", "anchor: knowledge", *_org_lines(domains)]
     urls = _urls(cards)
     if urls:
         lines.append("source_urls:")
@@ -174,13 +249,17 @@ def render(*, gap_id: int, titles: Sequence[str], cards: Sequence[Card]) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def render_draft(*, gap_id: int, titles: Sequence[str], body: str) -> str:
+def render_draft(
+    *, gap_id: int, titles: Sequence[str], body: str, domains: Sequence[Domains] = ()
+) -> str:
     """A «набросать» note (module docstring, L6a). `titles` are the lens
-    notes' current titles (app/vault/lens.py's `draft_target`), `body`
-    the stored draft (app/core/lens_assist.py's `clean_draft`)."""
+    notes' current titles and `domains` their (domain, domain2), in the
+    same order (app/vault/lens.py's `draft_target`), `body` the stored
+    draft (app/core/lens_assist.py's `clean_draft`)."""
     if gap_id <= 0:
         raise ValueError("gap_id must be positive")
-    lines = ["---", "anchor: knowledge", "source_urls: []", f"gap: {int(gap_id)}", "---"]
+    lines = ["---", "anchor: knowledge", *_org_lines(domains), "source_urls: []"]
+    lines += [f"gap: {int(gap_id)}", "---"]
     lines += [DRAFT_NOTICE, ""]
     links = [shown for shown in (_link(title) for title in titles) if shown]
     if links:

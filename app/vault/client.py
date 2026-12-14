@@ -9,7 +9,10 @@ note entry must carry `class` `personal`, `knowledge` or (L1,
 anchor-lens-plan.md section 3) `lens`; a missing or foreign class is a
 protocol error, exactly like a bad scope, and an Anchor-scope entry
 must carry none. A lens entry must also say its `lens_kind` (`person`
-or `concept`), and no other entry may carry one.
+or `concept`), and no other entry may carry one. V4: a note entry may
+carry `searchable` (a boolean; vaultd sends only `false`), and an entry
+without it -- every entry from a vaultd that predates the key -- is
+searchable.
 
 **L1: the graph** (`GET /v1/knowledge/graph`, plan section 4) is parsed
 as strictly. An edge has exactly one target, and an `outside` edge --
@@ -149,6 +152,10 @@ class ManifestEntry:
     note_class: str | None = None
     # L1: `person` or `concept` for a lens note; None for every other entry.
     lens_kind: str | None = None
+    # V4 (anchor-vault-org-plan.md section 8): False for a note under a
+    # `search_exclude` folder. vaultd leaves the key out otherwise, and
+    # an old vaultd never sends it: absent means searchable.
+    searchable: bool = True
 
 
 @dataclass(frozen=True)
@@ -666,6 +673,16 @@ def _lens_kind(note_class: str | None, item: dict) -> str | None:
     return kind
 
 
+def _searchable(scope: str, item: dict) -> bool:
+    """The manifest's optional `searchable` flag: a boolean on a note
+    entry, absent (searchable) everywhere else."""
+    if "searchable" not in item:
+        return True
+    value = item["searchable"]
+    _require(scope == "note" and isinstance(value, bool))
+    return value
+
+
 def _strings(value: Any) -> tuple[str, ...]:
     _require(isinstance(value, list) and all(isinstance(v, str) for v in value))
     return tuple(value)
@@ -942,6 +959,7 @@ class VaultClient:
                     scope=scope,
                     note_class=note_class,
                     lens_kind=_lens_kind(note_class, item),
+                    searchable=_searchable(scope, item),
                 )
             )
         return Manifest(entries=out, summary=_summary(data.get("summary")))

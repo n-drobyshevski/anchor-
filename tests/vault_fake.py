@@ -79,6 +79,8 @@ class FakeVault:
         # one computed from `notes`, and an error to raise from the
         # graph route.
         self.lens_kinds: dict[str, str] = {}
+        # V4: notes the manifest marks `searchable: false` (search_exclude).
+        self.unsearchable: set[str] = set()
         self.summaries: dict[str, str] = {}
         self.graph: Graph | None = None
         self.graph_error: VaultError | None = None
@@ -174,6 +176,7 @@ class FakeVault:
                 "note",
                 note_class,
                 self.lens_kinds.get(path, "concept") if note_class == "lens" else None,
+                searchable=path not in self.unsearchable,
             )
             for path, (note_class, content) in sorted(self.notes.items())
         ]

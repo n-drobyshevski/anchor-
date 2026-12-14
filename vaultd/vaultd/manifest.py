@@ -9,6 +9,9 @@ Two scopes, and nothing else is listed:
   class (classes.py) is `personal`, `knowledge` or `lens`. The entry
   carries that class, and a lens note also its `lens_kind` (`person` or
   `concept`, lens plan section 3). `Anchor/settings.md` is never listed.
+  A note under a `search_exclude` folder (classes.py, V4) also carries
+  `searchable: false`; every other entry leaves the key out, so an old
+  bot reads the manifest as before and an absent key means searchable.
 
 **Invisible notes contribute counts only, never a path** (8e plan
 section 4): the `summary` says how many notes disagreed with their
@@ -74,6 +77,7 @@ class Entry:
     scope: str
     note_class: str | None = None
     lens_kind: str | None = None
+    searchable: bool = True
 
     def as_json(self) -> dict:
         out = {"path": self.path, "sha256": self.sha256, "size": self.size, "scope": self.scope}
@@ -81,6 +85,8 @@ class Entry:
             out["class"] = self.note_class
             if self.note_class == "lens":
                 out["lens_kind"] = self.lens_kind
+            if not self.searchable:
+                out["searchable"] = False
         return out
 
 
@@ -260,7 +266,15 @@ def _entry(rel: str, cached: _Cached, rules: classes.FolderRules, summary: Summa
     summary.unknown_value += resolved.unknown_value
     if resolved.note_class is None:
         return None
-    return Entry(rel, cached.sha256, size, "note", resolved.note_class, resolved.lens_kind)
+    return Entry(
+        rel,
+        cached.sha256,
+        size,
+        "note",
+        resolved.note_class,
+        resolved.lens_kind,
+        searchable=classes.searchable(rel, rules),
+    )
 
 
 def _read_all(fd: int) -> bytes:

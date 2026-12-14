@@ -238,7 +238,9 @@ async def adopt_research(
         # The replay comes first, from the row's own cards, whatever
         # their status: vaultd may already hold the note.
         cards = await jobs.lens_cards_by_id(session, row.card_ids or ())
-        content = echo_note.render(gap_id=gap_id, titles=target.titles, cards=cards)
+        content = echo_note.render(
+            gap_id=gap_id, titles=target.titles, cards=cards, domains=target.domains
+        )
         return await _put(session, client, clock, row, name, content)
 
     now = clock.now_utc()
@@ -247,7 +249,9 @@ async def adopt_research(
     if not cards:
         _log(EMPTY)
         return EMPTY
-    content = echo_note.render(gap_id=gap_id, titles=target.titles, cards=cards)
+    content = echo_note.render(
+        gap_id=gap_id, titles=target.titles, cards=cards, domains=target.domains
+    )
     try:
         note_checks.check_content(content)
     except note_checks.Refused:
@@ -357,7 +361,9 @@ async def write_gap_draft(
         name = echo_note.note_name(
             gap_id=gap_id, kind=target.gap_kind, title=target.gap_title, titles=target.titles
         )
-        content = echo_note.render_draft(gap_id=gap_id, titles=target.titles, body=target.text)
+        content = echo_note.render_draft(
+            gap_id=gap_id, titles=target.titles, body=target.text, domains=target.domains
+        )
         checked = content
     else:
         name = content = None

@@ -80,6 +80,19 @@ rules everywhere a class is resolved (`knowledge_rules`).
   otherwise there is no inbox and Echo's writes are refused. A default
   must never invalidate the user's file.
 - **With no settings file** there is no inbox at all.
+
+**`search_exclude`** (anchor-vault-org-plan.md section 8, V4) is an
+optional folder list, parsed like the others: folders whose notes stay
+knowledge -- listed, indexed, readable by path -- but are left out of
+`search_library` (the raw `Videos` transcripts, which would otherwise
+compete with the notes made from them). It changes no class. Every entry
+must lie inside (or equal) some `knowledge_folders` entry, matched
+exactly like the readable classes; one that does not makes the whole
+file invalid, the same rule `lens_person_folders` follows for the lens:
+an exclusion that covers no knowledge is a typo the user would never
+see otherwise. Only the user's own `knowledge_folders` count, not
+`echo_inbox`. The manifest marks a note under one `searchable: false`
+(`searchable`, manifest.py).
 """
 
 from __future__ import annotations
@@ -122,6 +135,7 @@ _LIST_KEYS = (
     "never_folders",
     "lens_folders",
     "lens_person_folders",
+    "search_exclude",
 )
 # Lens L4: the one scalar folder key (module docstring).
 ECHO_INBOX_KEY = "echo_inbox"
@@ -163,6 +177,9 @@ class FolderRules:
     # boards.py: bare `.md` file names at the vault's root the user opened
     # to the bot as task boards. Empty: none.
     task_boards: tuple[str, ...] = ()
+    # V4: folders left out of search_library, each inside some
+    # `knowledge` entry (parse_settings checks). Empty: none.
+    search_exclude: tuple[Segments, ...] = ()
 
 
 SETTINGS_ABSENT = FolderRules("absent")
@@ -249,6 +266,9 @@ def parse_settings(data: bytes) -> FolderRules:
     for person in lists["lens_person_folders"]:
         if not any(_covers(lens, person) for lens in lists["lens_folders"]):
             return SETTINGS_INVALID
+    for excluded in lists["search_exclude"]:
+        if not any(_covers(knowledge, excluded) for knowledge in lists["knowledge_folders"]):
+            return SETTINGS_INVALID
     for lens in lists["lens_folders"]:
         folded = tuple(p.casefold() for p in lens)
         if any(_covers(rule, lens) for rule in knowledge_rules_ + lists["personal_folders"]):
@@ -273,6 +293,7 @@ def parse_settings(data: bytes) -> FolderRules:
         lens_person=lists["lens_person_folders"],
         echo_inbox=inbox,
         task_boards=boards,
+        search_exclude=lists["search_exclude"],
     )
 
 
@@ -398,6 +419,13 @@ def lens_kind(rel: str, rules: FolderRules) -> LensKind:
     if any(_covers(rule, folders) for rule in rules.lens_person):
         return "person"
     return "concept"
+
+
+def searchable(rel: str, rules: FolderRules) -> bool:
+    """False for a note under a `search_exclude` folder (module
+    docstring), matched exactly like the readable classes' rules."""
+    folders = _segments(rel)[:-1]
+    return not any(_covers(rule, folders) for rule in rules.search_exclude)
 
 
 def effective_class(rel: str, mark: NoteMark, rules: FolderRules) -> Resolution:

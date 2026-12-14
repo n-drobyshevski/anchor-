@@ -271,6 +271,48 @@ async def test_content_that_is_not_an_echo_note_is_refused(client, vault: Path, 
     assert not (vault / "Echo").exists()
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "domain: mind\n",
+        "domain: mind\ndomain2: philosophy\ntags: [resource]\n",
+        "tags: [resource]\n",
+        "tags:\n  - resource\n",
+    ],
+)
+async def test_the_org_keys_echo_adds_are_accepted(client, vault: Path, base, extra):
+    # anchor-vault-org-plan.md section 7: domain, domain2 and tags.
+    resp = await _put(client, content=note(extra=extra))
+    assert resp.status == 200
+    data = (vault / "Echo" / "Inbox" / NAME).read_bytes()
+    assert frontmatter.note_mark(data) == "knowledge"
+    assert extra.encode() in data
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "domain: Mind\n",
+        "domain: cooking\n",
+        "domain: [mind]\n",
+        "domain:\n",
+        "domain2: mind\n",
+        "domain: mind\ndomain2: mind\n",
+        "domain: mind\ndomain2: [art]\n",
+        "domain: mind\ndomain2:\n",
+        "tags: [resource, lens]\n",
+        "tags: [concept]\n",
+        "tags: resource\n",
+        "tags: []\n",
+        "summary: x\n",
+    ],
+)
+async def test_org_keys_outside_echos_shape_are_refused(client, vault: Path, base, extra):
+    resp = await _put(client, content=note(extra=extra))
+    assert resp.status == 403
+    assert not (vault / "Echo").exists()
+
+
 async def test_content_the_stamp_would_push_past_the_frontmatter_cap_is_refused(
     client, vault: Path, base
 ):
