@@ -525,6 +525,74 @@ async def test_a_malformed_or_revealing_graph_is_refused(stub, body) -> None:
     assert exc.value.code == errors.BAD_RESPONSE
 
 
+# --- V1: typed edges and domains (anchor-vault-org-plan.md section 3) -------------
+
+
+async def test_the_graph_parses_edge_types_and_domains(stub) -> None:
+    stub.respond(
+        "GET",
+        "/v1/knowledge/graph",
+        200,
+        {
+            "nodes": [
+                {**GRAPH_NODE, "domain": "technics", "domain2": "mind"},
+                {
+                    "path": "Library/CCRU.md", "title": "CCRU", "class": "knowledge", "lens_kind": None,
+                    "aliases": [], "tags": [], "summary": None, "chars": 5, "domain": None, "domain2": None,
+                },
+            ],
+            "edges": [
+                {"src": "Lens/Beer.md", "dst": "Library/CCRU.md", "type": "link"},
+                {"src": "Lens/Beer.md", "dst": "Library/CCRU.md", "type": "author"},
+                {"src": "Lens/Beer.md", "unresolved": "Viable system model", "type": "extends"},
+                {"src": "Library/CCRU.md", "outside": True, "type": "opposes"},
+                {"src": "Library/CCRU.md", "outside": True, "type": "answers"},
+            ],
+            "truncated": False,
+        },
+    )
+    graph = await _client(stub).knowledge_graph()
+    assert [(n.domain, n.domain2) for n in graph.nodes] == [("technics", "mind"), (None, None)]
+    assert [(e.dst, e.unresolved, e.outside, e.type) for e in graph.edges] == [
+        ("Library/CCRU.md", None, False, "link"),
+        ("Library/CCRU.md", None, False, "author"),
+        (None, "Viable system model", False, "extends"),
+        (None, None, True, "opposes"),
+        (None, None, True, "answers"),
+    ]
+
+
+async def test_an_older_vaultd_without_types_or_domains_reads_as_links(stub) -> None:
+    stub.respond(
+        "GET",
+        "/v1/knowledge/graph",
+        200,
+        {"nodes": [GRAPH_NODE], "edges": [{"src": "Lens/Beer.md", "outside": True}], "truncated": False},
+    )
+    graph = await _client(stub).knowledge_graph()
+    assert (graph.nodes[0].domain, graph.nodes[0].domain2) == (None, None)
+    assert graph.edges[0].type == "link"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"nodes": [], "edges": [{"src": "a.md", "dst": "b.md", "type": "related"}], "truncated": False},
+        {"nodes": [], "edges": [{"src": "a.md", "dst": "b.md", "type": None}], "truncated": False},
+        {"nodes": [], "edges": [{"src": "a.md", "outside": True, "type": "Author"}], "truncated": False},
+        {"nodes": [], "edges": [{"src": "a.md", "outside": True, "type": "author", "dst": "b.md"}], "truncated": False},
+        {"nodes": [{**GRAPH_NODE, "domain": "physics"}], "edges": [], "truncated": False},
+        {"nodes": [{**GRAPH_NODE, "domain": "Mind"}], "edges": [], "truncated": False},
+        {"nodes": [{**GRAPH_NODE, "domain2": ["mind"]}], "edges": [], "truncated": False},
+    ],
+)
+async def test_a_type_or_domain_outside_the_vocabulary_is_refused(stub, body) -> None:
+    stub.respond("GET", "/v1/knowledge/graph", 200, body)
+    with pytest.raises(VaultError) as exc:
+        await _client(stub).knowledge_graph()
+    assert exc.value.code == errors.BAD_RESPONSE
+
+
 # --- L4: Echo's inbox writer (anchor-lens-plan.md section 14.5) -------------------
 
 

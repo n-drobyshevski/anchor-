@@ -15,7 +15,9 @@ or `concept`), and no other entry may carry one.
 as strictly. An edge has exactly one target, and an `outside` edge --
 a link to a note that exists but is not the bot's to see -- must carry
 nothing but its source: an answer that names it is refused whole,
-never stored. The manifest's `summary` holds
+never stored. Each edge's `type` and each node's `domain`/`domain2`
+are closed vocabularies (anchor-vault-org-plan.md section 3): a word
+outside them refuses the graph whole too. The manifest's `summary` holds
 counts and the settings file's state, never a path: the bot cannot know
 the names of notes it may not see. **8f's `knowledge_roots` is the one
 exception** -- the user's own `knowledge_folders` values from
@@ -120,6 +122,13 @@ LENS_KINDS = ("person", "concept")
 # vaultd truncates a note's frontmatter `summary` to this many
 # characters; the bot cuts again rather than trusting it did.
 GRAPH_SUMMARY_MAX_CHARS = 300
+# anchor-vault-org-plan.md section 3: the vault's six domains, and the
+# edge types (a body link, or one of the four typed properties). Closed
+# vocabularies, checked here and again by the database's CHECKs; the
+# bot keeps its own copy of vaultd's (independence rule). An older
+# vaultd sends neither: no domain, every edge a `link`.
+DOMAINS = ("philosophy", "mind", "technics", "politics", "art", "religion")
+EDGE_TYPES = ("link", "author", "extends", "opposes", "answers")
 # 8f: "valid"/"missing"/"invalid"/"wrong_case" -- vaultd's own
 # vocabulary (vaultd/vaultd/manifest.py's `_STATE_LABELS`), not the
 # folder-rules module's internal "ok"/"absent"/"invalid". An old vaultd
@@ -571,6 +580,9 @@ class GraphNode:
     tags: tuple[str, ...]
     summary: str | None
     chars: int
+    # anchor-vault-org-plan.md section 3.2: one of DOMAINS, or None.
+    domain: str | None = None
+    domain2: str | None = None
 
 
 @dataclass(frozen=True)
@@ -578,12 +590,15 @@ class GraphEdge:
     """A wikilink out of a knowledge or lens note. Exactly one of `dst`
     (a visible knowledge/lens note's path), `unresolved` (the target
     text of a link to no note) or `outside` (a link to a note the bot
-    may not see, which is counted and never named)."""
+    may not see, which is counted and never named). `type` is `link`
+    for a body link, else the typed property it came from
+    (anchor-vault-org-plan.md section 3.1)."""
 
     src: str
     dst: str | None = None
     unresolved: str | None = None
     outside: bool = False
+    type: str = "link"
 
 
 @dataclass(frozen=True)
@@ -635,6 +650,18 @@ def _strings(value: Any) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _domain(item: dict, key: str) -> str | None:
+    value = item.get(key)
+    _require(value is None or (isinstance(value, str) and value in DOMAINS))
+    return value
+
+
+def _edge_type(item: dict) -> str:
+    kind = item.get("type", "link")
+    _require(isinstance(kind, str) and kind in EDGE_TYPES)
+    return kind
+
+
 def _graph_node(item: Any) -> GraphNode:
     _require(isinstance(item, dict))
     path, title, note_class = item.get("path"), item.get("title"), item.get("class")
@@ -651,6 +678,8 @@ def _graph_node(item: Any) -> GraphNode:
         tags=_strings(item.get("tags", [])),
         summary=None if summary is None else summary[:GRAPH_SUMMARY_MAX_CHARS],
         chars=_count(item.get("chars")),
+        domain=_domain(item, "domain"),
+        domain2=_domain(item, "domain2"),
     )
 
 
@@ -658,15 +687,17 @@ def _graph_edge(item: Any) -> GraphEdge:
     _require(isinstance(item, dict))
     src = item.get("src")
     _require(isinstance(src, str))
+    kind = _edge_type(item)
     if "outside" in item:
-        # Counted, never named: a source and the flag, and nothing else.
-        _require(item.get("outside") is True and set(item) == {"src", "outside"})
-        return GraphEdge(src=src, outside=True)
+        # Counted, never named: a source, the flag and a type word, and
+        # nothing else.
+        _require(item.get("outside") is True and set(item) <= {"src", "outside", "type"})
+        return GraphEdge(src=src, outside=True, type=kind)
     dst, unresolved = item.get("dst"), item.get("unresolved")
     _require((dst is None) != (unresolved is None))
     _require(dst is None or isinstance(dst, str))
     _require(unresolved is None or isinstance(unresolved, str))
-    return GraphEdge(src=src, dst=dst, unresolved=unresolved)
+    return GraphEdge(src=src, dst=dst, unresolved=unresolved, type=kind)
 
 
 def _summary(raw: Any) -> NotesSummary:

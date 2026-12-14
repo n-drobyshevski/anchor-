@@ -268,12 +268,15 @@ class Stored:
 
 @dataclass(frozen=True)
 class Link:
-    """One `note_link` row, by vault_file id. Exactly one target."""
+    """One `note_link` row, by vault_file id. Exactly one target, and a
+    type: `link` for a body link, else the typed property it came from
+    (anchor-vault-org-plan.md section 3.1)."""
 
     src_file_id: int
     dst_file_id: int | None = None
     unresolved_text: str | None = None
     outside: bool = False
+    type: str = "link"
 
 
 async def _consented(session: AsyncSession) -> bool:
@@ -432,21 +435,27 @@ async def counts(session: AsyncSession) -> dict[str, int]:
 
 
 def _key(link: Link) -> tuple:
-    return (link.src_file_id, link.dst_file_id or 0, link.unresolved_text or "", link.outside)
+    return (link.src_file_id, link.dst_file_id or 0, link.unresolved_text or "", link.outside, link.type)
 
 
 async def replace_links(
     session: AsyncSession, links: Iterable[Link], *, keep: Collection[int] = ()
 ) -> bool:
-    """Make `note_link` exactly `links` (as a multiset), plus every
-    existing row that starts or ends at a file in `keep` (notes a
-    truncated graph did not report). Rewrites only when something
-    differs, so an unchanged vault costs one SELECT a pass. True if it
-    rewrote."""
+    """Make `note_link` exactly `links` (as a multiset keyed on source,
+    target and type), plus every existing row that starts or ends at a
+    file in `keep` (notes a truncated graph did not report). Rewrites
+    only when something differs, so an unchanged vault costs one SELECT
+    a pass. True if it rewrote."""
     current = sorted(
-        (src, dst or 0, unresolved or "", outside)
-        for src, dst, unresolved, outside in await session.execute(
-            select(NoteLink.src_file_id, NoteLink.dst_file_id, NoteLink.unresolved_text, NoteLink.outside)
+        (src, dst or 0, unresolved or "", outside, kind)
+        for src, dst, unresolved, outside, kind in await session.execute(
+            select(
+                NoteLink.src_file_id,
+                NoteLink.dst_file_id,
+                NoteLink.unresolved_text,
+                NoteLink.outside,
+                NoteLink.type,
+            )
         )
     )
     kept = [row for row in current if row[0] in keep or (row[1] and row[1] in keep)]
@@ -463,8 +472,9 @@ async def replace_links(
                     "dst_file_id": dst or None,
                     "unresolved_text": unresolved or None,
                     "outside": outside,
+                    "type": kind,
                 }
-                for src, dst, unresolved, outside in wanted
+                for src, dst, unresolved, outside, kind in wanted
             ],
         )
     await session.flush()
@@ -479,10 +489,15 @@ async def delete_links(session: AsyncSession) -> int:
 # --- versions --------------------------------------------------------------------
 
 
-def version_hash(body_hashes: Iterable[str], edges: Iterable[tuple[str, str]]) -> str:
+def version_hash(body_hashes: Iterable[str], edges: Iterable[tuple[str, ...]]) -> str:
     """sha256 over the sorted body hashes and the sorted lens-to-lens
     edges (src title, dst title): the same lens in any order hashes the
-    same (plan section 5)."""
+    same (plan section 5).
+
+    A typed edge (anchor-vault-org-plan.md section 3.1) is (src title,
+    dst title, type), so changing a property's type (`extends` to
+    `opposes`) is a new version. A body link stays a pair, so a lens
+    with no typed edges hashes exactly as it did before V1."""
     payload = json.dumps(
         {"notes": sorted(body_hashes), "edges": sorted([list(edge) for edge in edges])},
         ensure_ascii=False,
@@ -496,9 +511,9 @@ async def _current_version(session: AsyncSession) -> tuple[str, int]:
     body_hashes = list((await session.execute(select(LensNote.body_hash))).scalars())
     src, dst = aliased(LensNote), aliased(LensNote)
     edges = [
-        (s, d)
-        for s, d in await session.execute(
-            select(src.title, dst.title)
+        (s, d) if kind == "link" else (s, d, kind)
+        for s, d, kind in await session.execute(
+            select(src.title, dst.title, NoteLink.type)
             .select_from(NoteLink)
             .join(src, src.vault_file_id == NoteLink.src_file_id)
             .join(dst, dst.vault_file_id == NoteLink.dst_file_id)

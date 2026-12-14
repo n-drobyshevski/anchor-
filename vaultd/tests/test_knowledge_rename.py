@@ -67,6 +67,33 @@ async def test_moves_and_rewrites_every_backlink_form(client, vault: Path):
     assert "anchor_edited_by: claude" in linker_body
 
 
+async def test_rewrites_links_inside_the_four_typed_properties(client, vault: Path):
+    """anchor-vault-org-plan.md section 3.1: rename scans the whole file,
+    frontmatter included, so typed relations follow the note too."""
+    write(vault, "Library/Old.md", note("knowledge"))
+    linker = (
+        "---\nanchor: knowledge\n"
+        'author: "[[Old]]"\n'
+        'extends: "[[Old|label]]"\n'
+        'opposes: ["[[Other]]", "[[Old#heading]]"]\n'
+        "answers:\n  - \"[[Library/Old]]\"\n"
+        "---\nBody [[Old]].\n"
+    )
+    write(vault, "Library/Linker.md", linker)
+
+    resp = await _rename(client, "Library/Old.md", "Library/New.md", sha(note("knowledge")))
+    assert resp.status == 200
+    assert (await resp.json())["relinked"] == 1
+
+    text = (vault / "Library" / "Linker.md").read_text()
+    assert 'author: "[[New]]"' in text
+    assert 'extends: "[[New|label]]"' in text
+    assert 'opposes: ["[[Other]]", "[[New#heading]]"]' in text
+    assert '  - "[[New]]"' in text
+    assert "Body [[New]]." in text
+    assert "[[Old" not in text and "Library/Old" not in text
+
+
 async def test_refused_when_a_personal_note_links_and_it_stays_untouched(client, vault: Path):
     write(vault, "Library/Old.md", note("knowledge"))
     write(vault, "Life/Дневник.md", note("personal", "See [[Old]].\n"))
