@@ -1322,10 +1322,16 @@ write tools refuse it, as a source or a destination.
 
 vaultd's `GET /v1/knowledge/graph` returns the knowledge and lens notes
 (title, class, person or concept, frontmatter `aliases`, `tags`,
-`summary`, length) and the links between them, parsed by `links.py`.
+`summary`, `domain`, `domain2`, length) and the links between them,
+parsed by `links.py`: body links (`type: link`) and the wikilinks in
+the four typed properties `author`, `extends`, `opposes` and `answers`
+(`type` is the key; anchor-vault-org-plan.md section 3). A domain is
+one of philosophy, mind, technics, politics, art, religion, or null.
 A link to a note that does not exist keeps its target text. A link to
-a note that exists but is not the bot's to see is `{"outside": true}`,
-with nothing that names it. At most 2000 nodes, as for the tree.
+a note that exists but is not the bot's to see is `{"outside": true}`
+and its type, with nothing that names it. At most 2000 nodes, as for
+the tree. The bot keeps each edge's type in `note_link.type` and the
+domains on `vault_file`.
 
 ### The bot's copy
 

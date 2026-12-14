@@ -226,8 +226,8 @@ view, not even `lens_note` itself.
 
 | Function | Returns |
 |---|---|
-| `lens.notes()` | `id, kind (person, concept), title, summary, body, chars, updated_at`, one row per lens note |
-| `lens.graph()` | `src_title, dst_title, unresolved`: links between lens notes, and the targets of lens notes' links that name no note. Never a knowledge-only note, never a link to a note the bot may not see |
+| `lens.notes()` | `id, kind (person, concept), title, summary, body, chars, updated_at, domain, domain2`, one row per lens note. `domain` and `domain2` are the note's properties when each is one of philosophy, mind, technics, politics, art, religion, else null (V1, migration `a6c1e9d4b7f2`) |
+| `lens.graph()` | `src_title, dst_title, unresolved, type`: links between lens notes, and the targets of lens notes' links that name no note. Never a knowledge-only note, never a link to a note the bot may not see. `type` is `link` for a body link, else the typed property it came from (`author`, `extends`, `opposes`, `answers`); a body link and a property to the same note are two rows (V1, migration `a6c1e9d4b7f2`) |
 | `lens.rounds(n)` | `id, consumer, outcome, created_at, titles`: the last `n` (at most 50) rounds in which Echo chose lens notes (L2: the weekly review, `review`; L5: the idle reflection, `reflect`), newest first, with the current titles of the notes it chose (a note no longer in the lens is skipped) |
 | `lens.gaps(n)` | `id, week, kind, status, titles, title, detail, reopened, created_at, decided_at`: the last `n` (at most 50) gaps the lens garden proposed (L3), newest first. `kind` is link, missing_note, tension or bridge; `titles` are the current titles of its lens notes (a note no longer in the lens is skipped), `title` a missing note's proposed title; `status` is open, done, dismissed or closed (never `resolved`, and no `resolved_at`). `title` and `detail` are null for a closed missing_note and for a gap one of whose notes has left the lens |
 
@@ -343,7 +343,9 @@ Read only what the task needs: every call is a row the user sees
 counted. Use plain `-c` (autocommit); a call inside a transaction you
 roll back is still reported, as a read without a record. `debug.lens_note`, `debug.note_link`, `debug.lens_version` and
 `debug.lens_read` carry ids, hashes, lengths, booleans and counts only:
-no title, summary, body or link text. `debug.lens_round` (L2) has every
+no title, summary, body or link text. Since V1, `debug.note_link` also
+has each link's `type` and `debug.vault_file` each note's `domain` and
+`domain2`, all closed vocabularies. `debug.lens_round` (L2) has every
 column but the selector's rationale (and, since L5, `idle_run_id`:
 there is no `idle_run` view to join it to). L2 also adds `debug.review_proposal`
 (new in L2): ids, kind, status, times, `lens_round_id`, `lens_note_ids`

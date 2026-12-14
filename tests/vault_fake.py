@@ -87,6 +87,11 @@ class FakeVault:
         self.writable: re.Pattern[str] = WRITABLE
         # L3: frontmatter aliases the graph reports, path -> aliases.
         self.aliases: dict[str, tuple[str, ...]] = {}
+        # V1 (anchor-vault-org-plan.md section 3): the domains the graph
+        # reports, path -> (domain, domain2), and typed relations from
+        # properties, path -> [(key, target)], resolved like body links.
+        self.domains: dict[str, tuple[str | None, str | None]] = {}
+        self.typed_links: dict[str, list[tuple[str, str]]] = {}
         # L4: Echo's inbox writer (`PUT /v1/echo/inbox`). The inbox
         # folder, or None for "no inbox" (every put REFUSED); each Echo
         # changeset vaultd recorded, vault_ref -> {"path", "sha256",
@@ -198,17 +203,20 @@ class FakeVault:
                     tags=(),
                     summary=self.summaries.get(path),
                     chars=len(content),
+                    domain=self.domains.get(path, (None, None))[0],
+                    domain2=self.domains.get(path, (None, None))[1],
                 )
             )
-            for match in WIKILINK.finditer(content):
-                target = match.group(1).strip()
+            typed = [("link", match.group(1).strip()) for match in WIKILINK.finditer(content)]
+            typed += self.typed_links.get(path, [])
+            for kind, target in typed:
                 dst = by_title.get(target.rsplit("/", 1)[-1])
                 if dst is None:
-                    edges.append(GraphEdge(src=path, unresolved=target))
+                    edges.append(GraphEdge(src=path, unresolved=target, type=kind))
                 elif self.notes[dst][0] in ("knowledge", "lens"):
-                    edges.append(GraphEdge(src=path, dst=dst))
+                    edges.append(GraphEdge(src=path, dst=dst, type=kind))
                 else:
-                    edges.append(GraphEdge(src=path, outside=True))
+                    edges.append(GraphEdge(src=path, outside=True, type=kind))
         return Graph(nodes=nodes, edges=edges, truncated=False)
 
     async def get_file(self, path: str) -> FileContent:

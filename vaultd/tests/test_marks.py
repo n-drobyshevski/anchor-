@@ -180,3 +180,43 @@ def test_a_long_summary_is_cut_to_the_cap() -> None:
     long = "я" * (frontmatter.SUMMARY_MAX_CHARS + 50)
     meta = frontmatter.note_meta(f"---\nsummary: {long}\n---\n".encode())
     assert meta.summary == "я" * frontmatter.SUMMARY_MAX_CHARS
+
+
+# -- domain and domain2 (anchor-vault-org-plan.md section 3.2) ------------------
+
+DOMAINS = ("philosophy", "mind", "technics", "politics", "art", "religion")
+
+
+def test_the_six_domains() -> None:
+    assert frontmatter.DOMAINS == frozenset(DOMAINS)
+
+
+@pytest.mark.parametrize("domain", DOMAINS)
+def test_note_meta_reads_each_domain(domain: str) -> None:
+    meta = frontmatter.note_meta(f"---\nanchor: lens\ndomain: {domain}\ndomain2: {domain}\n---\nbody\n".encode())
+    assert (meta.domain, meta.domain2) == (domain, domain)
+
+
+DOMAIN_CASES = {
+    "uppercase and spaces": ("domain: '  Philosophy '\ndomain2: \"MIND \"\n", "philosophy", "mind"),
+    "unknown values": ("domain: physics\ndomain2: phil\n", None, None),
+    "a list in domain2 is never its first item": ("domain: art\ndomain2: [mind, art]\n", "art", None),
+    "a block list in domain2": ("domain: art\ndomain2:\n  - mind\n", "art", None),
+    "a list in domain": ("domain: [philosophy]\n", None, None),
+    "wrong types": ("domain: 3\ndomain2: {a: b}\n", None, None),
+    "null and empty": ("domain:\ndomain2: ''\n", None, None),
+    "absent": ("tags: [concept]\n", None, None),
+    "unreadable frontmatter": ("domain: art\ndomain: mind\n", None, None),
+}
+
+
+@pytest.mark.parametrize("name", sorted(DOMAIN_CASES))
+def test_note_meta_domains(name: str) -> None:
+    props, domain, domain2 = DOMAIN_CASES[name]
+    meta = frontmatter.note_meta(f"---\n{props}---\nbody\n".encode())
+    assert (meta.domain, meta.domain2) == (domain, domain2)
+
+
+def test_no_frontmatter_has_no_domain() -> None:
+    meta = frontmatter.note_meta(b"domain: art\n")
+    assert (meta.domain, meta.domain2) == (None, None)

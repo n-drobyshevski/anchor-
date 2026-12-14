@@ -268,12 +268,15 @@ class Stored:
 
 @dataclass(frozen=True)
 class Link:
-    """One `note_link` row, by vault_file id. Exactly one target."""
+    """One `note_link` row, by vault_file id. Exactly one target, and a
+    type: `link` for a body link, else the typed property it came from
+    (anchor-vault-org-plan.md section 3.1)."""
 
     src_file_id: int
     dst_file_id: int | None = None
     unresolved_text: str | None = None
     outside: bool = False
+    type: str = "link"
 
 
 async def _consented(session: AsyncSession) -> bool:
@@ -432,21 +435,27 @@ async def counts(session: AsyncSession) -> dict[str, int]:
 
 
 def _key(link: Link) -> tuple:
-    return (link.src_file_id, link.dst_file_id or 0, link.unresolved_text or "", link.outside)
+    return (link.src_file_id, link.dst_file_id or 0, link.unresolved_text or "", link.outside, link.type)
 
 
 async def replace_links(
     session: AsyncSession, links: Iterable[Link], *, keep: Collection[int] = ()
 ) -> bool:
-    """Make `note_link` exactly `links` (as a multiset), plus every
-    existing row that starts or ends at a file in `keep` (notes a
-    truncated graph did not report). Rewrites only when something
-    differs, so an unchanged vault costs one SELECT a pass. True if it
-    rewrote."""
+    """Make `note_link` exactly `links` (as a multiset keyed on source,
+    target and type), plus every existing row that starts or ends at a
+    file in `keep` (notes a truncated graph did not report). Rewrites
+    only when something differs, so an unchanged vault costs one SELECT
+    a pass. True if it rewrote."""
     current = sorted(
-        (src, dst or 0, unresolved or "", outside)
-        for src, dst, unresolved, outside in await session.execute(
-            select(NoteLink.src_file_id, NoteLink.dst_file_id, NoteLink.unresolved_text, NoteLink.outside)
+        (src, dst or 0, unresolved or "", outside, kind)
+        for src, dst, unresolved, outside, kind in await session.execute(
+            select(
+                NoteLink.src_file_id,
+                NoteLink.dst_file_id,
+                NoteLink.unresolved_text,
+                NoteLink.outside,
+                NoteLink.type,
+            )
         )
     )
     kept = [row for row in current if row[0] in keep or (row[1] and row[1] in keep)]
@@ -463,8 +472,9 @@ async def replace_links(
                     "dst_file_id": dst or None,
                     "unresolved_text": unresolved or None,
                     "outside": outside,
+                    "type": kind,
                 }
-                for src, dst, unresolved, outside in wanted
+                for src, dst, unresolved, outside, kind in wanted
             ],
         )
     await session.flush()

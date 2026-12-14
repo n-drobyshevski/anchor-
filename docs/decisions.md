@@ -5471,3 +5471,60 @@ gap's drafted note into the inbox).
 leaves one note changed without saying so, a line is written for a
 version of a note other than the one the model read, a draft cites web
 text, or «проверить» sends anything anywhere.
+
+## Vault organisation: `domain2` is a string, never a list
+
+From the vault-org plan (anchor-vault-org-plan.md section 12). A library
+note has exactly one `domain` and at most one `domain2`, each one of
+philosophy, mind, technics, politics, art, religion. `domain2` is a
+plain string on purpose: Obsidian search matches a list value at any
+position, so a list would make every domain a primary one. vaultd's
+`note_meta` reads a list in either key as no domain at all, never as
+its first item, and the bot and the database accept only the six words
+or nothing.
+
+**Wrong if:** the user starts writing several secondary domains as a
+list and expects them counted, or search by domain stops being the way
+they find notes.
+
+## Vault organisation: only the domain rule and Videos are enforced on writes
+
+From the vault-org plan (section 12). Of the vault's rules, Claude's
+write tools will refuse only two: a note under `Library/` without a
+valid single `domain` (hubs, catalogs and the Vault Policy note
+exempt), and any write under `Videos/`. The link grammar (3 to 6
+contextual links, at most 2 cross-domain links under «Мостики», no
+upward links from concepts) is prompt guidance only: counting links in
+a write is easy to get wrong, and a refused write over a link count
+costs more than a slightly off note the user can fix.
+
+**Wrong if:** notes written by Claude keep breaking the link grammar
+after the prompt says it, or the domain refusal blocks notes the user
+meant to leave without one.
+
+## Vault organisation: rule refusals may name the rule
+
+From the vault-org plan (section 12). A write refused for breaking one
+of the vault's rules (`no_domain`, `domain_list`, `raw_folder`) gets
+its own short text, which names the rule and carries no path and no
+content: Claude can fix the note and try again. Every safety refusal
+(injection, secrets, caps, compare-and-swap, the knowledge boundary)
+keeps the one generic «Запись отклонена.», as before, so a refusal
+still says nothing about what a check found.
+
+**Wrong if:** a rule text ever helps someone probe what a safety check
+looks for, or a rule refusal's text has to name a path to be useful.
+
+## Vault organisation: Videos is excluded from search, not demoted
+
+From the vault-org plan (section 12). Raw transcripts under `Videos`
+compete with the notes made from them in `search_library`. They are
+left out of search results altogether, in the same SQL statement and
+before `LIMIT`, rather than ranked lower: a demoted transcript still
+crowds out notes whenever it matches better. They stay indexed, so
+consent and deletion work as for any knowledge note, and `get_note`
+still reads them by path.
+
+**Wrong if:** the user wants a transcript found by search when no note
+covers it yet, or excluded chunks start leaking into results through a
+path that skips the filter.
