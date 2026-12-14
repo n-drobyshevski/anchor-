@@ -141,6 +141,9 @@ def test_hook_protocol_exit_code():
         "mcp__claude_ai_My_Notes__list_changes",
         "mcp__claude_ai_My_Notes__undo_changeset",
         "mcp__claude_ai_My_Notes__list_tree",
+        # V3 of the vault-org plan: the property patch, same rule.
+        "mcp__claude_ai_My_Notes__set_properties",
+        "mcp__anc__set_properties",
         # The name the connector was actually given in claude.ai (C2's
         # first contact): caught by tool name, and denied by name too.
         "mcp__anc__get_journal",

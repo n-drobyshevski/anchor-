@@ -123,6 +123,7 @@ ANCHOR_TOOLS = frozenset(
         "list_changes",
         "undo_changeset",
         "list_tree",
+        "set_properties",
     }
 )
 RAILWAY_LOGS = "mcp__Railway__get-logs"
