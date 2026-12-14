@@ -53,6 +53,12 @@ changeset}` is 400 `bad_body` (a path `paths.parse_rel` refuses is
 no content); every other refusal the bare 403, its reason in the log
 only.
 
+**Claude's property patch** (`PATCH /v1/knowledge/note/properties`,
+properties.py) takes its path in the JSON body, `{path, base_hash, set,
+changeset}`; anything else is 400 `bad_body`. A forbidden key or a bad
+value is the same bare 403 as every other knowledge refusal; CAS is
+412, a missing note 404.
+
 **Logs** carry the method, the route template (`/v1/file`, never the
 query), the status and the latency, and for the code tree the entry
 count. Never a path, a root or content.
@@ -72,7 +78,7 @@ from typing import Any, Callable, Protocol
 
 from aiohttp import web
 
-from vaultd import boards, classes, code, echo, frontmatter, graph, knowledge, lens_links, paths, prune, streams
+from vaultd import boards, classes, code, echo, frontmatter, graph, knowledge, lens_links, paths, properties, prune, streams
 from vaultd import limits as limits_mod
 from vaultd.config import BODY_MAX_BYTES, CODE_ROOTS_MAX, ECHO_UNDOS_PER_HOUR, NOTE_MAX_BYTES
 from vaultd.manifest import Manifest
@@ -446,6 +452,69 @@ async def put_knowledge(request: web.Request) -> web.Response:
         await asyncio.to_thread(undo_store.append, changeset, "write", [FileEntry(rel, pre_image, new_sha)])
     logger.info("knowledge_write", extra={"event": "knowledge_put"})
     return web.json_response({"sha256": new_sha, "folders_created": len(new_folders)})
+
+
+async def patch_knowledge_properties(request: web.Request) -> web.Response:
+    """`PATCH /v1/knowledge/note/properties` (vault-org plan section 5):
+    set or remove a few properties of one knowledge or lens note,
+    rewriting its frontmatter block only (properties.py). Body exactly
+    `{path, base_hash, set, changeset}`, the path in the body, never the
+    query. The same class boundary, CAS (412), pre-image and undo as
+    `PUT /v1/knowledge`, one file in the changeset; every refusal the
+    same bare 403, its reason in the log only. Answers the new hash and
+    `frontmatter_bytes`, the size of the new block, which is what the
+    bot's byte cap counts."""
+    try:
+        raw = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        return _json_error("bad_body", 400)
+    body = _parse_json_body(raw, frozenset({"path", "base_hash", "set", "changeset"}))
+    if body is None:
+        return _json_error("bad_body", 400)
+    path, if_sha, changeset, values = body["path"], body["base_hash"], body["changeset"], body["set"]
+    if not (isinstance(if_sha, str) and _SHA_RE.match(if_sha)):
+        return _json_error("bad_body", 400)
+    if not (isinstance(changeset, str) and _CHANGESET_RE.match(changeset)):
+        return _json_error("bad_body", 400)
+    if not isinstance(path, str):
+        return _json_error("bad_body", 400)
+    try:
+        rel = paths.parse_rel(path)
+    except paths.Malformed:
+        return _json_error("malformed_path", 400)
+    # The shape of `set` is checked before the lock, like every other
+    # body check; perform_set_properties checks it again under the lock.
+    try:
+        properties.validate_set(values)
+    except knowledge.Refused as exc:
+        _log_refused(request, exc.reason)
+        return _refused()
+
+    store = request.app[STORE_KEY]
+    undo_store = request.app[UNDO_KEY]
+    now = lambda: _now_iso(request.app[CLOCK_KEY])  # noqa: E731
+    async with request.app[LOCK_KEY]:
+        try:
+            await asyncio.to_thread(undo_store.precheck, changeset, "write", 1)
+        except CapExceeded as exc:
+            _log_refused(request, exc.reason)
+            return _refused()
+        try:
+            new_sha, pre_image, fm_bytes = await asyncio.to_thread(
+                properties.perform_set_properties, store, rel, values, if_sha, now=now
+            )
+        except knowledge.Refused as exc:
+            _log_refused(request, exc.reason)
+            return _refused()
+        except Missing:
+            return web.json_response(_NOT_FOUND, status=404)
+        except Conflict:
+            return _json_error("precondition_failed", 412)
+        except OSError:
+            return _json_error("io_error", 500)
+        await asyncio.to_thread(undo_store.append, changeset, "write", [FileEntry(rel, pre_image, new_sha)])
+    logger.info("knowledge_write", extra={"event": "knowledge_properties"})
+    return web.json_response({"sha256": new_sha, "frontmatter_bytes": fm_bytes})
 
 
 async def rename_knowledge(request: web.Request) -> web.Response:
@@ -1173,6 +1242,7 @@ def make_app(
     app.router.add_get("/v1/knowledge", get_knowledge)
     app.router.add_put("/v1/knowledge", put_knowledge)
     app.router.add_post("/v1/knowledge/rename", rename_knowledge)
+    app.router.add_patch("/v1/knowledge/note/properties", patch_knowledge_properties)
     app.router.add_get("/v1/knowledge/tree", get_knowledge_tree)
     app.router.add_get("/v1/knowledge/graph", get_knowledge_graph)
     app.router.add_put("/v1/echo/inbox", put_echo_inbox)

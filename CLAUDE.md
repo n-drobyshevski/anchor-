@@ -54,10 +54,11 @@
   under the new name Echo (`mcp__Echo__...`), or any
   tool named `get_memory`, `get_journal`, `get_dialogs`, `get_state`,
   `search_library`, `update_note`, `create_note`, `rename_note`,
-  `get_note`, `list_changes`, `undo_changeset`, `list_tree`): it
-  returns the same conversations as the database, and the last seven
-  can write to (or, for `list_tree`, see the structure of) the user's
-  vault -- you are building them, not calling them.
+  `get_note`, `list_changes`, `undo_changeset`, `list_tree`,
+  `set_properties`): it returns the same conversations as the
+  database, and the last eight can write to (or, for `list_tree`,
+  see the structure of) the user's vault -- you are building them,
+  not calling them.
   Never read Railway's `http` log stream either: request paths carry
   Grok's capability token. The guard hook blocks both; do not work
   around it.

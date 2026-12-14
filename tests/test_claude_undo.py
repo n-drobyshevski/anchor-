@@ -58,7 +58,7 @@ async def _tool_payload(world, client, token, name, arguments) -> dict:
 
 async def _create(world, client, token, title: str) -> dict:
     return await _tool_payload(
-        world, client, token, "create_note", {"folder": "Library", "title": title, "body": "x"}
+        world, client, token, "create_note", {"folder": "Shelf", "title": title, "body": "x"}
     )
 
 
@@ -81,7 +81,7 @@ async def test_undo_changeset_tool_restores_the_file(world_factory):
             world, client, tokens["access_token"], "undo_changeset", {"id": payload["changeset_id"]}
         )
     assert result == {"restored": 1, "refused": 0}
-    assert "Library/New.md" not in vault.files
+    assert "Shelf/New.md" not in vault.files
 
 
 async def test_undo_of_an_unknown_changeset_is_the_one_refusal_text(world_factory):
@@ -94,20 +94,20 @@ async def test_undo_of_an_unknown_changeset_is_the_one_refusal_text(world_factor
 
 async def test_undo_refused_count_when_the_file_changed_since(world_factory):
     world, vault = await world_factory()
-    vault.files["Library/CCRU.md"] = "old"
+    vault.files["Shelf/CCRU.md"] = "old"
     async with TestClient(TestServer(world.app)) as client:
         tokens = await _open_write(world, client)
         payload = await _tool_payload(
             world, client, tokens["access_token"], "update_note",
-            {"path": "Library/CCRU.md", "new_body": "new", "base_hash": sha("old")},
+            {"path": "Shelf/CCRU.md", "new_body": "new", "base_hash": sha("old")},
         )
         # The user edits the file on their phone before Claude undoes.
-        vault.files["Library/CCRU.md"] = "edited on phone"
+        vault.files["Shelf/CCRU.md"] = "edited on phone"
         result = await _tool_payload(
             world, client, tokens["access_token"], "undo_changeset", {"id": payload["changeset_id"]}
         )
     assert result == {"restored": 0, "refused": 1}
-    assert vault.files["Library/CCRU.md"] == "edited on phone"
+    assert vault.files["Shelf/CCRU.md"] == "edited on phone"
 
 
 async def _seed_undo_rows(sessionmaker, connection_id: int, clock, count: int) -> None:
@@ -145,7 +145,7 @@ async def test_undo_cap_per_hour(world_factory, sessionmaker):
             world, client, tokens["access_token"], "undo_changeset", {"id": payload["changeset_id"]}
         )
     assert result == {"content": [{"type": "text", "text": mcp_core.WRITE_REFUSED_TEXT}], "isError": True}
-    assert "Library/New.md" in vault.files  # the cap refused it; nothing was restored
+    assert "Shelf/New.md" in vault.files  # the cap refused it; nothing was restored
 
 
 async def test_undo_changeset_works_with_write_switch_off_but_not_without_a_connection(world_factory):
@@ -208,8 +208,8 @@ async def test_claude_undo_undoes_the_most_recent_changeset(world_factory):
         await _create(world, client, tokens["access_token"], "B")
     reply = await world.command("/claude undo")
     assert reply == "Откатил: 1 файл."
-    assert "Library/B.md" not in vault.files
-    assert "Library/A.md" in vault.files
+    assert "Shelf/B.md" not in vault.files
+    assert "Shelf/A.md" in vault.files
 
 
 async def test_claude_undo_all_undoes_last_24h_newest_first(world_factory):
@@ -221,8 +221,8 @@ async def test_claude_undo_all_undoes_last_24h_newest_first(world_factory):
         await _create(world, client, tokens["access_token"], "B")
     reply = await world.command("/claude undo all")
     assert reply == "Откатил: 2 файла."
-    assert "Library/A.md" not in vault.files
-    assert "Library/B.md" not in vault.files
+    assert "Shelf/A.md" not in vault.files
+    assert "Shelf/B.md" not in vault.files
 
 
 async def test_claude_undo_all_only_reaches_24_hours(world_factory, sessionmaker):
@@ -248,12 +248,12 @@ async def test_claude_undo_all_only_reaches_24_hours(world_factory, sessionmaker
     # assertions passing vacuously because there was nothing to undo.
     from tests.claude_write_fake import _Entry, sha
 
-    vault.files["Library/OldFile.md"] = "still there"
-    vault.changesets["old-one"] = [_Entry("Library/OldFile.md", None, sha("still there"))]
+    vault.files["Shelf/OldFile.md"] = "still there"
+    vault.changesets["old-one"] = [_Entry("Shelf/OldFile.md", None, sha("still there"))]
     reply = await world.command("/claude undo all")
     assert reply == "Откатил: 1 файл."
-    assert "Library/Recent.md" not in vault.files
-    assert "Library/OldFile.md" in vault.files  # untouched: older than 24h
+    assert "Shelf/Recent.md" not in vault.files
+    assert "Shelf/OldFile.md" in vault.files  # untouched: older than 24h
     async with sessionmaker() as session:
         old_row = (
             await session.execute(select(ClaudeChangeset).where(ClaudeChangeset.vault_ref == "old-one"))
@@ -271,16 +271,16 @@ async def test_claude_undo_nothing_to_undo(world_factory):
 
 async def test_claude_undo_reports_refused_count_and_plural(world_factory):
     world, vault = await world_factory()
-    vault.files["Library/CCRU.md"] = "old"
+    vault.files["Shelf/CCRU.md"] = "old"
     async with TestClient(TestServer(world.app)) as client:
         tokens = await _open_write(world, client)
         await world.mcp(
             client, tokens["access_token"], "tools/call",
             {"name": "update_note", "arguments": {
-                "path": "Library/CCRU.md", "new_body": "new", "base_hash": sha("old")
+                "path": "Shelf/CCRU.md", "new_body": "new", "base_hash": sha("old")
             }},
         )
-        vault.files["Library/CCRU.md"] = "edited on phone"
+        vault.files["Shelf/CCRU.md"] = "edited on phone"
     reply = await world.command("/claude undo")
     assert reply == "Откатил: 0 файлов. Не откатил 1: их изменили после Claude."
 

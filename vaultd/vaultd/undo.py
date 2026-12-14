@@ -173,6 +173,9 @@ REFUSAL_REASONS = frozenset(
         # lens_links.py: «Мостики» already holds two links (a rule, not
         # a safety check: api.py answers it with its code)
         "bridges_full",
+        # properties.py: Claude's property patch (vault-org plan section 5)
+        "property_key",
+        "property_value",
     }
 )
 

@@ -41,7 +41,7 @@ from aiohttp import web
 
 from app.config import Settings
 from app.core import clock as clock_module
-from app.core import grants
+from app.core import grants, note_checks
 from app.db.models import AccessGrant, UserState
 from app.vault import notes_knowledge
 from app.web import claude_write
@@ -83,14 +83,50 @@ LIBRARY_EMPTY_TEXT = "В библиотеке ничего не нашлось."
 # a window. WRITE_CLOSED_TEXT names the *reason* (write is off); every
 # other refusal on the write tool surface is the one fixed
 # WRITE_REFUSED_TEXT, which never says why and never echoes a path
-# (app/web/claude_write.py logs the reason code).
+# (app/web/claude_write.py logs the reason code) -- except the vault's
+# rule refusals just below.
 WRITE_SCOPE = "claude_write"
 WRITE_CLOSED_TEXT = "Запись в библиотеку выключена. Включи в Telegram: /claude library write on"
 WRITE_REFUSED_TEXT = "Запись отклонена."
+# Vault-org plan section 6.2: the one carve-out from WRITE_REFUSED_TEXT.
+# A write refused for breaking one of the vault's own rules
+# (app/core/note_checks.py's RULE_CODES) names the rule, so Claude can
+# fix the note and try again. Fixed strings: no path, no content. Every
+# other refusal code -- injection, secrets, caps, compare-and-swap, the
+# knowledge boundary, a bad property key -- still shows exactly
+# WRITE_REFUSED_TEXT (`refusal_text`).
+RULE_REFUSAL_TEXTS = {
+    "no_domain": (
+        "Запись отклонена: нужен domain, одно из philosophy, mind, technics, politics, art, religion."
+    ),
+    "domain_list": "Запись отклонена: domain и domain2 пишутся строкой, не списком.",
+    "raw_folder": "Запись отклонена: Videos только для чтения.",
+}
+
+
+def refusal_text(code: str) -> str:
+    """What Claude sees for a write refused with `code`."""
+    return RULE_REFUSAL_TEXTS.get(code, WRITE_REFUSED_TEXT)
+
+
+# Vault-org plan section 6.1: a short version of the vault's rules in
+# the create_note and update_note descriptions (the rest is in
+# app/web/mcp_claude.py's INSTRUCTIONS; the three stay under 900
+# characters together).
+CREATE_NOTE_RULES = (
+    " Under Library/ set `domain` and follow the vault rules in the server instructions;"
+    " never under Videos/."
+)
+UPDATE_NOTE_RULES = (
+    " Keep a valid `domain` under Library/; never write under Videos/. To change only"
+    " properties, use set_properties."
+)
+
 WRITE_TOOLS = frozenset(
     {
         "get_note",
         "update_note",
+        "set_properties",
         "create_note",
         "rename_note",
         "list_changes",
@@ -106,6 +142,21 @@ UNGATED_WRITE_TOOLS = frozenset({"undo_changeset"})
 _WRITE_READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}
 _WRITE_DESTRUCTIVE = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False}
 _WRITE_CREATE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False}
+
+# set_properties (vault-org plan section 5): the keys and value shape
+# app/core/note_checks.py checks (and vaultd checks again).
+PROPERTY_KEYS = note_checks.PROPERTY_KEYS
+_PROPERTY_VALUE = {
+    "anyOf": [
+        {"type": "string", "maxLength": note_checks.PROPERTY_VALUE_MAX_CHARS},
+        {
+            "type": "array",
+            "items": {"type": "string", "maxLength": note_checks.PROPERTY_VALUE_MAX_CHARS},
+            "maxItems": note_checks.PROPERTY_ITEMS_MAX,
+        },
+        {"type": "null"},
+    ]
+}
 
 TOOLS = {
     "get_memory": {
@@ -201,6 +252,7 @@ TOOLS = {
         "description": (
             "Replace a knowledge or lens note's body. Requires the hash from a previous read "
             "(base_hash). A note's `anchor:` property must stay as it is."
+            + UPDATE_NOTE_RULES
         ),
         "inputSchema": {
             "type": "object",
@@ -214,6 +266,32 @@ TOOLS = {
         },
         "annotations": _WRITE_DESTRUCTIVE,
     },
+    "set_properties": {
+        "scope": WRITE_SCOPE,
+        "description": (
+            "Set or remove properties (frontmatter) of a knowledge or lens note without touching "
+            "its text. Use it instead of update_note when only properties change. `set` maps a key "
+            "to a string, a list of strings, or null to remove it; keys: "
+            + ", ".join(PROPERTY_KEYS)
+            + ". Requires the hash from a previous read (base_hash)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1, "maxLength": 500},
+                "set": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "properties": {key: _PROPERTY_VALUE for key in PROPERTY_KEYS},
+                    "additionalProperties": False,
+                },
+                "base_hash": {"type": "string", "minLength": 64, "maxLength": 64},
+            },
+            "required": ["path", "set", "base_hash"],
+            "additionalProperties": False,
+        },
+        "annotations": _WRITE_DESTRUCTIVE,
+    },
     "create_note": {
         "scope": WRITE_SCOPE,
         "description": (
@@ -223,6 +301,7 @@ TOOLS = {
             "note in the most specific existing folder that fits; match the existing naming style; "
             "create a new subfolder only when it groups several related notes; never at the top "
             "level."
+            + CREATE_NOTE_RULES
         ),
         "inputSchema": {
             "type": "object",
@@ -346,7 +425,7 @@ class Reader:
       "журнал (14)".
     - `library`: `search_library`'s own gate (see LibraryAccess), never
       `grant`/`refusal` -- the switch is standing, not a window.
-    - `write`: the seven write tools' own gate (W2b), same shape as
+    - `write`: the eight write tools' own gate (W2b), same shape as
       `library` -- a second standing switch, never `grant`/`refusal`.
     - `vault_client_factory`: how a write tool reaches vaultd. Grok's
       Reader never sets this (it is never asked for, since Grok's
@@ -542,8 +621,8 @@ def _str_arg(arguments: dict, name: str) -> str:
 async def _serve_write_tool(
     request: web.Request, request_id, reader: Reader, name: str, arguments: dict
 ) -> web.Response:
-    """`get_note`/`update_note`/`create_note`/`rename_note`/
-    `list_changes`/`undo_changeset` (W2b, plan section 3): gated by
+    """`get_note`/`update_note`/`set_properties`/`create_note`/`rename_note`/
+    `list_changes`/`undo_changeset`/`list_tree` (W2b, plan section 3): gated by
     `reader.write` for every tool except `undo_changeset`, which works
     even with the write switch off (plan section 6.2) -- it only
     restores the user's own text, and needs nothing but a live
@@ -572,6 +651,14 @@ async def _serve_write_tool(
                     session, clock, client, connection_id,
                     _str_arg(arguments, "path"), _str_arg(arguments, "new_body"),
                     _str_arg(arguments, "base_hash"),
+                )
+            elif name == "set_properties":
+                values = arguments.get("set")
+                if not isinstance(values, dict):
+                    raise ValueError("set")
+                payload = await claude_write.set_properties(
+                    session, clock, client, connection_id,
+                    _str_arg(arguments, "path"), values, _str_arg(arguments, "base_hash"),
                 )
             elif name == "create_note":
                 payload = await claude_write.create_note(
@@ -603,7 +690,7 @@ async def _serve_write_tool(
                 "claude_write refused",
                 extra={"event": "claude_write", "tool": name, "reason": exc.code},
             )
-            return _tool_text(request_id, WRITE_REFUSED_TEXT, is_error=True)
+            return _tool_text(request_id, refusal_text(exc.code), is_error=True)
         except Exception as exc:  # noqa: BLE001 - never echo internals to the client
             logger.warning("mcp tool failed", extra={"event": type(exc).__name__, "kind": name})
             return _rpc_error(request_id, -32603, "Internal error")

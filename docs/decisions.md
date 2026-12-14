@@ -5492,11 +5492,21 @@ they find notes.
 
 ## Vault organisation: only the domain rule and Videos are enforced on writes
 
-From the vault-org plan (section 12); the refusals land in V3 (plan
-section 6.2), not yet built. Of the vault's rules, Claude's write tools
-will refuse only two: a note under `Library/` without a valid single
-`domain` (hubs, catalogs and the Vault Policy note exempt), and any
-write under `Videos/`. The link grammar (3 to 6
+From the vault-org plan (section 12); landed in V3 (plan section 6.2,
+app/core/note_checks.py). Of the vault's rules, Claude's write tools
+(`create_note`, `update_note`, `set_properties`) refuse only two: a
+note under `Library/` whose resulting properties lack a valid single
+`domain` (hubs and catalogs, tagged `moc` or `catalog`, and the Vault
+Policy note exempt), and any write under `Videos/`. `rename_note`
+keeps both too (V3 review): nothing moves into or out of `Videos/`, and
+a note moved to a path under `Library/` must already have its domain
+(Claude sets it with `set_properties` first, so the bot reads the note
+before the move). The plan named only the three writing tools, but a
+move is the other way a note lands in `Library/` or `Videos/`. Links
+vaultd rewrites inside `Videos/` during a rename stay allowed: they
+keep the transcripts' links working. Both rules are checked on
+the bot's side, like the content checks, before anything reaches
+vaultd; vaultd itself does not know them. The link grammar (3 to 6
 contextual links, at most 2 cross-domain links under «Мостики», no
 upward links from concepts) is prompt guidance only: counting links in
 a write is easy to get wrong, and a refused write over a link count
@@ -5508,17 +5518,55 @@ meant to leave without one.
 
 ## Vault organisation: rule refusals may name the rule
 
-From the vault-org plan (section 12); lands with the rule refusals in
-V3 (plan section 6.2), not yet built. A write refused for breaking one
-of the vault's rules (`no_domain`, `domain_list`, `raw_folder`) will get
-its own short text, which names the rule and carries no path and no
-content: Claude can fix the note and try again. Every safety refusal
-(injection, secrets, caps, compare-and-swap, the knowledge boundary)
-keeps the one generic «Запись отклонена.», as before, so a refusal
-still says nothing about what a check found.
+From the vault-org plan (section 12); landed with the rule refusals in
+V3 (plan section 6.2). A write refused for breaking one of the vault's
+rules (`no_domain`, `domain_list`, `raw_folder`) gets its own short
+text (`RULE_REFUSAL_TEXTS` in app/web/mcp_core.py), which names the
+rule and carries no path and no content: Claude can fix the note and
+try again. Every safety refusal (injection, secrets, caps,
+compare-and-swap, the knowledge boundary, a property key Claude may not
+set) keeps the one generic «Запись отклонена.», as before, so a refusal
+still says nothing about what a check found. The safety checks the bot
+makes itself run first, so a note that breaks a rule and also trips one
+of them gets the generic text: content (injection, secrets), the caps,
+and, where the bot reads the note before writing (`set_properties`, a
+rename to a path under `Library/`), compare-and-swap and the knowledge
+boundary through that read. The checks only vaultd makes come after the
+rule: for `create_note` and `update_note`, compare-and-swap, the
+knowledge boundary and a taken name. A stale `update_note` that also
+drops the domain gets the `no_domain` text, not the generic one. That
+leaks nothing, since the rule depends only on the path and text Claude
+sent; checking those in the bot too would cost a read before every
+write. A test pins the three codes that may show their own text, and
+one pins this order.
 
 **Wrong if:** a rule text ever helps someone probe what a safety check
 looks for, or a rule refusal's text has to name a path to be useful.
+
+## Vault organisation: `set_properties`, a property patch for Claude
+
+From the vault-org plan (section 5); V3. Changing one property used to
+mean rewriting the whole note, which the byte caps make impractical in
+bulk. `set_properties` (vaultd's `PATCH /v1/knowledge/note/properties`,
+vaultd/vaultd/properties.py) sets or removes `domain`, `domain2`,
+`tags`, `aliases`, `summary`, `author`, `extends`, `opposes` and
+`answers` only, never `anchor` or vaultd's own `anchor_edited_*`. vaultd
+rewrites the frontmatter block line by line, as provenance.py does,
+never by re-dumping the YAML: existing keys keep their place, a new key
+goes after `tags:` (else at the end), and the body after the closing
+fence stays byte for byte the same. The result must read back as
+exactly the requested values with every other key unchanged, and keep
+the note's class, or nothing is written. CAS, provenance, pre-image,
+undo and the class boundary are `update_note`'s; it is one file in the
+changeset, and the byte cap counts the new block's size, not the note.
+The bot reads the note first (same hash, or it refuses), so the domain
+rule is judged on the properties the note will actually have, and the
+day's byte cap is checked against an upper bound of the new block
+before writing, then charged vaultd's exact count.
+
+**Wrong if:** Claude starts using it to smuggle text into notes
+(summary, aliases) that `update_note`'s caps would have stopped, or a
+patched note's properties look reformatted to the user.
 
 ## Vault organisation: Videos is excluded from search, not demoted
 

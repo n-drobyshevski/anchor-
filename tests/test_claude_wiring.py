@@ -216,6 +216,8 @@ async def test_search_library_is_reachable_through_the_real_app(sessionmaker):
 
 
 async def test_a_write_tool_is_reachable_through_the_real_app(sessionmaker):
+    # A note under Library/ carries a domain (vault-org plan section 6.2).
+    BODY = "---\ndomain: philosophy\n---\nГиперстишн."
     """W2b, end to end through app/main.py's own builders: create_note
     against a fake vaultd, exactly the "wiring through main's builders"
     proof the task asks for.
@@ -310,7 +312,7 @@ async def test_a_write_tool_is_reachable_through_the_real_app(sessionmaker):
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": {
                     "name": "create_note",
-                    "arguments": {"folder": "Library", "title": "CCRU", "body": "Гиперстишн."},
+                    "arguments": {"folder": "Library", "title": "CCRU", "body": BODY},
                 },
             },
             headers={"Authorization": f"Bearer {tokens['access_token']}"},
@@ -318,6 +320,6 @@ async def test_a_write_tool_is_reachable_through_the_real_app(sessionmaker):
         body = await call.json()
 
     assert body["result"]["isError"] is False, body
-    assert vault.files["Library/CCRU.md"] == "Гиперстишн."
+    assert vault.files["Library/CCRU.md"] == BODY
     await web_bot.session.close()
     await tg_bot.session.close()

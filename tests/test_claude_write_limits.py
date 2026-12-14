@@ -293,9 +293,9 @@ async def test_a_lowered_creates_cap_refuses_sooner(sessionmaker):
     vault = FakeKnowledgeVault()
     async with sessionmaker() as session:
         await limits.set_limit(session, clock, "creates_per_day", 1)
-        await claude_write.create_note(session, clock, vault, connection.id, "Library", "A", "x")
+        await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "A", "x")
         with pytest.raises(Refused) as exc:
-            await claude_write.create_note(session, clock, vault, connection.id, "Library", "B", "x")
+            await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "B", "x")
     assert exc.value.code == "cap_creates"
 
 
@@ -307,9 +307,9 @@ async def test_a_raised_files_cap_allows_more_than_the_default(sessionmaker):
         await limits.set_limit(session, clock, "files_per_changeset", limits.FILES_PER_CHANGESET + 2)
         await limits.set_limit(session, clock, "creates_per_day", 100)
         for i in range(limits.FILES_PER_CHANGESET + 2):
-            await claude_write.create_note(session, clock, vault, connection.id, "Library", f"N{i}", "x")
+            await claude_write.create_note(session, clock, vault, connection.id, "Shelf", f"N{i}", "x")
         with pytest.raises(Refused) as exc:
-            await claude_write.create_note(session, clock, vault, connection.id, "Library", "Over", "x")
+            await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "Over", "x")
     assert exc.value.code == "cap_files"
 
 
@@ -318,7 +318,7 @@ async def test_zero_undos_per_hour_refuses_undo(sessionmaker):
     connection = await _connection(sessionmaker)
     vault = FakeKnowledgeVault()
     async with sessionmaker() as session:
-        result = await claude_write.create_note(session, clock, vault, connection.id, "Library", "A", "x")
+        result = await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "A", "x")
         await limits.set_limit(session, clock, "undos_per_hour", 0)
         with pytest.raises(Refused) as exc:
             await claude_write.undo_changeset(session, clock, vault, connection.id, result["changeset_id"])
@@ -334,16 +334,16 @@ async def test_a_counter_reset_frees_the_day_and_hour_budgets(sessionmaker):
     vault = FakeKnowledgeVault()
     async with sessionmaker() as session:
         await limits.set_limit(session, clock, "creates_per_day", 1)
-        await claude_write.create_note(session, clock, vault, connection.id, "Library", "A", "x")
+        await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "A", "x")
         with pytest.raises(Refused) as exc:
-            await claude_write.create_note(session, clock, vault, connection.id, "Library", "B", "x")
+            await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "B", "x")
         assert exc.value.code == "cap_creates"
         clock.advance(datetime.timedelta(seconds=1))
         await limits.reset_counters(session, clock)
-        await claude_write.create_note(session, clock, vault, connection.id, "Library", "B", "x")
+        await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "B", "x")
         # The cap itself is unchanged: the next create is refused again.
         with pytest.raises(Refused) as exc:
-            await claude_write.create_note(session, clock, vault, connection.id, "Library", "C", "x")
+            await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "C", "x")
     assert exc.value.code == "cap_creates"
 
 
@@ -353,12 +353,12 @@ async def test_a_counter_reset_starts_a_fresh_changeset(sessionmaker):
     vault = FakeKnowledgeVault()
     async with sessionmaker() as session:
         await limits.set_limit(session, clock, "files_per_changeset", 1)
-        first = await claude_write.create_note(session, clock, vault, connection.id, "Library", "A", "x")
+        first = await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "A", "x")
         with pytest.raises(Refused):
-            await claude_write.create_note(session, clock, vault, connection.id, "Library", "B", "x")
+            await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "B", "x")
         clock.advance(datetime.timedelta(seconds=1))
         await limits.reset_counters(session, clock)
-        second = await claude_write.create_note(session, clock, vault, connection.id, "Library", "B", "x")
+        second = await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "B", "x")
         assert second["changeset_id"] != first["changeset_id"]
         # The ledger is untouched: the first changeset can still be undone.
         await claude_write.undo_changeset(session, clock, vault, connection.id, first["changeset_id"])
@@ -371,9 +371,9 @@ async def test_a_counter_reset_frees_the_undo_budget(sessionmaker):
     async with sessionmaker() as session:
         await limits.set_limit(session, clock, "undos_per_hour", 1)
         await limits.set_limit(session, clock, "files_per_changeset", 1)
-        a = await claude_write.create_note(session, clock, vault, connection.id, "Library", "A", "x")
+        a = await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "A", "x")
         clock.advance(limits.CHANGESET_IDLE)
-        b = await claude_write.create_note(session, clock, vault, connection.id, "Library", "B", "x")
+        b = await claude_write.create_note(session, clock, vault, connection.id, "Shelf", "B", "x")
         await claude_write.undo_changeset(session, clock, vault, connection.id, a["changeset_id"])
         with pytest.raises(Refused) as exc:
             await claude_write.undo_changeset(session, clock, vault, connection.id, b["changeset_id"])

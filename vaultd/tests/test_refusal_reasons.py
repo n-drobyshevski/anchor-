@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from vaultd import boards, echo, knowledge, lens_links, streams, undo
+from vaultd import boards, echo, knowledge, lens_links, properties, streams, undo
 from vaultd.undo import REFUSAL_REASONS
 
 from tests.conftest import AUTH, write
@@ -38,6 +38,7 @@ _SOURCE_FILES = [
     Path(streams.__file__),
     Path(boards.__file__),
     Path(lens_links.__file__),
+    Path(properties.__file__),
 ]
 
 

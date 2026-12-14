@@ -46,6 +46,20 @@ _BEARER_RE = re.compile(r"^Bearer ([A-Za-z0-9_-]{43})$")
 
 CLOSED_TEXT = "Доступ закрыт. Открой его в Telegram: /claude"
 NOTIFY_TEXT = "Claude (подключение #{connection}) прочитал: {{what}}. Закрыть: /revoke"
+# Vault-org plan section 6.1: the vault's organisation (section 1), short.
+# With mcp_core's CREATE_NOTE_RULES and UPDATE_NOTE_RULES, under 900
+# characters (tests/test_vault_org_rules.py). Only `domain` and Videos are
+# enforced (note_checks.py); the link counts are guidance.
+VAULT_RULES_INSTRUCTIONS = (
+    " Vault rules: a note under Library/ needs `domain`, one of philosophy, mind, technics,"
+    " politics, art, religion; `domain2` is optional and one string, never a list (moc and"
+    " catalog hubs and Vault Policy are exempt). Typed relations go in the properties author,"
+    " extends, opposes, answers, as quoted wikilinks. Link 3-6 notes of the same cluster, each"
+    " in a sentence saying why; at most 2 cross-domain links, under `## Мостики`; concepts never"
+    " link up to a hub or a course part; no «Связи» footer. A concept note needs a second source"
+    " or a central role; a person note needs a concept they author or a debate. Videos/ is raw"
+    " material: read it, never write there."
+)
 INSTRUCTIONS = mcp_core.SERVER_INSTRUCTIONS + (
     " Read only what the user's current question needs; do not browse the rest."
     # The user's request: their knowledge library is consulted by
@@ -56,6 +70,7 @@ INSTRUCTIONS = mcp_core.SERVER_INSTRUCTIONS + (
     " question touches a concept, person, book, theory or topic it may cover, search it"
     " first and build on what it holds. If it answers that the library is closed, say so"
     " once and do not retry."
+    + VAULT_RULES_INSTRUCTIONS
 )
 
 
@@ -102,7 +117,7 @@ async def handle(request: web.Request) -> web.StreamResponse:
             open=library_write, closed=mcp_core.Refusal(mcp_core.WRITE_CLOSED_TEXT)
         ),
         connection_id=connection.id,
-        # Overridable so a test can hand the seven write tools a fake
+        # Overridable so a test can hand the eight write tools a fake
         # vaultd (tests/claude_write_fake.py) without a real VaultClient
         # ever reaching the network; production never sets this key, so
         # the Reader's own default (VaultClient.from_settings) applies.

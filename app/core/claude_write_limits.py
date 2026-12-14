@@ -40,7 +40,8 @@ already in hand; those are enforced by summing `claude_changeset`
 so a worker restart cannot loosen them.
 
 **FILES_PER_CHANGESET covers content writes only** (`update_note`,
-`create_note`) -- rev. 3 splits a rename's own files off into
+`create_note`, and the vault-org plan's `set_properties`, one file each;
+a property patch's bytes are its new frontmatter block's) -- rev. 3 splits a rename's own files off into
 `MOVE_FILES_PER_CHANGESET`/`MOVES_PER_DAY`, entirely separate. The bot
 cannot know in advance how many folders a nested `create_note`/
 `rename_note` will need (vaultd resolves the tree), so
