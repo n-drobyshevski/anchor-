@@ -168,6 +168,7 @@ REFUSAL_REASONS = frozenset(
         "same_note",
         "title_unlinkable",
         "link_unresolvable",
+        "graph_config_invalid",
         "cap_lens_link",
         # lens_links.py: «Мостики» already holds two links (a rule, not
         # a safety check: api.py answers it with its code)

@@ -17,8 +17,10 @@ other refusal (not a lens note, `Anchor/`, a symlink, the same note, a
 bad reason, an unlinkable name) is the bare 403; the changeset is
 Echo's own (`purpose: lens_link`), replays, has its own daily cap and
 comes back whole through `/v1/undo?writer=echo`; `Anchor/graph.md` is
-not read; the line is never something footer pruning removes; the log
-carries no path, title or reason.
+read only to find prune.py's footer: a paragraph never goes into it, the
+line is never something footer pruning removes (else 403), and a
+config that does not parse is the bare 403; a `#` line inside fenced
+code is no heading; the log carries no path, title or reason.
 
 Every note here is synthetic.
 """
@@ -195,21 +197,130 @@ async def test_an_old_footer_that_is_not_last_is_just_text(links_client, vault: 
     assert text.endswith(f"## Связи\n\n- [[Эшби]]\n\n## Источники\n\nкнига\n\n{LINE_TO_B}\n")
 
 
-async def test_graph_md_is_not_read_any_more(links_client, vault: Path, base):
-    """prune.py's footer config is its own: an unusable one, a custom
-    heading or a separator that would split the line change nothing."""
-    for config in (
-        "---\nfooter_heading: [1]\n---\n",
-        "---\nfooter_heading: '## See also'\n---\n",
-        "---\nseparator: ' — '\n---\n",
-    ):
+# -- prune.py's footer (Anchor/graph.md): pruning never removes the line ------------
+
+
+def _simple_items(data: bytes, heading: str, separator: str) -> list[str]:
+    """What prune.py could remove from a note: its footer's one-link items."""
+    note = prune.parse_note("", data, heading, separator)
+    return [item.simple_target for item in note.items if item.simple_target is not None]
+
+
+async def test_an_unusable_graph_config_refuses(links_client, vault: Path, base):
+    """Where prune.py's footer is cannot be known: nothing is written."""
+    for config in ("---\nfooter_heading: [1]\n---\n", "---\nunknown_key: 1\n---\n"):
         write(vault, "Anchor/graph.md", config)
-        write(vault, "Lens/Кибернетика.md", "Текст.\n")
-        write(vault, "Lens/Гомеостат.md", "Прибор.\n")
-        resp = await _post(links_client, _body(vault, changeset=f"g{len(config)}"))
-        assert resp.status == 200
-        assert (vault / "Lens/Кибернетика.md").read_text().endswith(f"Текст.\n\n{LINE_TO_B}\n")
-        assert "See also" not in (vault / "Lens/Гомеостат.md").read_text()
+        before = {p: (vault / p).read_bytes() for p in PATHS}
+        resp = await _post(links_client, _body(vault))
+        assert resp.status == 403 and await resp.read() == b""
+        assert {p: (vault / p).read_bytes() for p in PATHS} == before
+    assert await _changes(links_client) == []
+
+
+async def test_a_custom_heading_from_graph_md(links_client, vault: Path, base):
+    """A note ending with graph.md's own footer: the paragraph goes before
+    it, never into it, and the footer prunes nothing of Echo's."""
+    write(vault, "Anchor/graph.md", "---\nfooter_heading: '## Ссылки'\nseparator: ' — '\n---\n")
+    write(vault, "Lens/Кибернетика.md", "Текст.\n\n## Ссылки\n- [[Эшби]] · [[Бир]]\n")
+    assert (await _post(links_client, _body(vault))).status == 200
+    data = (vault / "Lens/Кибернетика.md").read_bytes()
+    assert data.decode().endswith(f"Текст.\n\n{LINE_TO_B}\n\n## Ссылки\n- [[Эшби]] · [[Бир]]\n")
+    assert _simple_items(data, "## Ссылки", " — ") == []
+    # Its «## Связи» is not prune.py's footer any more, but the paragraph
+    # still goes before a trailing one.
+    assert (vault / "Lens/Гомеостат.md").read_text().endswith(f"{LINE_TO_A}\n\n## Связи\n\n- [[Эшби]]\n")
+
+
+async def test_a_custom_footer_further_up_is_never_written_into(links_client, vault: Path, base):
+    """The paragraph would go before a «Мостики» that directly follows
+    prune.py's footer, which is the footer's end: it goes before the
+    footer's heading instead."""
+    write(vault, "Anchor/graph.md", "---\nfooter_heading: '## Ссылки'\nseparator: ' — '\n---\n")
+    _pair(
+        vault,
+        "domain: mind\n",
+        "Текст.\n\n## Ссылки\n- [[Эшби]]\n\n## Мостики\n- [[Бир]] — х\n\n## Источники\nкнига\n",
+        "domain: mind\n",
+    )
+    assert (await _post(links_client, _body(vault))).status == 200
+    data = (vault / "Lens/Кибернетика.md").read_bytes()
+    assert data.decode().endswith(
+        f"Текст.\n\n{LINE_TO_B}\n\n## Ссылки\n- [[Эшби]]\n\n## Мостики\n- [[Бир]] — х\n\n## Источники\nкнига\n"
+    )
+    assert _simple_items(data, "## Ссылки", " — ") == ["Эшби"]
+
+
+async def test_a_separator_that_would_make_the_line_prunable_refuses(links_client, vault: Path, base):
+    """graph.md makes «Мостики» prune.py's footer with ` — ` between items:
+    a «Мостики» item would be exactly one link, so nothing is written."""
+    write(vault, "Anchor/graph.md", "---\nfooter_heading: '## Мостики'\nseparator: ' — '\n---\n")
+    for a_text in ("Текст.\n", "Текст.\n\n## Мостики\n- [[Эшби]], см. выше\n"):
+        _pair(vault, "domain: technics\n", a_text, "domain: mind\n")
+        before = {p: (vault / p).read_bytes() for p in PATHS}
+        resp = await _post(links_client, _body(vault))
+        assert resp.status == 403 and await resp.read() == b""
+        assert {p: (vault / p).read_bytes() for p in PATHS} == before
+    assert await _changes(links_client) == []
+
+
+async def test_that_separator_leaves_a_paragraph_alone(links_client, vault: Path, base):
+    """The same separator with the default footer: the paragraph is never
+    in the footer, so it is written, and prunes nothing."""
+    write(vault, "Anchor/graph.md", "---\nseparator: ' — '\n---\n")
+    assert (await _post(links_client, _body(vault))).status == 200
+    data = (vault / "Lens/Гомеостат.md").read_bytes()
+    assert data.decode().endswith(f"Прибор Эшби.\n\n{LINE_TO_A}\n\n## Связи\n\n- [[Эшби]]\n")
+    # The user's own one-link item, and nothing of Echo's.
+    assert _simple_items(data, "## Связи", " — ") == ["Эшби"]
+
+
+async def test_a_custom_footer_heading_leaves_bridges_alone(links_client, vault: Path, base):
+    write(vault, "Anchor/graph.md", "---\nfooter_heading: '## See also'\nseparator: ' — '\n---\n")
+    _pair(vault, "domain: technics\n", "Текст.\n", "domain: mind\n")
+    assert (await _post(links_client, _body(vault))).status == 200
+    assert (vault / PATHS[0]).read_text().endswith(f"Текст.\n\n## Мостики\n{ITEM_TO_B}\n")
+
+
+def test_prunable_compares_with_what_the_note_held() -> None:
+    cfg = prune.Config(heading="## Мостики", separator=" — ")
+    old = "Текст.\n\n## Мостики\n- [[Эшби]]\n".encode()
+    # A one-link item the note already held is not Echo's doing.
+    assert not lens_links.prunable(old, old, cfg)
+    assert lens_links.prunable(old, old + "- [[Бир]] — х\n".encode(), cfg)
+    assert not lens_links.prunable(old, old + "- [[Бир]], х\n".encode(), cfg)
+
+
+# -- fenced code: a `#` line inside it is not a heading -------------------------------
+
+FENCE = "```\n# c\n```\n"
+
+
+async def test_a_bridges_item_never_goes_into_a_code_block(links_client, vault: Path, base):
+    _pair(vault, "domain: technics\n", f"Текст.\n\n## Мостики\n- [[Эшби]] — у\n\n{FENCE}", "domain: mind\n")
+    assert (await _post(links_client, _body(vault))).status == 200
+    text = (vault / PATHS[0]).read_text()
+    assert text.endswith(f"## Мостики\n- [[Эшби]] — у\n\n{FENCE}{ITEM_TO_B}\n")
+    # prune.py reads the link: the note now links the other.
+    assert "Гомеостат" in prune._targets(text)  # noqa: SLF001
+
+
+async def test_a_paragraph_never_goes_into_a_code_block(links_client, vault: Path, base):
+    """A «## Мостики» line inside code is no section to go before."""
+    _pair(vault, "", "Текст.\n\n```\n## Мостики\n```\n")
+    assert (await _post(links_client, _body(vault))).status == 200
+    assert (vault / PATHS[0]).read_text().endswith(f"Текст.\n\n```\n## Мостики\n```\n\n{LINE_TO_B}\n")
+
+
+async def test_bridges_after_a_code_block_still_count(links_client, vault: Path, base):
+    _pair(
+        vault,
+        "domain: technics\n",
+        f"Текст.\n\n## Мостики\n- [[Эшби]] — у\n{FENCE}- [[Бир]] — х\n",
+        "domain: mind\n",
+    )
+    assert lens_links.bridges_count((vault / PATHS[0]).read_bytes()) == 2
+    resp = await _post(links_client, _body(vault))
+    assert (resp.status, await resp.json()) == (409, {"error": "bridges_full"})
 
 
 # -- placement: the link grammar ----------------------------------------------------

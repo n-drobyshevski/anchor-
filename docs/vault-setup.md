@@ -396,8 +396,11 @@ inside, `[[Other]] — line`, following the vault's link grammar
 - the same `domain`, or either note without one: a paragraph of its own
   at the end of the note's text (before its «Мостики» section).
 
-`## Связи` is never written, and `Anchor/graph.md` (section 11) does
-not affect it. Nothing is written before that tap; the line is written
+`## Связи` is never written, and footer pruning (section 11) never
+removes the line: it stays out of the footer `Anchor/graph.md` names,
+and if that file does not parse, or would make the line removable (say
+`footer_heading: '## Мостики'` with `separator: ' — '`), nothing is
+written and Echo says the write was refused. Nothing is written before that tap; the line is written
 only if neither note changed since Echo read it.
 
 **Deploy the vault service first** and set its switch:

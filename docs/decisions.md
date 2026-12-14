@@ -5555,8 +5555,15 @@ write time, from each note's own frontmatter:
   old «Связи» section, else before a «Мостики» section further up, else
   at the very end.
 
-`## Связи` is never written, and `Anchor/graph.md` (prune.py's footer
-config, whose behaviour is unchanged) is no longer read by this route.
+`## Связи` is never written. `Anchor/graph.md` (prune.py's footer
+config, whose behaviour is unchanged) is still read, read-only, so the
+line stays out of reach of pruning whatever it configures: a paragraph
+goes before a trailing footer under its `footer_heading` and never
+inside one, an edit that would leave a footer item prune.py could
+remove (exactly one link, under its `separator`) is refused, and a
+config that does not parse refuses the write, since where the footer is
+cannot be known. A `#` line inside fenced code is not a heading, so
+nothing is written into a code block.
 A note that already links the other -- from its text, its «Мостики», or
 an old «Связи» line -- is still left alone. When the sentence goes under
 «Мостики» and a note that would get it already holds two or more links

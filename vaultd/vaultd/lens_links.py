@@ -59,10 +59,24 @@ runs inside the store's single lock and before a byte is written:
    section further up, else at the very end. BRIDGES: `- [[Other]] —
    reason` after the last non-blank line of the note's `## Мостики`
    section; a note without one gets a blank line, the heading and the
-   item at its end. The file's own line ending is kept, every other
-   byte is unchanged, and `## Связи` is never written. prune.py's
-   footer (`Anchor/graph.md`) is not read here at all.
-10. **Provenance.** `anchor_edited_by: echo` (provenance.py), then the
+   item at its end. Headings inside fenced code (prune.py's fences)
+   are not headings here, so nothing is written into a code block. The
+   file's own line ending is kept, every other byte is unchanged, and
+   `## Связи` is never written.
+10. **Pruning never removes it.** prune.py's footer is the last line
+   equal to `Anchor/graph.md`'s `footer_heading` (default `## Связи`)
+   up to the next heading, its items split by `separator`. That file is
+   read here, read-only; one that does not parse (or a symlink) is
+   `graph_config_invalid`, since where the footer is cannot be known. A
+   BODY paragraph treats that heading like the old «Связи»: it goes
+   before a trailing one, and never inside the footer's span (before
+   its heading when it would land there), so the text never grows a
+   link-list footer. Then, under that heading and separator, the
+   edited note may hold no footer item that is "exactly one link"
+   (prune.py's only removable kind) beyond the ones it held before;
+   otherwise `reason_bad` -- for example a «Мостики» item when
+   `footer_heading` is `## Мостики` and `separator` is ` — `.
+11. **Provenance.** `anchor_edited_by: echo` (provenance.py), then the
    result is checked again: the frontmatter still parses to the same
    mark, the class is still `lens`, the size is still within
    NOTE_MAX_BYTES (`bad_frontmatter` / `too_large` otherwise).
@@ -97,6 +111,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -237,11 +252,16 @@ def _same_heading(line: str, heading: str) -> bool:
 
 def _sections(text: str) -> list[tuple[str, int, int]]:
     """Every heading of `text`: (the heading line, stripped; where it
-    starts; where its section ends -- the next heading, or the end)."""
+    starts; where its section ends -- the next heading, or the end). A
+    `#` line inside fenced code is not a heading: the fences are the
+    ones prune.py strips before it reads links (module docstring,
+    item 9)."""
+    fenced = [(m.start(), m.end()) for m in prune._FENCE.finditer(text)]  # noqa: SLF001
     lines = text.splitlines(keepends=True)
     starts, pos = [], 0
     for line in lines:
-        if _HEADING.match(line):
+        in_code = any(start <= pos < end for start, end in fenced)
+        if not in_code and _HEADING.match(line):
             starts.append((line.rstrip("\r\n").strip(), pos))
         pos += len(line)
     out = []
@@ -275,22 +295,30 @@ def _ends_blank(text: str) -> bool:
     return not lines or not lines[-1].strip()
 
 
-def add_to_body(data: bytes, sentence: str) -> bytes:
+def add_to_body(data: bytes, sentence: str, footer_heading: str = prune.DEFAULT_HEADING) -> bytes:
     """`data` with `sentence` as its own paragraph at the end of the
-    note's text (module docstring, item 9). Bytes outside the inserted
-    text are unchanged; the frontmatter is not touched here."""
+    note's text (module docstring, items 9 and 10): never inside the
+    footer prune.py reads under `footer_heading`. Bytes outside the
+    inserted text are unchanged; the frontmatter is not touched here."""
     head, text, eol = _split(data)
     sections = _sections(text)
     at = len(text)
-    # The note's trailing link sections: `## Мостики` and an old footer.
+    # The note's trailing link sections: `## Мостики`, an old footer
+    # and prune.py's footer, whatever graph.md calls it.
+    trailing = (BRIDGES_HEADING, OLD_FOOTER_HEADING, footer_heading)
     for heading, start, _end in reversed(sections):
-        if not (_same_heading(heading, BRIDGES_HEADING) or _same_heading(heading, OLD_FOOTER_HEADING)):
+        if not any(_same_heading(heading, name) for name in trailing):
             break
         at = start
     if at == len(text):
         bridges = _bridges(text)
         if bridges:
             at = bridges[0][0]
+    # Never inside prune.py's footer, as prune.py finds it: before its
+    # heading instead.
+    span = prune._footer_span(text, footer_heading)  # noqa: SLF001
+    if span is not None and span[0] < at <= span[1]:
+        at = span[0]
     before, after = text[:at], text[at:]
     if before and not before.endswith("\n"):
         before += eol
@@ -326,6 +354,27 @@ def add_to_bridges(data: bytes, item: str) -> bytes:
     return head + new_text.encode("utf-8")
 
 
+def _graph_config(root: Path) -> prune.Config:
+    """prune.py's footer config (`Anchor/graph.md`), read-only, or
+    Refused("graph_config_invalid") (module docstring, item 10)."""
+    try:
+        return prune.parse_config(paths.read_file(root, prune.CONFIG_PATH))
+    except (paths.Refused, prune.ConfigError):
+        raise Refused("graph_config_invalid") from None
+
+
+def prunable(old: bytes, new: bytes, cfg: prune.Config) -> bool:
+    """Whether `new` holds a footer item prune.py could remove ("exactly
+    one link", under `cfg`'s heading and separator) that `old` did not:
+    the edit would make Echo's line, or one it moved, prunable."""
+
+    def simple(data: bytes) -> Counter:
+        note = prune.parse_note("", data, cfg.heading, cfg.separator)
+        return Counter(item.text.strip() for item in note.items if item.simple_target is not None)
+
+    return bool(simple(new) - simple(old))
+
+
 def plan(
     store: Store,
     notes: list[tuple[str, str]],
@@ -349,6 +398,7 @@ def plan(
         if sha256(data[rel]) != expected:
             raise Conflict
     reason = check_reason(reason)
+    cfg = _graph_config(root)
     index = _index(root, rules)
     where = placement(data[a], data[b])
     todo = [
@@ -364,7 +414,10 @@ def plan(
         if where == BRIDGES:
             new = add_to_bridges(data[src], f"- {sentence}")
         else:
-            new = add_to_body(data[src], sentence)
+            new = add_to_body(data[src], sentence, cfg.heading)
+        # Never prune.py's "exactly one link", whatever graph.md says.
+        if prunable(data[src], new, cfg):
+            raise Refused("reason_bad")
         stamped = provenance.apply(new, now(), by="echo")
         if len(stamped) > NOTE_MAX_BYTES:
             raise Refused("too_large")
