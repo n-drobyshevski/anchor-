@@ -151,6 +151,9 @@ class PassResult:
     # V1 (anchor-vault-org-plan.md section 3.3): notes whose stored
     # domain or domain2 changed this pass. A count only.
     domains_set: int = 0
+    # V4 (section 8): notes whose stored `searchable` flag changed this
+    # pass. A count only.
+    searchable_set: int = 0
     # L3: report writes an older vaultd refused (it predates Reports/).
     # A report's creates and updates count in `created`/`updated`.
     reports_refused: int = 0
@@ -298,7 +301,8 @@ async def run_vault_sync(
                 f"held={result.held} indexed={result.indexed} removed={result.removed} "
                 f"lens_stored={result.lens_stored} lens_removed={result.lens_removed} "
                 f"links={int(result.links_rewritten)} lens_changed={int(result.lens_changed)} "
-                f"reports_refused={result.reports_refused} domains={result.domains_set}"
+                f"reports_refused={result.reports_refused} domains={result.domains_set} "
+                f"searchable={result.searchable_set}"
             ),
         },
     )
@@ -982,6 +986,10 @@ async def _index_notes(
     graph too and land on the note's `vault_file` row
     (`_refresh_domains`); a note the graph did not report keeps the
     stored pair.
+
+    **V4: `searchable`** (section 8) comes from the manifest: set with a
+    note's chunks when it is indexed, and refreshed for every tracked
+    note each pass (`_refresh_searchable`).
     """
     if not state.notes_consent:
         await lens.delete_garden(session)
@@ -1117,6 +1125,9 @@ async def _index_notes(
                     raise LookupError("vault_file row gone")
             file_id = row.id
             row.disk_sha256 = current.sha256
+            # V4: the flag lands with the chunks, in one commit, so a new
+            # note under `search_exclude` is never searchable meanwhile.
+            row.searchable = entry.searchable
             await notes_knowledge.replace_chunks(session, file_id, chunks)
             lens_change = 0
             if body is not None:
@@ -1148,6 +1159,7 @@ async def _index_notes(
         elif lens_change < 0:
             result.lens_removed += 1
 
+    await _refresh_searchable(session, manifest, known, result)
     if graph is not None:
         file_ids = {path: ids[0] for path, ids in known.items()}
         await _refresh_links(session, graph, file_ids, result)
@@ -1205,6 +1217,38 @@ async def _refresh_links(
     if await lens.replace_links(session, links, keep=unreported):
         await session.commit()
         result.links_rewritten = True
+
+
+async def _refresh_searchable(
+    session: AsyncSession,
+    manifest: dict[str, ManifestEntry],
+    known: dict[str, tuple[int, str | None]],
+    result: PassResult,
+) -> None:
+    """`vault_file.searchable` from the manifest, for the knowledge and
+    lens notes the bot tracks (anchor-vault-org-plan.md section 8): a
+    settings edit moves a folder in or out of `search_exclude` without
+    touching a note, so an unchanged note's flag is refreshed here every
+    pass. Only rows whose flag changed are written, in one commit."""
+    wanted = {
+        file_id: manifest[path].searchable
+        for path, (file_id, _sha) in known.items()
+        if path in manifest
+    }
+    if not wanted:
+        return
+    rows = await session.execute(
+        select(VaultFile.id, VaultFile.searchable).where(VaultFile.id.in_(wanted))
+    )
+    changed = {file_id: wanted[file_id] for file_id, flag in rows if flag != wanted[file_id]}
+    if not changed:
+        return
+    for flag in (False, True):
+        ids = [file_id for file_id, value in changed.items() if value is flag]
+        if ids:
+            await session.execute(update(VaultFile).where(VaultFile.id.in_(ids)).values(searchable=flag))
+    await session.commit()
+    result.searchable_set += len(changed)
 
 
 async def _refresh_domains(

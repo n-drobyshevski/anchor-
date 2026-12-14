@@ -2716,6 +2716,14 @@ class VaultFile(Base):
     # a6c1e9d4b7f2.
     domain: Mapped[str | None] = mapped_column(String)
     domain2: Mapped[str | None] = mapped_column(String)
+    # V4 (anchor-vault-org-plan.md section 8): False for a note under a
+    # `search_exclude` folder, as vaultd's manifest reported it. Its
+    # chunks are kept (consent, /export and /delete as before), but
+    # search_library skips them (app/vault/_chunks.py). An old vaultd
+    # sends no flag: searchable. Migration d7b3e1f9a4c2.
+    searchable: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=sa.text("true")
+    )
 
     __table_args__ = (
         # L3: `report` is the lens garden's note in Anchor/Reports

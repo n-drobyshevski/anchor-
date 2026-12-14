@@ -172,6 +172,28 @@ INVALID_SETTINGS = {
     "lens folder inside a never folder, other case": settings(
         never="[life]", extra="lens_folders: [Life/Lens]\n"
     ),
+    # V4 (anchor-vault-org-plan.md section 8): search_exclude takes the
+    # same entry rules, and each entry lies inside a knowledge folder.
+    "search exclude is a string": settings(knowledge="[Videos]", extra="search_exclude: Videos\n"),
+    "search exclude is null": settings(knowledge="[Videos]", extra="search_exclude:\n"),
+    "search exclude dot segment": settings(knowledge="[Videos]", extra="search_exclude: [Videos/.x]\n"),
+    "search exclude outside knowledge": settings(knowledge="[Library]", extra="search_exclude: [Videos]\n"),
+    "search exclude without knowledge folders": settings(extra="search_exclude: [Videos]\n"),
+    "search exclude above its knowledge folder": settings(
+        knowledge="[Library/Videos]", extra="search_exclude: [Library]\n"
+    ),
+    "search exclude sharing only a prefix": settings(knowledge="[Video]", extra="search_exclude: [Videos]\n"),
+    "search exclude in another case": settings(knowledge="[Videos]", extra="search_exclude: [videos]\n"),
+    "search exclude in a personal folder": settings(
+        knowledge="[Library]", personal="[Life]", extra="search_exclude: [Life]\n"
+    ),
+    "search exclude in a lens folder": settings(
+        knowledge="[Library]", extra="lens_folders: [Lens]\nsearch_exclude: [Lens]\n"
+    ),
+    "search exclude only in the echo inbox": settings(
+        knowledge="[Library]", extra="echo_inbox: Echo/Inbox\nsearch_exclude: [Echo/Inbox]\n"
+    ),
+    "search exclude key typo": settings(knowledge="[Videos]", extra="search_excludes: [Videos]\n"),
 }
 
 

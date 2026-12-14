@@ -5570,18 +5570,54 @@ patched note's properties look reformatted to the user.
 
 ## Vault organisation: Videos is excluded from search, not demoted
 
-From the vault-org plan (section 12); lands in V4 (plan section 8,
-`search_exclude`), not yet built. Raw transcripts under `Videos`
-compete with the notes made from them in `search_library`. From V4
-they will be left out of search results altogether, in the same SQL
-statement and before `LIMIT`, rather than ranked lower: a demoted
-transcript still crowds out notes whenever it matches better. They
-stay indexed, so consent and deletion work as for any knowledge note,
-and `get_note` still reads them by path.
+From the vault-org plan (section 12); landed in V4 (plan section 8,
+`search_exclude`). Raw transcripts under `Videos` compete with the
+notes made from them in `search_library`. A folder the user lists under
+`search_exclude` in `Anchor/settings.md` (it must lie inside a
+`knowledge_folders` entry, or the file is invalid, like a
+`lens_person_folders` entry outside the lens) is marked
+`searchable: false` in vaultd's manifest; the bot keeps the flag on
+`vault_file.searchable` and leaves those notes out of search results
+altogether, in the same SQL statement and before `LIMIT`
+(app/vault/_chunks.py's `SEARCHABLE_ONLY_SQL`, used by
+`search_library`, `search_library_rows` and the plain knowledge
+`search`), rather than ranking them lower: a demoted transcript still
+crowds out notes whenever it matches better. They stay indexed, so
+consent, /export and /delete work as for any knowledge note, and
+`get_note` still reads them by path. An old vaultd never sends the
+flag, and a missing flag means searchable. The class rules do not
+change: a `search_exclude` folder is still knowledge.
+`debug.vault_file` shows the boolean (never which folder), so production
+can check that it arrives.
 
 **Wrong if:** the user wants a transcript found by search when no note
 covers it yet, or excluded chunks start leaking into results through a
 path that skips the filter.
+
+## Vault organisation: Echo's inbox notes carry domain and type
+
+From the vault-org plan (section 7); V4. A note Echo writes into its
+inbox (research adopted «в Inbox», a «набросать» draft) gains
+`domain`, the most common `domain` among the lens notes it is about
+(ties to the first in the gap's order; no key when none has one),
+`domain2` only when another domain is held by at least two of those
+notes, and `tags: [resource]` always. A lens note's own `domain2` counts
+as holding that domain for `domain2` (a note counts once per domain),
+because it is the vault's own word that the second domain is present;
+it never counts for `domain`, so a note's primary domain decides the
+primary. Within one note, its `domain` comes before its `domain2` when
+two candidates tie. `research_target` and `draft_target` return the
+lens notes' `(domain, domain2)` beside their titles and nothing more.
+vaultd's inbox route accepts exactly these three keys besides
+`anchor`, `source_urls` and `gap`, each only with Echo's values (one of
+the six domains as a plain string, `domain2` beside a different
+`domain`, `tags` exactly `[resource]`). The note still sits in
+`Echo/Inbox`, outside `Library/`, so the domain write rule (section
+6.2) does not apply to it, and the «Линза:» line stays.
+
+**Wrong if:** the user files Echo's notes into `Library/` and has to
+change most of their domains by hand, or a second domain shows up on
+notes whose topic plainly has one.
 
 ## «Применить» follows the link grammar
 

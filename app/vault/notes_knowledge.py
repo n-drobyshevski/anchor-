@@ -70,7 +70,9 @@ async def delete_for_file(session: AsyncSession, file_id: int) -> int:
 
 
 async def search(session: AsyncSession, user_text: str, limit: int) -> list[str]:
-    return await _chunks.search(session, NoteChunkKnowledge, user_text, limit)
+    # V4: a library search like the two below, so `search_exclude` holds
+    # here too (no caller today).
+    return await _chunks.search(session, NoteChunkKnowledge, user_text, limit, searchable_only=True)
 
 
 async def search_library(
@@ -97,6 +99,14 @@ async def search_library(
     pool size. Filtering in the same statement, before the limit, has
     no such ceiling.
 
+    **V4: raw material is left out** (anchor-vault-org-plan.md section
+    8). A chunk of a note under a `search_exclude` folder
+    (`vault_file.searchable` false) is dropped in the same statement,
+    beside the consent check and before the floor and the LIMIT
+    (`_chunks.SEARCHABLE_ONLY_SQL`), so it never takes a slot even when
+    it ranks first. The note itself stays indexed and readable by path
+    (`get_note`).
+
     Consent is enforced inside `search_ranked`'s own SQL statement too,
     the same floor every other reader of this table stands on. Never
     exposes a chunk id or a file path -- only `search_ranked`'s
@@ -104,7 +114,7 @@ async def search_library(
     above.
     """
     rows = await _chunks.search_ranked(
-        session, NoteChunkKnowledge, user_text, limit, min_matched=min_matched
+        session, NoteChunkKnowledge, user_text, limit, min_matched=min_matched, searchable_only=True
     )
     return [f"«{heading}»: {body}" if heading else body for heading, body, _rank, _matched in rows]
 
@@ -120,10 +130,11 @@ async def search_library_rows(
     path and last-synced hash (W2b, plan section 3): `mcp_core.py`
     builds the "with path+hash" or plain text shape depending on
     whether the write switch is on, in one place, rather than this
-    module knowing about that switch at all.
+    module knowing about that switch at all. Leaves out `search_exclude`
+    notes exactly as `search_library` does (V4).
     """
     rows = await _chunks.search_ranked_with_file(
-        session, NoteChunkKnowledge, user_text, limit, min_matched=min_matched
+        session, NoteChunkKnowledge, user_text, limit, min_matched=min_matched, searchable_only=True
     )
     if not rows:
         return []

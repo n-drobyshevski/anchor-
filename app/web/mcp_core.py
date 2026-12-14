@@ -217,7 +217,9 @@ TOOLS = {
         # LIBRARY_MIN_MATCHED distinct lexemes (app/vault/_chunks.py), so
         # a full sentence, an English query or a single word finds
         # little, and a second phrasing is what stands in for semantic
-        # search.
+        # search. V4 (anchor-vault-org-plan.md section 8): `search_exclude`
+        # folders are left out (app/vault/_chunks.py), and the last
+        # sentence says so.
         "description": (
             "Search the user's knowledge notes (reference material, not the user's own "
             "view) and return the best-matching excerpts, up to "
@@ -227,7 +229,8 @@ TOOLS = {
             "meaning: pass 2-5 Russian keywords (not a sentence), and if nothing is found, "
             "try once or twice more with synonyms or related terms. Ground the answer in "
             "what it returns and name the note; if nothing fits, say so and answer on your "
-            "own."
+            "own. Raw material the user keeps out of search (video transcripts) is never "
+            "returned."
         ),
         "inputSchema": {
             "type": "object",
