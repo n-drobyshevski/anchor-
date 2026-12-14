@@ -482,6 +482,13 @@ async def patch_knowledge_properties(request: web.Request) -> web.Response:
         rel = paths.parse_rel(path)
     except paths.Malformed:
         return _json_error("malformed_path", 400)
+    # The shape of `set` is checked before the lock, like every other
+    # body check; perform_set_properties checks it again under the lock.
+    try:
+        properties.validate_set(values)
+    except knowledge.Refused as exc:
+        _log_refused(request, exc.reason)
+        return _refused()
 
     store = request.app[STORE_KEY]
     undo_store = request.app[UNDO_KEY]

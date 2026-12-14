@@ -468,6 +468,20 @@ async def rename_note(
             raise Refused("cap_folders")
         await _check_day_move_cap(session, clock, connection_id, caps)
         await _check_day_folder_cap(session, clock, connection_id, caps)
+        # The vault's rules (note_checks.py), after the caps: nothing
+        # moves into or out of Videos/, and a note moved under Library/
+        # must keep the domain rule there. That needs its properties, so
+        # the note is read first, with the same CAS as set_properties:
+        # a stale hash or a note vaultd will not serve stays generic.
+        note_checks.check_rename_rules(path, new_path)
+        if note_checks.is_library_path(new_path):
+            try:
+                current = await client.get_knowledge(path)
+            except VaultError as exc:
+                raise Refused(_map_vault_error(exc)) from exc
+            if current.sha256 != base_hash:
+                raise Refused("vaultd_conflict")
+            note_checks.check_library_domain(new_path, note_checks.note_properties(current.content))
         try:
             result = await client.rename_knowledge(path, new_path, base_hash, row.vault_ref)
         except VaultError as exc:

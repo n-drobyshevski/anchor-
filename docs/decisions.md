@@ -5497,7 +5497,14 @@ app/core/note_checks.py). Of the vault's rules, Claude's write tools
 (`create_note`, `update_note`, `set_properties`) refuse only two: a
 note under `Library/` whose resulting properties lack a valid single
 `domain` (hubs and catalogs, tagged `moc` or `catalog`, and the Vault
-Policy note exempt), and any write under `Videos/`. Both are checked on
+Policy note exempt), and any write under `Videos/`. `rename_note`
+keeps both too (V3 review): nothing moves into or out of `Videos/`, and
+a note moved to a path under `Library/` must already have its domain
+(Claude sets it with `set_properties` first, so the bot reads the note
+before the move). The plan named only the three writing tools, but a
+move is the other way a note lands in `Library/` or `Videos/`. Links
+vaultd rewrites inside `Videos/` during a rename stay allowed: they
+keep the transcripts' links working. Both rules are checked on
 the bot's side, like the content checks, before anything reaches
 vaultd; vaultd itself does not know them. The link grammar (3 to 6
 contextual links, at most 2 cross-domain links under «Мостики», no
@@ -5519,9 +5526,19 @@ rule and carries no path and no content: Claude can fix the note and
 try again. Every safety refusal (injection, secrets, caps,
 compare-and-swap, the knowledge boundary, a property key Claude may not
 set) keeps the one generic «Запись отклонена.», as before, so a refusal
-still says nothing about what a check found. The safety checks run
-first: a note that breaks a rule and also trips a safety check gets the
-generic text. A test pins the three codes that may show their own text.
+still says nothing about what a check found. The safety checks the bot
+makes itself run first, so a note that breaks a rule and also trips one
+of them gets the generic text: content (injection, secrets), the caps,
+and, where the bot reads the note before writing (`set_properties`, a
+rename to a path under `Library/`), compare-and-swap and the knowledge
+boundary through that read. The checks only vaultd makes come after the
+rule: for `create_note` and `update_note`, compare-and-swap, the
+knowledge boundary and a taken name. A stale `update_note` that also
+drops the domain gets the `no_domain` text, not the generic one. That
+leaks nothing, since the rule depends only on the path and text Claude
+sent; checking those in the bot too would cost a read before every
+write. A test pins the three codes that may show their own text, and
+one pins this order.
 
 **Wrong if:** a rule text ever helps someone probe what a safety check
 looks for, or a rule refusal's text has to name a path to be useful.

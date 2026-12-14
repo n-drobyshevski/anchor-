@@ -503,6 +503,180 @@ async def test_the_knowledge_boundary_and_cas_stay_generic_under_library(session
     assert _text(cas) == _text(boundary) == _text(missing) == WRITE_REFUSED_TEXT
 
 
+async def test_update_note_rule_text_comes_before_checks_only_vaultd_makes(sessionmaker):
+    """docs/decisions.md ("rule refusals may name the rule"): the bot's
+    own safety checks run before the rules; CAS, the knowledge boundary
+    and a taken name on create_note/update_note are vaultd's, after the
+    rule. A stale note that also breaks the rule gets the rule text, and
+    nothing reaches vaultd; the same stale write that keeps the rule
+    gets the generic text from vaultd's CAS."""
+    world, vault = await _world(sessionmaker)
+    vault.files[NOTE] = GOOD
+    async with TestClient(TestServer(world.app)) as client:
+        token = await _open(world, client)
+        broken = await _call(
+            world, client, token, "update_note",
+            {"path": NOTE, "new_body": "No domain.\n", "base_hash": "0" * 64},
+        )
+        assert not [c for c in vault.calls if c[0] == "PUT"]
+        kept = await _call(
+            world, client, token, "update_note", {"path": NOTE, "new_body": GOOD + "x", "base_hash": "0" * 64}
+        )
+    assert _text(broken) == NO_DOMAIN
+    assert _text(kept) == WRITE_REFUSED_TEXT
+    assert vault.files[NOTE] == GOOD
+
+
+# --- rename_note keeps the rules too -------------------------------------------
+
+
+async def _rename(world, client, token, path, new_path, base_hash) -> dict:
+    return await _call(
+        world, client, token, "rename_note", {"path": path, "new_path": new_path, "base_hash": base_hash}
+    )
+
+
+@pytest.mark.parametrize(
+    "path,new_path",
+    [
+        ("Videos/Talk.md", "Shelf/Talk.md"),
+        ("Videos/Talk.md", "Videos/Talks/Talk.md"),
+        ("Shelf/Talk.md", "Videos/Talk.md"),
+        ("Shelf/Talk.md", "videos/Talks/Talk.md"),
+        ("Videos/Talk.md", "Library/Resources/Talk.md"),
+    ],
+)
+async def test_rename_into_or_out_of_videos_is_a_raw_folder_refusal(sessionmaker, path, new_path):
+    world, vault = await _world(sessionmaker)
+    vault.files[path] = GOOD
+    async with TestClient(TestServer(world.app)) as client:
+        token = await _open(world, client)
+        result = await _rename(world, client, token, path, new_path, sha(GOOD))
+    assert _text(result) == RAW_FOLDER
+    assert vault.files == {path: GOOD}
+    assert not [c for c in vault.calls if c[0] == "RENAME"]
+    (row,) = await _ledger(sessionmaker)
+    assert row.refused == 1 and row.moves == 0
+
+
+@pytest.mark.parametrize(
+    "original,expected",
+    [
+        ("No properties.\n", NO_DOMAIN),
+        ("---\ntags: [concept]\n---\nText.\n", NO_DOMAIN),
+        ("---\ndomain: economics\n---\nText.\n", NO_DOMAIN),
+        ("---\ndomain: [art]\n---\nText.\n", DOMAIN_LIST),
+    ],
+)
+async def test_rename_into_library_needs_the_domain_rule(sessionmaker, original, expected):
+    world, vault = await _world(sessionmaker)
+    vault.files["Shelf/Draft.md"] = original
+    async with TestClient(TestServer(world.app)) as client:
+        token = await _open(world, client)
+        result = await _rename(world, client, token, "Shelf/Draft.md", "Library/Resources/Draft.md", sha(original))
+    assert _text(result) == expected
+    assert "Draft" not in json.dumps(result, ensure_ascii=False)
+    assert vault.files == {"Shelf/Draft.md": original}
+    assert not [c for c in vault.calls if c[0] == "RENAME"]
+
+
+@pytest.mark.parametrize(
+    "path,new_path,original",
+    [
+        ("Shelf/Draft.md", "Library/Resources/Draft.md", GOOD),
+        ("Shelf/Hub.md", "Library/Resources/Hub.md", "---\ntags: [moc]\n---\nLinks.\n"),
+        ("Shelf/Rules.md", "Library/Resources/Vault Policy.md", "The rules.\n"),
+        (NOTE, "Library/Resources/Renamed.md", GOOD),
+        ("Shelf/Draft.md", "Shelf/Elsewhere/Draft.md", "No domain needed outside Library.\n"),
+        (NOTE, "Shelf/Out.md", "No domain needed once it leaves Library.\n"),
+    ],
+)
+async def test_rename_that_keeps_the_rules(sessionmaker, path, new_path, original):
+    world, vault = await _world(sessionmaker)
+    vault.files[path] = original
+    async with TestClient(TestServer(world.app)) as client:
+        token = await _open(world, client)
+        payload = _payload(await _rename(world, client, token, path, new_path, sha(original)))
+    assert payload["path"] == new_path
+    assert vault.files == {new_path: original}
+    # The note is read first only when the rule needs its properties.
+    assert (("GET", path) in vault.calls) == note_checks.is_library_path(new_path)
+
+
+async def test_rename_into_library_cas_and_boundary_stay_generic(sessionmaker):
+    """The read before a rename into Library/ is a safety check the bot
+    makes itself: a stale hash, a note vaultd will not serve and a
+    missing note are the generic text even when the note breaks the rule."""
+    world, vault = await _world(sessionmaker)
+    vault.files["Shelf/Draft.md"] = "No domain.\n"
+    vault.files["Shelf/Closed.md"] = "No domain.\n"
+    vault.refuse.add("Shelf/Closed.md")
+    async with TestClient(TestServer(world.app)) as client:
+        token = await _open(world, client)
+        stale = await _rename(world, client, token, "Shelf/Draft.md", "Library/Draft.md", "0" * 64)
+        closed = await _rename(world, client, token, "Shelf/Closed.md", "Library/Closed.md", sha("No domain.\n"))
+        missing = await _rename(world, client, token, "Shelf/Missing.md", "Library/Missing.md", "0" * 64)
+    assert _text(stale) == _text(closed) == _text(missing) == WRITE_REFUSED_TEXT
+    assert not [c for c in vault.calls if c[0] == "RENAME"]
+
+
+async def test_a_move_cap_refusal_wins_over_a_rename_rule_refusal(sessionmaker):
+    world, vault = await _world(sessionmaker)
+    vault.files["Shelf/Draft.md"] = "No domain.\n"
+    async with TestClient(TestServer(world.app)) as client:
+        token = await _open(world, client)
+        async with sessionmaker() as session:
+            await limits.set_limit(session, world.clock, "moves_per_day", 0)
+        into_library = await _rename(
+            world, client, token, "Shelf/Draft.md", "Library/Draft.md", sha("No domain.\n")
+        )
+        into_videos = await _rename(
+            world, client, token, "Shelf/Draft.md", "Videos/Draft.md", sha("No domain.\n")
+        )
+    assert _text(into_library) == _text(into_videos) == WRITE_REFUSED_TEXT
+    assert vault.calls == []
+
+
+# --- a byte-order mark before the fence -----------------------------------------
+
+BOM_GOOD = "\ufeff" + GOOD
+
+
+def test_a_fence_after_a_byte_order_mark_is_a_safety_refusal():
+    with pytest.raises(note_checks.Refused) as exc:
+        note_checks.note_properties(BOM_GOOD)
+    assert exc.value.code == "bad_frontmatter"
+    with pytest.raises(note_checks.Refused) as exc:
+        note_checks.check_note_rules(NOTE, BOM_GOOD)
+    assert exc.value.code == "bad_frontmatter"
+    # A byte-order mark before plain text is still a note without properties.
+    assert note_checks.note_properties("\ufeffJust text.\n") is None
+
+
+async def test_a_library_note_with_a_byte_order_mark_gets_the_generic_text(sessionmaker):
+    """Not `no_domain`: the note has a domain, but vaultd cannot read a
+    block after a byte-order mark and refuses it (`bad_frontmatter`)."""
+    world, vault = await _world(sessionmaker)
+    vault.files[NOTE] = BOM_GOOD
+    async with TestClient(TestServer(world.app)) as client:
+        token = await _open(world, client)
+        patched = await _call(
+            world, client, token, "set_properties",
+            {"path": NOTE, "set": {"summary": "s"}, "base_hash": sha(BOM_GOOD)},
+        )
+        updated = await _call(
+            world, client, token, "update_note",
+            {"path": NOTE, "new_body": BOM_GOOD + "more\n", "base_hash": sha(BOM_GOOD)},
+        )
+        created = await _create(world, client, token, "Library/Resources", "New", BOM_GOOD)
+        moved_in = await _call(
+            world, client, token, "rename_note",
+            {"path": NOTE, "new_path": "Library/Resources/Moved.md", "base_hash": sha(BOM_GOOD)},
+        )
+    assert _text(patched) == _text(updated) == _text(created) == _text(moved_in) == WRITE_REFUSED_TEXT
+    assert vault.files == {NOTE: BOM_GOOD}
+
+
 # --- which refusals may show their own text (pinned) ---------------------------
 
 

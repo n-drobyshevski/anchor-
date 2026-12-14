@@ -140,7 +140,9 @@ new connection.
     `Library/` needs one `domain` of philosophy, mind, technics,
     politics, art, religion, never a list in `domain` or `domain2`
     (notes tagged `moc` or `catalog`, and Vault Policy, are exempt), and
-    nothing is written under `Videos/`.
+    nothing is written under `Videos/`. `rename_note` keeps both:
+    nothing moves into or out of `Videos/`, and a note moved under
+    `Library/` must already have its domain.
 
   Every refusal says only «Запись отклонена.», except a broken vault
   rule, which names the rule and nothing else: «Запись отклонена: нужен

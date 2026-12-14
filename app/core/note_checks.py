@@ -21,7 +21,8 @@ re-exports, and its `code` is for a log line only. Pure: no database,
 no settings, no logging.
 
 **The vault's own rules** (anchor-vault-org-plan.md sections 1 and
-6.2), for Claude's `create_note`, `update_note` and `set_properties`:
+6.2), for Claude's `create_note`, `update_note`, `set_properties` and
+`rename_note`:
 
 - **`check_raw_folder`**: nothing is written under `Videos/`, the raw
   layer of saved transcripts (`raw_folder`).
@@ -31,16 +32,28 @@ no settings, no logging.
   (`domain_list`). Hubs and catalogs (tagged `moc` or `catalog`) and
   the note titled Vault Policy are exempt.
 
+`rename_note` keeps them too: nothing moves into or out of `Videos/`
+(`raw_folder`), and a note moved to a path under `Library/` must
+already keep the domain rule there (Claude fixes it with
+`set_properties` first). Backlinks vaultd rewrites inside `Videos/`
+during a rename are left alone: they keep the transcripts' links
+working.
+
 These three are **rule refusals**: their codes are not secret and carry
 no path and no content, so app/web/mcp_core.py's `RULE_REFUSAL_TEXTS`
 lets Claude see which rule it broke. Every other code here stays a
 safety refusal, shown only as the one generic text. They run on the
 bot's side, like `check_content`, before anything reaches vaultd, and
-after every safety check the bot makes itself (content, caps, and for
-`set_properties` compare-and-swap), so a rule text never stands in for
-a safety refusal;
-vaultd itself does not know these rules (its own tests write to any
-knowledge folder).
+after every safety check the bot makes itself (content, caps, and,
+where the bot reads the note first -- `set_properties`, and a rename
+to a path under `Library/` -- compare-and-swap and the knowledge
+boundary through that read), so a rule text never stands in for a
+safety refusal the bot can see. Checks only vaultd makes (for
+`create_note` and `update_note`: compare-and-swap, the knowledge
+boundary, a taken name) come after the rule: a note that breaks a rule
+and is also stale gets the rule text. That says nothing new, since the
+rule depends only on the path and text Claude sent. vaultd itself does
+not know these rules (its own tests write to any knowledge folder).
 """
 
 from __future__ import annotations
@@ -176,14 +189,21 @@ def check_library_domain(path: str, properties: dict | None) -> None:
         raise Refused("no_domain")
 
 
+_BOM = "\ufeff"
+
+
 def note_properties(text: str) -> dict | None:
     """A whole note's properties for the rules above: its frontmatter
     mapping, None when it has none, `Refused("bad_frontmatter")` (a
     safety refusal) when it opens a fence the strict loader cannot
-    read -- vaultd would refuse that note anyway."""
+    read -- vaultd would refuse that note anyway. A fence after a
+    byte-order mark is such a fence: vaultd reads that note's
+    properties as unreadable and refuses it (`bad_frontmatter`), so the
+    bot gives the generic text, never a `no_domain` that would point at
+    a domain the note may well have."""
     parts = frontmatter.split(text)
     if parts is None:
-        if text.splitlines()[:1] == [frontmatter.FENCE]:
+        if text.removeprefix(_BOM).splitlines()[:1] == [frontmatter.FENCE]:
             raise Refused("bad_frontmatter")
         return None
     if not parts.yaml_text.strip():
@@ -192,6 +212,15 @@ def note_properties(text: str) -> dict | None:
     if loaded is None:
         raise Refused("bad_frontmatter")
     return loaded
+
+
+def check_rename_rules(path: str, new_path: str) -> None:
+    """`rename_note`, before the note is read: neither end under
+    `Videos/` (`raw_folder`). The domain rule for a destination under
+    `Library/` needs the note's properties; the caller checks it with
+    `check_library_domain(new_path, ...)` once it has read them."""
+    check_raw_folder(path)
+    check_raw_folder(new_path)
 
 
 def check_note_rules(path: str, text: str) -> None:

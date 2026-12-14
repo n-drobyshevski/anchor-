@@ -2273,7 +2273,8 @@ Claude uses `set_properties`: vaultd rewrites the frontmatter block and
 leaves the text untouched, and only the block's size counts against the
 byte cap. The vault's own rules are enforced on every write: a note
 under `Library/` needs one `domain` (hubs, catalogs and Vault Policy
-exempt) and `Videos/` is read-only. A write that breaks one of them is
+exempt, a note moved there included) and `Videos/` is read-only,
+renames into or out of it included. A write that breaks one of them is
 refused with a text naming the rule; every other refusal still says
 only «Запись отклонена.» (anchor-vault-org-plan.md §5 and §6).
 

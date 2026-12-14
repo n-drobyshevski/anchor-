@@ -9,6 +9,7 @@ are refused with the one bare 403, CAS and undo work as for `PUT
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from pathlib import Path
@@ -17,6 +18,7 @@ import pytest
 import yaml
 
 from vaultd import frontmatter, properties
+from vaultd.api import LOCK_KEY
 from vaultd.knowledge import Refused
 
 from tests.conftest import AUTH, write
@@ -376,3 +378,34 @@ def test_validate_set_refuses_with_a_closed_reason():
     with pytest.raises(Refused) as exc:
         properties.validate_set({"domain": 3})
     assert exc.value.reason == "property_value"
+
+
+async def test_a_bad_set_is_refused_before_the_lock_and_the_files_cap(client, vault: Path, caplog):
+    """The shape of `set` is a body check, made before the write lock and
+    the files-per-changeset precheck: with the changeset's one file
+    already spent, a forbidden key still logs `property_key`, not the
+    cap, and the note is untouched."""
+    put = await client.put("/v1/limits", json={"files_per_changeset": 1}, headers=AUTH)
+    assert put.status == 200
+    original = "---\ntitle: X\n---\nBody.\n"
+    write(vault, PATH, original)
+    write(vault, "Library/Other.md", original)
+    assert (await _patch(client, PATH, {"domain": "art"}, sha(original))).status == 200
+    with caplog.at_level(logging.INFO):
+        resp = await _patch(client, "Library/Other.md", {"anchor": "lens"}, sha(original))
+    assert resp.status == 403
+    assert await resp.read() == b""
+    reasons = [r.__dict__.get("reason") for r in caplog.records if r.__dict__.get("event") == "knowledge_refused"]
+    assert reasons == ["property_key"]
+    assert (vault / "Library" / "Other.md").read_text() == original
+
+
+async def test_a_bad_set_never_waits_for_the_write_lock(client, vault: Path):
+    """Refused without touching the lock: a held lock does not delay it."""
+    original = "---\ntitle: X\n---\nBody.\n"
+    write(vault, PATH, original)
+    lock = client.server.app[LOCK_KEY]
+    async with lock:
+        resp = await asyncio.wait_for(_patch(client, PATH, {"domain": 3}, sha(original)), timeout=5)
+    assert resp.status == 403
+    assert (vault / PATH).read_text() == original
