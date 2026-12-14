@@ -109,7 +109,7 @@ class FakeVault:
         # undo (its answer lost).
         self.undo_calls: list[tuple[str, str]] = []
         self.echo_undo_crash_after: Exception | None = None
-        # L6a: Echo's footer line in two lens notes (`POST /v1/echo/links`).
+        # L6a: Echo's link sentence in two lens notes (`POST /v1/echo/links`).
         # Whether vaultd's VAULT_LENS_LINKS is on (off: the route is
         # absent, NOT_FOUND); each link changeset vaultd recorded,
         # vault_ref -> {"entries": [(path, pre-image, sha after)],
@@ -121,6 +121,9 @@ class FakeVault:
         self.link_error: Exception | None = None
         self.link_crash_after: Exception | None = None
         self.link_posts: list[tuple[list[tuple[str, str]], str, str]] = []
+        # V2: vaultd's rule refusal (409 `bridges_full`), answered once
+        # instead of writing anything.
+        self.link_bridges_full = False
 
     # The factory the sync pass takes.
     def __call__(self, settings) -> "FakeVault":
@@ -314,7 +317,10 @@ class FakeVault:
         replayed changeset answers what it wrote, the route is absent
         with VAULT_LENS_LINKS off, a missing note is NOT_FOUND, a note
         that is not a lens note REFUSED, a stale hash CONFLICT (nothing
-        written), and a note that already links the other is skipped."""
+        written), `link_bridges_full` the 409 rule refusal, and a note
+        that already links the other is skipped. The sentence goes at
+        the end as a paragraph (vaultd's placement under «Мостики» is
+        vaultd's own tests')."""
         self.calls.append(("lens_link", changeset))
         self.link_posts.append((list(notes), reason, changeset))
         self._check()
@@ -326,6 +332,9 @@ class FakeVault:
         if self.link_error is not None:
             exc, self.link_error = self.link_error, None
             raise exc
+        if self.link_bridges_full:
+            self.link_bridges_full = False
+            return LensLinkPut(files=0, replayed=False, refused="bridges_full")
         if len(notes) != 2 or notes[0][0] == notes[1][0]:
             raise VaultError(errors.REFUSED)
         for path, if_sha in notes:
@@ -342,10 +351,8 @@ class FakeVault:
             stem = other.rsplit("/", 1)[-1].removesuffix(".md")
             if f"[[{stem}]]" in pre:
                 continue
-            body = pre
-            if "\n## Связи\n" not in "\n" + body:
-                body = body.rstrip("\n") + "\n\n## Связи\n"
-            new = body + f"- [[{stem}]] — {reason}\n"
+            # The link grammar's plain case: a paragraph at the end.
+            new = pre.rstrip("\n") + f"\n\n[[{stem}]] — {reason}\n"
             self.notes[path] = (note_class, new)
             entries.append((path, pre, sha(new)))
         if entries:

@@ -3279,7 +3279,7 @@ class EchoChangeset(Base):
     undone_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
     # L6a (docs/decisions.md): what the write was. `research` -- an
     # adopted research's inbox note (every row before L6a); `link` -- the
-    # footer line «применить» wrote into two lens notes; `note` -- a
+    # link sentence «применить» wrote into two lens notes; `note` -- a
     # garden draft written into the inbox. A link or note row points at
     # its draft (SET NULL: the ledger outlives the garden).
     purpose: Mapped[str] = mapped_column(

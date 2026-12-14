@@ -5401,7 +5401,9 @@ gap's drafted note into the inbox).
   writes nothing: it queues a job (`lens_assist`, its own job kind,
   never idle) that asks the garden's model for one line on why the two
   notes connect. The line comes back as its own card, showing how it
-  will read in each note's «## Связи» and asking «Точно?». Only «Да,
+  will read in each note's «## Связи» (since vault-org V2: at the end of
+  its text or under «Мостики», see «Применить» follows the link grammar
+  below) and asking «Точно?». Only «Да,
   записать» on that card writes. «N · набросать» under a live
   `missing_note` gap is the same: the job drafts a short knowledge note
   on the missing title, its preview comes as its own card, and only «в
@@ -5429,7 +5431,8 @@ gap's drafted note into the inbox).
   and the bot holds both, so a second token would buy nothing. It
   appends `- [[Other]] — line` to the footer section that
   `Anchor/graph.md` names (default «## Связи») of exactly two lens
-  notes, with compare-and-swap on the versions the bot read, writer
+  notes (superseded by «Применить» follows the link grammar, below: no
+  footer any more), with compare-and-swap on the versions the bot read, writer
   `echo`, purpose `lens_link` with its own daily cap (10), provenance
   stamped, and both files or neither. A note that already links the
   other is skipped; both skipped is no changeset at all. The changeset
@@ -5531,3 +5534,53 @@ and `get_note` still reads them by path.
 **Wrong if:** the user wants a transcript found by search when no note
 covers it yet, or excluded chunks start leaking into results through a
 path that skips the filter.
+
+## «Применить» follows the link grammar
+
+From the vault-org plan (anchor-vault-org-plan.md section 1.4) and the
+owner's decision on V2; replaces L6a's «Связи» footer line. The vault's
+link grammar puts every link inside a sentence that says why, at most
+two links out of a note's domain under `## Мостики`, and forbids a
+«Связи» footer that lists links without context, which is exactly what
+«применить» wrote. So vaultd's `POST /v1/echo/links`
+(vaultd/vaultd/lens_links.py) now writes the sentence
+`[[Other]] — line` into each of the two lens notes and decides where at
+write time, from each note's own frontmatter:
+
+- both notes have a `domain` and the two differ (`domain2` never makes
+  them the same): an item `- [[Other]] — line` under `## Мостики`, the
+  heading created at the end of the note when missing;
+- otherwise (the same domain, or either without one): a paragraph of
+  its own at the end of the note's text, before a trailing «Мостики» or
+  old «Связи» section, else before a «Мостики» section further up, else
+  at the very end.
+
+`## Связи` is never written. `Anchor/graph.md` (prune.py's footer
+config, whose behaviour is unchanged) is still read, read-only, so the
+line stays out of reach of pruning whatever it configures: a paragraph
+goes before a trailing footer under its `footer_heading` and never
+inside one, an edit that would leave a footer item prune.py could
+remove (exactly one link, under its `separator`) is refused, and a
+config that does not parse refuses the write, since where the footer is
+cannot be known. A `#` line inside fenced code is not a heading, so
+nothing is written into a code block.
+A note that already links the other -- from its text, its «Мостики», or
+an old «Связи» line -- is still left alone. When the sentence goes under
+«Мостики» and a note that would get it already holds two or more links
+there, the whole request is refused before anything is written, with no
+changeset spent: `bridges_full`, a rule refusal answered with its code
+(409 `{"error": "bridges_full"}`, no path, no content) so Telegram and
+the Mini App can say «В «Мостиках» уже две ссылки» and what to do. Every
+other refusal stays the bare 403. The reason checks, compare-and-swap on
+both notes, lens-class only, the size cap, provenance, the pending
+record and `recover`, both-or-neither, and undo to the exact pre-images
+are unchanged. The model's prompt asks for one phrase that reads from
+either note after the link, grounded only in the two notes.
+
+`VAULT_LENS_LINKS` (and the bot's `LENS_APPLY_ENABLED`) stay off until
+this ships: deploy vaultd and the bot together, then switch them on.
+
+**Wrong if:** the user wants Echo's links in a separate section after
+all, or «Мостики» fills up so often that the refusal blocks most
+cross-domain suggestions (then the garden, which already avoids full
+«Мостики», is proposing against stale counts).

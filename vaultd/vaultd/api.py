@@ -43,12 +43,15 @@ rides in a query string, and:
   only in the wrong case, so a `never_folders` rule may not be applied
   and nothing is served.
 
-**Echo's footer line** (`POST /v1/echo/links`, lens_links.py) exists
+**Echo's link sentence** (`POST /v1/echo/links`, lens_links.py) exists
 only when `VAULT_LENS_LINKS` is on, registered like the code routes.
 On, a body that is not exactly `{notes: [{path, if_sha256} x2], reason,
 changeset}` is 400 `bad_body` (a path `paths.parse_rel` refuses is
-`malformed_path`); a missing note 404; a note that changed 412; every
-other refusal the bare 403, its reason in the log only.
+`malformed_path`); a missing note 404; a note that changed 412; a
+«Мостики» that already holds two links 409 `{"error": "bridges_full"}`
+(a rule the user can act on, not a safety check: a fixed code, no path,
+no content); every other refusal the bare 403, its reason in the log
+only.
 
 **Logs** carry the method, the route template (`/v1/file`, never the
 query), the status and the latency, and for the code tree the entry
@@ -186,7 +189,7 @@ async def healthz(request: web.Request) -> web.Response:
 
 async def status(request: web.Request) -> web.Response:
     """The supervisor's snapshot, plus `code_access` and `lens_links`:
-    whether the code routes (VAULT_CODE_ACCESS) and Echo's footer-line
+    whether the code routes (VAULT_CODE_ACCESS) and Echo's link-sentence
     route (VAULT_LENS_LINKS) exist, so the bot can say which switch is
     off instead of guessing from a 404."""
     return web.json_response(
@@ -660,13 +663,16 @@ async def put_echo_stream(request: web.Request) -> web.Response:
 
 
 async def post_echo_links(request: web.Request) -> web.Response:
-    """`POST /v1/echo/links` (lens_links.py): one line in the «## Связи»
-    footer of each of two lens notes, so they link each other, as one
-    Echo changeset (`purpose: lens_link`). Body `{notes: [{path,
-    if_sha256}, {path, if_sha256}], reason, changeset}`; the answer
-    `{files, written: [{path, sha256}], replayed}`. `files: 0` when both
-    notes already link each other (nothing written, no changeset). A
-    replayed changeset id answers what it recorded and writes nothing.
+    """`POST /v1/echo/links` (lens_links.py): one sentence linking the
+    other note in each of two lens notes -- a paragraph at the end of
+    the text, or an item under «## Мостики» when their domains differ --
+    so they link each other, as one Echo changeset (`purpose:
+    lens_link`). Body `{notes: [{path, if_sha256}, {path, if_sha256}],
+    reason, changeset}`; the answer `{files, written: [{path, sha256}],
+    replayed}`. `files: 0` when both notes already link each other
+    (nothing written, no changeset). A replayed changeset id answers
+    what it recorded and writes nothing. A full «Мостики» is 409
+    `{"error": "bridges_full"}`, with nothing written and no changeset.
     The log line carries the count only: never a path, title or reason."""
     try:
         raw = await request.json()
@@ -728,6 +734,9 @@ async def post_echo_links(request: web.Request) -> web.Response:
                 await asyncio.to_thread(undo_store.commit_lens_link, changeset)
         except (knowledge.Refused, CapExceeded) as exc:
             _log_refused(request, exc.reason)
+            if exc.reason == lens_links.BRIDGES_FULL:
+                # Raised by `plan`, before any record or write.
+                return _json_error(lens_links.BRIDGES_FULL, 409)
             return _refused()
         except Missing:
             _log_refused(request, "missing")
@@ -750,7 +759,7 @@ async def post_echo_links(request: web.Request) -> web.Response:
 
 
 async def _settle_lens_link(store: Store, undo_store: UndoStore, changeset: str) -> None:
-    """After a failed footer-line write: settle its pending record now
+    """After a failed link-sentence write: settle its pending record now
     (put back what was written, drop the record). An OSError here leaves
     it pending, for the retry or the next boot."""
     try:
@@ -982,7 +991,7 @@ async def undo_changeset(request: web.Request) -> web.Response:
     undo_store = request.app[UNDO_KEY]
     async with request.app[LOCK_KEY]:
         kind = await asyncio.to_thread(undo_store.kind_of, changeset)
-        # A pending footer-line record (lens_links.py) is settled by its
+        # A pending link-sentence record (lens_links.py) is settled by its
         # retry or the next boot, never undone by hand.
         if kind is None or await asyncio.to_thread(undo_store.is_pending, changeset):
             return web.json_response(_NOT_FOUND, status=404)

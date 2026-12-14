@@ -3,7 +3,7 @@
 The environment carries only what differs per deploy -- credentials,
 the vault's name, paths, and the two switches that turn a route family
 on (`VAULT_CODE_ACCESS` for the code routes, `VAULT_LENS_LINKS` for
-Echo's footer line in lens notes; each off unless set). Every limit that protects the vault is a code
+Echo's link sentence in lens notes; each off unless set). Every limit that protects the vault is a code
 constant or a default instead, so no deploy (and no pasted variable)
 can widen it: the body cap, the frontmatter cap, the note size cap and
 the restart backoff are all here, not in the environment. The only
@@ -111,7 +111,7 @@ STREAM_FILES_PER_CHANGESET = 12
 STREAM_CHANGESETS_PER_DAY = 6
 STREAM_KEY_MAX_CHARS = 120
 
-# Echo's footer line in two lens notes (lens_links.py, `POST
+# Echo's link sentence in two lens notes (lens_links.py, `POST
 # /v1/echo/links`, dark unless VAULT_LENS_LINKS is on): one garden
 # `link` gap applied is one changeset of two files, under this
 # purpose's own daily cap -- above the bot's LENS_APPLY_PER_DAY (at

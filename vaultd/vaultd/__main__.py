@@ -39,7 +39,7 @@ async def serve(cfg: config.Config, env: dict[str, str], ob_bin: str = config.OB
     supervisor = Supervisor(boot.sync_argv(ob_bin, cfg.vault_path), ob_env, cfg.config_home)
     store = Store(cfg.vault_path, cfg.tmp_path)
     undo_store = UndoStore(cfg.undo_root)
-    # Before the first request: a footer-line write the last run died in
+    # Before the first request: a link-sentence write the last run died in
     # the middle of is put back (lens_links.py, "The record comes first").
     recovered = lens_links.recover_all(store, undo_store)
     if recovered:
