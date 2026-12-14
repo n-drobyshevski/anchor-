@@ -403,7 +403,7 @@ async def test_apply_asks_writes_and_closes_the_telegram_card(sessionmaker, fake
         resp = await client.post(f"/api/miniapp/garden/gaps/{ids['link']}/write", headers=bearer, data="{}")
         assert resp.status == 200, await resp.text()
         assert (await resp.json())["message"] == garden_ui.WRITTEN_ANSWER
-        assert f"- [[Beer]] — {LINE}" in fake_vault.notes[ids["paths"][0]][1]
+        assert f"\n\n[[Beer]] — {LINE}\n" in fake_vault.notes[ids["paths"][0]][1]
         assert closed == [ids["link"]]
         assert await _status(sessionmaker, ids["link"]) == "done"
         resp = await client.post(f"/api/miniapp/garden/gaps/{ids['link']}/write", headers=bearer, data="{}")
@@ -612,3 +612,29 @@ async def test_draft_is_off_without_its_switch_and_closed_to_a_browser(sessionma
                 f"/api/miniapp/garden/gaps/{ids['missing']}/{action}", headers=_browser(token), data="{}"
             )
             assert resp.status == 403
+
+
+async def test_a_full_bridges_section_is_its_own_refusal(sessionmaker, fake_vault, monkeypatch):
+    """vault-org V2: the Mini App says «Мостики» is full in its own words."""
+    from app.tg import garden as garden_ui
+
+    async def close(*_args):
+        return None
+
+    monkeypatch.setattr(garden_ui, "close_assist_card", close)
+    ids = await _seed_link(sessionmaker, fake_vault)
+    settings, clock = _settings(**GARDEN, **APPLY), FrozenClock(START)
+    async with TestClient(TestServer(_app(settings, sessionmaker, clock))) as client:
+        bearer = {**await _sign_in(client), **JSON}
+        url = f"/api/miniapp/garden/gaps/{ids['link']}"
+        assert (await client.post(f"{url}/apply", headers=bearer, data="{}")).status == 200
+        await _run_job(sessionmaker, settings, clock, ids["link"])
+        before = {path: fake_vault.notes[path][1] for path in ids["paths"]}
+        fake_vault.link_bridges_full = True
+        resp = await client.post(f"{url}/write", headers=bearer, data="{}")
+        assert resp.status == 409
+        body = await resp.json()
+        assert body["error"] == "refused" and body["message"].startswith(garden_ui.BRIDGES_FULL_ANSWER)
+        assert "Lens/" not in body["message"] and "Beer" not in body["message"]
+        assert {path: fake_vault.notes[path][1] for path in ids["paths"]} == before
+        assert await _status(sessionmaker, ids["link"]) == "open"

@@ -13,6 +13,12 @@ and turn.py check it too; this is the floor under them
 (docs/decisions.md, "8e -- consent is checked inside the access
 modules").
 
+**V4: `searchable_only`** (anchor-vault-org-plan.md section 8) drops
+the chunks of notes under a `search_exclude` folder in the same
+statement, beside the consent check (`SEARCHABLE_ONLY_SQL`). Only
+notes_knowledge.py's library searches pass it; personal search and 8d's
+measurement script are unchanged.
+
 **No rank threshold yet.** `search` returns every match, best first,
 up to `limit`. The thresholds (PERSONAL_MIN_RANK, KNOWLEDGE_MIN_RANK)
 are measured per class in 8d, before anything calls this; 8e ships no
@@ -37,6 +43,18 @@ from app.db.models import UserState
 class Chunk:
     heading: str | None
     text: str
+
+
+# V4 (anchor-vault-org-plan.md section 8): a chunk of a note under a
+# `search_exclude` folder (`vault_file.searchable` false) is dropped in
+# the same statement, in the WHERE that the consent and the match share
+# -- before the lexeme floor's outer WHERE and before ORDER BY ... LIMIT,
+# so an excluded chunk that ranks first never takes a slot a searchable
+# chunk would have had (the C3 lesson in `search_ranked`'s docstring).
+# Constant SQL, no user value. The chunks stay stored and indexed.
+SEARCHABLE_ONLY_SQL = (
+    " AND EXISTS (SELECT 1 FROM vault_file AS f WHERE f.id = c.file_id AND f.searchable)"
+)
 
 
 class NotesConsentOff(Exception):
@@ -69,17 +87,21 @@ async def delete_for_file(session: AsyncSession, model: type, file_id: int) -> i
     return result.rowcount or 0
 
 
-async def search(session: AsyncSession, model: type, user_text: str, limit: int) -> list[str]:
+async def search(
+    session: AsyncSession, model: type, user_text: str, limit: int, *, searchable_only: bool = False
+) -> list[str]:
     """Up to `limit` matching chunks as «heading»: text, best first. Strings only.
 
     The query is the phase-8 plan's: the user text's own Russian
     lexemes OR-ed into one tsquery, ranked with ts_rank_cd. Text with no
     lexemes (all stopwords, or empty) gives a NULL query, which matches
-    nothing, rather than an error.
+    nothing, rather than an error. `searchable_only`: see
+    `SEARCHABLE_ONLY_SQL`.
     """
     if limit <= 0 or not user_text.strip():
         return []
     table = model.__tablename__
+    searchable = SEARCHABLE_ONLY_SQL if searchable_only else ""
     rows = (
         await session.execute(
             text(
@@ -92,7 +114,7 @@ async def search(session: AsyncSession, model: type, user_text: str, limit: int)
                 )
                 SELECT c.heading, c.text
                 FROM {table} AS c, q, user_state AS s
-                WHERE s.id = 1 AND s.notes_consent AND c.tsv @@ q.query
+                WHERE s.id = 1 AND s.notes_consent AND c.tsv @@ q.query{searchable}
                 ORDER BY ts_rank_cd(c.tsv, q.query, 32) DESC, c.id
                 LIMIT :limit
                 """
@@ -104,7 +126,13 @@ async def search(session: AsyncSession, model: type, user_text: str, limit: int)
 
 
 async def search_ranked(
-    session: AsyncSession, model: type, user_text: str, limit: int, *, min_matched: int = 0
+    session: AsyncSession,
+    model: type,
+    user_text: str,
+    limit: int,
+    *,
+    min_matched: int = 0,
+    searchable_only: bool = False,
 ) -> list[tuple[str | None, str, float, int]]:
     """Like `search`, but `(heading, text, rank, matched)` instead of a formatted string.
 
@@ -131,6 +159,7 @@ async def search_ranked(
     if limit <= 0 or not user_text.strip():
         return []
     table = model.__tablename__
+    searchable = SEARCHABLE_ONLY_SQL if searchable_only else ""
     rows = (
         await session.execute(
             text(
@@ -158,7 +187,7 @@ async def search_ranked(
                             WHERE w = ANY (q.lexemes)
                         ) AS matched
                     FROM {table} AS c, q, user_state AS s
-                    WHERE s.id = 1 AND s.notes_consent AND c.tsv @@ q.query
+                    WHERE s.id = 1 AND s.notes_consent AND c.tsv @@ q.query{searchable}
                 )
                 SELECT heading, text, rank, matched
                 FROM scored
@@ -174,7 +203,13 @@ async def search_ranked(
 
 
 async def search_ranked_with_file(
-    session: AsyncSession, model: type, user_text: str, limit: int, *, min_matched: int = 0
+    session: AsyncSession,
+    model: type,
+    user_text: str,
+    limit: int,
+    *,
+    min_matched: int = 0,
+    searchable_only: bool = False,
 ) -> list[tuple[str | None, str, float, int, int]]:
     """Like `search_ranked`, with the chunk's `file_id` appended (W2b).
 
@@ -188,6 +223,7 @@ async def search_ranked_with_file(
     if limit <= 0 or not user_text.strip():
         return []
     table = model.__tablename__
+    searchable = SEARCHABLE_ONLY_SQL if searchable_only else ""
     rows = (
         await session.execute(
             text(
@@ -216,7 +252,7 @@ async def search_ranked_with_file(
                             WHERE w = ANY (q.lexemes)
                         ) AS matched
                     FROM {table} AS c, q, user_state AS s
-                    WHERE s.id = 1 AND s.notes_consent AND c.tsv @@ q.query
+                    WHERE s.id = 1 AND s.notes_consent AND c.tsv @@ q.query{searchable}
                 )
                 SELECT heading, text, rank, matched, file_id
                 FROM scored

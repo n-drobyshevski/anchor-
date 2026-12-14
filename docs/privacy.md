@@ -86,8 +86,8 @@ and that both name Obsidian (8e).
   journal, message, personal or knowledge note, no web page). The line
   is kept in the bot's database until it is written, declined or
   expires after 7 days, and is in `/export`. Only after «Да, записать»
-  does Echo append it to both notes under «## Связи», which you can
-  undo for 14 days (`/lens undo`). If you tap «набросать» under a
+  does Echo write it into both notes, at the end of each note's text or
+  under «## Мостики», which you can undo for 14 days (`/lens undo`). If you tap «набросать» under a
   missing note, the same model gets the text of the lens notes that
   mention it (at most `LENS_ROUND_MAX_CHARS` in all, 24,000 characters
   by default) and drafts a short knowledge note on it; nothing else is

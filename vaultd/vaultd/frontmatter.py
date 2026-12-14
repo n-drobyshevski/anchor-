@@ -21,7 +21,11 @@ as a string at the top level of a mapping. 8a's `anchor: read` is
 (lens plan section 4), and only ever for a note already resolved to
 knowledge or lens: the caller checks the class first, so a personal
 note's properties are never even parsed for them. Anything of the
-wrong shape reads as absent rather than failing the note.
+wrong shape reads as absent rather than failing the note. So are
+**`domain` and `domain2`** (anchor-vault-org-plan.md section 3.2): one
+of the six DOMAINS after strip and lowercase, else None. Both are a
+single string by the vault's rule; a list reads as None, never as its
+first item.
 
 **A note whose properties cannot be read is `unknown`, not `none`.**
 `none` lets a folder rule decide the class; `unknown` hides the note
@@ -57,6 +61,10 @@ _MARKS: dict[str, NoteMark] = {
     "lens": "lens",
     "read": "legacy_read",
 }
+
+# The vault's six domains (anchor-vault-org-plan.md section 1.2). The
+# bot's app/vault/client.py keeps its own copy (independence rule).
+DOMAINS = frozenset({"philosophy", "mind", "technics", "politics", "art", "religion"})
 
 # A graph node's `summary` is a catalog line, not a second body.
 SUMMARY_MAX_CHARS = 300
@@ -202,6 +210,17 @@ class NoteMeta:
     aliases: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
     summary: str | None = None
+    domain: str | None = None
+    domain2: str | None = None
+
+
+def _domain(value: object) -> str | None:
+    """One of DOMAINS, stripped and lowercased; anything else (a list
+    included, whatever its first item) is None."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    return value if value in DOMAINS else None
 
 
 def _strings(value: object, *, split_tags: bool = False) -> tuple[str, ...]:
@@ -228,7 +247,7 @@ def _strings(value: object, *, split_tags: bool = False) -> tuple[str, ...]:
 
 
 def note_meta(data: bytes) -> NoteMeta:
-    """`aliases`, `tags` and `summary` from a knowledge or lens note's properties.
+    """`aliases`, `tags`, `summary`, `domain` and `domain2` from a knowledge or lens note's properties.
 
     The caller must already know the note is knowledge or lens (module
     docstring). No frontmatter, or frontmatter the strict loader
@@ -246,4 +265,6 @@ def note_meta(data: bytes) -> NoteMeta:
         aliases=_strings(loaded.get("aliases")),
         tags=_strings(loaded.get("tags"), split_tags=True),
         summary=summary,
+        domain=_domain(loaded.get("domain")),
+        domain2=_domain(loaded.get("domain2")),
     )

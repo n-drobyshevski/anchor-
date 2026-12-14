@@ -46,7 +46,7 @@ no model call, no outbound).
 | The lens (L1, L2): knowledge notes you mark `lens` (people and concepts) are kept whole with their link graph, and Claude Code can read them through the `anchor_lens` role. The weekly review picks the notes that fit its week and grounds its proposals in them (L2) | **off** | `LENS_ENABLED` (on top of the notes switches above); `LENS_CATALOG_MAX_NOTES` (300): above it the review does not use the lens and `/lens` warns; `LENS_ROUND_MAX_NOTES` (6, 1–12) and `LENS_ROUND_MAX_CHARS` (24000, 2000–100000) cap what one review round reads; Claude Code's access is `/lens code on` |
 | The lens garden (L3): once a week an idle job looks for gaps in the lens (missing links, missing notes, tensions, bridges), sends one Telegram message with a button row per gap, and writes a report to `Anchor/Reports` | **off** | `LENS_GARDEN_ENABLED` (on top of `LENS_ENABLED`, and `VAULT_MODE` `mirror` or `sync`); `GARDEN_MAX_TOKENS` (4000, 1000–8000) caps the model's answer; `GARDEN_MODEL` (empty: `LLM_MODEL_SAFETY`) moves the garden alone to another model. Deploy the vault service first (docs/vault-setup.md) |
 | The lens in reflection (L5): the idle reflection picks the lens notes that fit its draft notebook changes and may rephrase the draft's open threads on them (never observations about you); critique records which lens notes stood behind the replies it rated | **off** | `LENS_REFLECT_ENABLED` (on top of `LENS_ENABLED`) for the reflection; critique's ids need only `LENS_ENABLED`; the same `LENS_ROUND_MAX_NOTES` and `LENS_ROUND_MAX_CHARS` bound a reflection round, and its two extra calls count against `IDLE_JOB_USD_CAP` |
-| «Применить» on a garden link (L6a): the garden's model writes one line on why the two lens notes connect, from those two notes only; a card shows it and asks «Точно?», and «Да, записать» appends `- [[Other]] — line` to both notes' «## Связи» through the vault service (compare-and-swap, `/lens undo` for 14 days). The Mini App's Сад does the same | **off** | `LENS_APPLY_ENABLED` (on top of `LENS_GARDEN_ENABLED`); `LENS_APPLY_PER_DAY` (5, 1–10); `VAULT_LENS_LINKS=true` on the vault service (docs/vault-setup.md, section 10) |
+| «Применить» on a garden link (L6a): the garden's model writes one line on why the two lens notes connect, from those two notes only; a card shows it and asks «Точно?», and «Да, записать» writes `[[Other]] — line` into both notes, at the end of the text or under «## Мостики» when their domains differ (the vault's link grammar), through the vault service (compare-and-swap, `/lens undo` for 14 days). The Mini App's Сад does the same | **off** | `LENS_APPLY_ENABLED` (on top of `LENS_GARDEN_ENABLED`); `LENS_APPLY_PER_DAY` (5, 1–10); `VAULT_LENS_LINKS=true` on the vault service (docs/vault-setup.md, section 10) |
 | «Набросать» on a garden missing note (L6a): the garden's model drafts a short knowledge note on the missing title from the lens notes that mention it (no web page, no other note); a card shows the draft, and «в Inbox» writes it into the vault's inbox (`Echo/Inbox`) under the missing title, so the next recheck closes the gap (`/lens undo` for 14 days). The Mini App's Сад does the same | **off** | `LENS_DRAFT_ENABLED` (on top of `LENS_GARDEN_ENABLED`); `LENS_DRAFT_PER_DAY` (3, 1–5: the inbox takes 20 Echo notes a day, research included); the input is capped by `LENS_ROUND_MAX_CHARS`. Deploy the vault service first (docs/vault-setup.md) |
 | «Проверить» on a garden gap (L6a): the gap's recheck now, in code, on a tap -- closed when done, reopened in its message when a «сделал» was not, «пока не вижу» for ten minutes after a mark. No model, nothing sent anywhere, nothing written | with the garden | `LENS_GARDEN_ENABLED` |
 | Lens research (L4): «исследовать» under a garden gap searches `PACKET_LENS` in the background, reads different publishers first (best kind of source first: reference work, Wikipedia, primary source, index), cross-checks each page's cards against the other publisher's page («подтверждает» / «противоречит», with a verbatim quote), sends the result as its own message, and «в Inbox» writes it as one knowledge note into the vault's inbox (`Echo/Inbox`); `/lens undo` takes the newest back | **off** | all of `RESEARCH_ENABLED`, `LENS_ENABLED`, `LENS_GARDEN_ENABLED` and `IDLE_ENABLED`; `PACKET_LENS` (7 domains by default, at most 12; empty turns it off); shares `/study`'s `RESEARCH_JOBS_PER_DAY` and `RESEARCH_JOB_USD_CAP`. Deploy the vault service first (docs/vault-setup.md) |
@@ -1323,10 +1323,19 @@ write tools refuse it, as a source or a destination.
 
 vaultd's `GET /v1/knowledge/graph` returns the knowledge and lens notes
 (title, class, person or concept, frontmatter `aliases`, `tags`,
-`summary`, length) and the links between them, parsed by `links.py`.
+`summary`, `domain`, `domain2`, length) and the links between them,
+parsed by `links.py`: body links (`type: link`) and the wikilinks in
+the four typed properties `author`, `extends`, `opposes` and `answers`
+(`type` is the key; anchor-vault-org-plan.md section 3). Quote a typed
+link, `author: "[[Ashby]]"` or a list of quoted links, as Obsidian's
+property editor does: unquoted, `[[Ashby]]` is YAML for a nested list
+and gives no edge, silently. A domain is one of philosophy, mind,
+technics, politics, art, religion, or null.
 A link to a note that does not exist keeps its target text. A link to
-a note that exists but is not the bot's to see is `{"outside": true}`,
-with nothing that names it. At most 2000 nodes, as for the tree.
+a note that exists but is not the bot's to see is `{"outside": true}`
+and its type, with nothing that names it. At most 2000 nodes, as for
+the tree. The bot keeps each edge's type in `note_link.type` and the
+domains on `vault_file`.
 
 ### The bot's copy
 
@@ -1497,8 +1506,9 @@ vault service first** (docs/vault-setup.md, section 10).
    not returned.
 4. **«в Inbox»** writes one note, named after the proposed title (a
    missing note) or «A — B», into `echo_inbox` (`Echo/Inbox` by
-   default): frontmatter `anchor: knowledge`, `source_urls`, `gap`,
-   stamped `anchor_edited_by: echo`; «Исследование Echo; это не
+   default): frontmatter `anchor: knowledge`, `domain` (and
+   `domain2`) from its lens notes, `tags: [resource]`, `source_urls`,
+   `gap`, stamped `anchor_edited_by: echo`; «Исследование Echo; это не
    линза.»; links to the gap's lens notes; each card with its verbatim
    quote and URL. The gap becomes done, and the next garden checks it.
    `/lens undo` takes the newest note back within 14 days, unless you
@@ -2262,6 +2272,23 @@ cannot delete. There is no approval press; in its place:
 - undo, from Claude (`undo_changeset`), from `/claude undo`, or from
   the digest's [Откатить всё за сутки], restores your earlier text for
   14 days.
+
+To change only a note's properties (`domain`, `tags`, `author`, …),
+Claude uses `set_properties`: vaultd rewrites the frontmatter block and
+leaves the text untouched, and only the block's size counts against the
+byte cap. The vault's own rules are enforced on every write: a note
+under `Library/` needs one `domain` (hubs, catalogs and Vault Policy
+exempt, a note moved there included) and `Videos/` is read-only,
+renames into or out of it included. A write that breaks one of them is
+refused with a text naming the rule; every other refusal still says
+only «Запись отклонена.» (anchor-vault-org-plan.md §5 and §6).
+
+Raw material stays out of search: a folder listed under `search_exclude`
+in `Anchor/settings.md` (inside `knowledge_folders`; for the raw video
+transcripts, `search_exclude: [Videos]`) is still indexed, exported and
+deleted like any knowledge note and `get_note` reads it by path, but
+`search_library` never returns its chunks (anchor-vault-org-plan.md §8;
+docs/vault-setup.md, section 7).
 
 Claude sees the tree of knowledge folders and note titles
 (`list_tree`) and decides where a note belongs. It creates missing

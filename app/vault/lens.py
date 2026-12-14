@@ -114,7 +114,7 @@ import json
 import logging
 import re
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from sqlalchemy import delete, func, insert, or_, select, text, update
@@ -268,12 +268,15 @@ class Stored:
 
 @dataclass(frozen=True)
 class Link:
-    """One `note_link` row, by vault_file id. Exactly one target."""
+    """One `note_link` row, by vault_file id. Exactly one target, and a
+    type: `link` for a body link, else the typed property it came from
+    (anchor-vault-org-plan.md section 3.1)."""
 
     src_file_id: int
     dst_file_id: int | None = None
     unresolved_text: str | None = None
     outside: bool = False
+    type: str = "link"
 
 
 async def _consented(session: AsyncSession) -> bool:
@@ -432,21 +435,27 @@ async def counts(session: AsyncSession) -> dict[str, int]:
 
 
 def _key(link: Link) -> tuple:
-    return (link.src_file_id, link.dst_file_id or 0, link.unresolved_text or "", link.outside)
+    return (link.src_file_id, link.dst_file_id or 0, link.unresolved_text or "", link.outside, link.type)
 
 
 async def replace_links(
     session: AsyncSession, links: Iterable[Link], *, keep: Collection[int] = ()
 ) -> bool:
-    """Make `note_link` exactly `links` (as a multiset), plus every
-    existing row that starts or ends at a file in `keep` (notes a
-    truncated graph did not report). Rewrites only when something
-    differs, so an unchanged vault costs one SELECT a pass. True if it
-    rewrote."""
+    """Make `note_link` exactly `links` (as a multiset keyed on source,
+    target and type), plus every existing row that starts or ends at a
+    file in `keep` (notes a truncated graph did not report). Rewrites
+    only when something differs, so an unchanged vault costs one SELECT
+    a pass. True if it rewrote."""
     current = sorted(
-        (src, dst or 0, unresolved or "", outside)
-        for src, dst, unresolved, outside in await session.execute(
-            select(NoteLink.src_file_id, NoteLink.dst_file_id, NoteLink.unresolved_text, NoteLink.outside)
+        (src, dst or 0, unresolved or "", outside, kind)
+        for src, dst, unresolved, outside, kind in await session.execute(
+            select(
+                NoteLink.src_file_id,
+                NoteLink.dst_file_id,
+                NoteLink.unresolved_text,
+                NoteLink.outside,
+                NoteLink.type,
+            )
         )
     )
     kept = [row for row in current if row[0] in keep or (row[1] and row[1] in keep)]
@@ -463,8 +472,9 @@ async def replace_links(
                     "dst_file_id": dst or None,
                     "unresolved_text": unresolved or None,
                     "outside": outside,
+                    "type": kind,
                 }
-                for src, dst, unresolved, outside in wanted
+                for src, dst, unresolved, outside, kind in wanted
             ],
         )
     await session.flush()
@@ -479,32 +489,56 @@ async def delete_links(session: AsyncSession) -> int:
 # --- versions --------------------------------------------------------------------
 
 
-def version_hash(body_hashes: Iterable[str], edges: Iterable[tuple[str, str]]) -> str:
+def version_hash(
+    body_hashes: Iterable[str],
+    edges: Iterable[tuple[str, ...]],
+    domains: Iterable[tuple[str, str | None, str | None]] = (),
+) -> str:
     """sha256 over the sorted body hashes and the sorted lens-to-lens
     edges (src title, dst title): the same lens in any order hashes the
-    same (plan section 5)."""
-    payload = json.dumps(
-        {"notes": sorted(body_hashes), "edges": sorted([list(edge) for edge in edges])},
-        ensure_ascii=False,
-        separators=(",", ":"),
+    same (plan section 5).
+
+    A typed edge (anchor-vault-org-plan.md section 3.1) is (src title,
+    dst title, type), so changing a property's type (`extends` to
+    `opposes`) is a new version. A body link stays a pair, so a lens
+    with no typed edges hashes exactly as it did before V1.
+
+    `domains` (V2, the plan's section 4: the garden's input carries
+    them) are (title, domain, domain2) of the lens notes that have
+    either, so setting or changing a note's domain -- a property, which
+    is not in the body hash -- is a new version, and the garden's gate
+    sees a changed lens. A lens with no domains hashes as before V2."""
+    document: dict = {"notes": sorted(body_hashes), "edges": sorted([list(edge) for edge in edges])}
+    rows = sorted(
+        [title, domain or "", domain2 or ""] for title, domain, domain2 in domains if domain or domain2
     )
+    if rows:
+        document["domains"] = rows
+    payload = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 async def _current_version(session: AsyncSession) -> tuple[str, int]:
     """The lens as it is now: its `version_hash` and its note count."""
     body_hashes = list((await session.execute(select(LensNote.body_hash))).scalars())
+    domains = list(
+        await session.execute(
+            select(LensNote.title, VaultFile.domain, VaultFile.domain2)
+            .join(VaultFile, VaultFile.id == LensNote.vault_file_id)
+            .where(or_(VaultFile.domain.is_not(None), VaultFile.domain2.is_not(None)))
+        )
+    )
     src, dst = aliased(LensNote), aliased(LensNote)
     edges = [
-        (s, d)
-        for s, d in await session.execute(
-            select(src.title, dst.title)
+        (s, d) if kind == "link" else (s, d, kind)
+        for s, d, kind in await session.execute(
+            select(src.title, dst.title, NoteLink.type)
             .select_from(NoteLink)
             .join(src, src.vault_file_id == NoteLink.src_file_id)
             .join(dst, dst.vault_file_id == NoteLink.dst_file_id)
         )
     ]
-    return version_hash(body_hashes, edges), len(body_hashes)
+    return version_hash(body_hashes, edges, [tuple(row) for row in domains]), len(body_hashes)
 
 
 async def record_version(session: AsyncSession) -> bool:
@@ -875,6 +909,10 @@ class GardenNote:
     # When the row (and its id) was made: a gap takes only a note made
     # after it as its note under a new id (`lens_graph.match_gap_notes`).
     created_at: datetime.datetime | None = None
+    # V2 (anchor-vault-org-plan.md section 4): the note's `domain` and
+    # `domain2` (`vault_file`), None when it has none.
+    domain: str | None = None
+    domain2: str | None = None
 
 
 @dataclass(frozen=True)
@@ -894,6 +932,12 @@ class GardenView:
       a missing_note that already exists, a recheck -- and never for a
       prompt, a log, a gap's text or anything Claude Code can read.
     - `version_id`: as in `GardenFacts`.
+    - `edge_types` (V2): (src file id, dst file id) -> the sorted types
+      of the edges between them that way (`link`, `author`, `extends`,
+      `opposes`, `answers`), for every pair in `edges`.
+    - `knowledge_domains` (V2): file id -> `domain` of every knowledge
+      note in `edges` that has one. Counted by the garden (cross-domain
+      links), never named, never in a prompt.
     """
 
     notes: tuple[GardenNote, ...]
@@ -902,6 +946,8 @@ class GardenView:
     unresolved: tuple[tuple[int, str], ...]
     knowledge_titles: dict[int, str]
     version_id: int | None
+    edge_types: dict[tuple[int, int], tuple[str, ...]] = field(default_factory=dict)
+    knowledge_domains: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1098,9 +1144,12 @@ async def garden_view(session: AsyncSession) -> GardenView:
             body=body,
             updated_at=updated_at,
             created_at=created_at,
+            domain=domain,
+            domain2=domain2,
         )
         for (
-            note_id, file_id, kind, title, aliases, summary, body, updated_at, created_at
+            note_id, file_id, kind, title, aliases, summary, body, updated_at, created_at,
+            domain, domain2,
         ) in await session.execute(
             select(
                 LensNote.id,
@@ -1112,23 +1161,33 @@ async def garden_view(session: AsyncSession) -> GardenView:
                 LensNote.body,
                 LensNote.updated_at,
                 LensNote.created_at,
-            ).order_by(LensNote.title, LensNote.id)
+                VaultFile.domain,
+                VaultFile.domain2,
+            )
+            .outerjoin(VaultFile, VaultFile.id == LensNote.vault_file_id)
+            .order_by(LensNote.title, LensNote.id)
         )
     )
     lens_files = {note.file_id for note in notes}
     edges: set[tuple[int, int]] = set()
+    edge_types: dict[tuple[int, int], set[str]] = {}
     outside: dict[int, int] = {}
     unresolved: set[tuple[int, str]] = set()
     if lens_files:
         rows = await session.execute(
             select(
-                NoteLink.src_file_id, NoteLink.dst_file_id, NoteLink.unresolved_text, NoteLink.outside
+                NoteLink.src_file_id,
+                NoteLink.dst_file_id,
+                NoteLink.unresolved_text,
+                NoteLink.outside,
+                NoteLink.type,
             ).where(or_(NoteLink.src_file_id.in_(lens_files), NoteLink.dst_file_id.in_(lens_files)))
         )
-        for src, dst, target, is_outside in rows:
+        for src, dst, target, is_outside, kind in rows:
             if dst is not None:
                 if src != dst:
                     edges.add((src, dst))
+                    edge_types.setdefault((src, dst), set()).add(kind or "link")
             elif src in lens_files and is_outside:
                 outside[src] = outside.get(src, 0) + 1
             elif src in lens_files and target is not None:
@@ -1143,6 +1202,17 @@ async def garden_view(session: AsyncSession) -> GardenView:
             )
         )
     }
+    linked = {file_id for pair in edges for file_id in pair} - lens_files
+    knowledge_domains: dict[int, str] = {}
+    if linked:
+        knowledge_domains = {
+            file_id: domain
+            for file_id, domain in await session.execute(
+                select(VaultFile.id, VaultFile.domain).where(
+                    VaultFile.id.in_(linked), VaultFile.domain.is_not(None)
+                )
+            )
+        }
     return GardenView(
         notes=notes,
         edges=tuple(sorted(edges)),
@@ -1150,6 +1220,8 @@ async def garden_view(session: AsyncSession) -> GardenView:
         unresolved=tuple(sorted(unresolved)),
         knowledge_titles=knowledge_titles,
         version_id=await _current_version_id(session),
+        edge_types={pair: tuple(sorted(kinds)) for pair, kinds in edge_types.items()},
+        knowledge_domains=knowledge_domains,
     )
 
 
@@ -1812,12 +1884,15 @@ class ResearchTarget:
     note's, else None), and the current titles of the lens notes it
     names, in the gap's order -- a note that has left the lens is
     skipped, so the note never links (or names) one that is no longer
-    the user's lens."""
+    the user's lens. `domains` holds each of those notes' (`domain`,
+    `domain2`) from `vault_file`, in the same order
+    (anchor-vault-org-plan.md section 7): nothing else about any note."""
 
     gap_id: int
     kind: str
     title: str | None
     titles: tuple[str, ...]
+    domains: tuple[tuple[str | None, str | None], ...] = ()
 
 
 async def request_research(
@@ -1978,11 +2053,22 @@ async def research_target(
         return None
     kind, title, note_ids = row
     ids = [int(i) for i in (note_ids or ())]
-    current = dict(
-        (await session.execute(select(LensNote.id, LensNote.title).where(LensNote.id.in_(ids)))).all()
-    ) if ids else {}
-    titles = tuple(current[i] for i in dict.fromkeys(ids) if i in current)
-    return ResearchTarget(gap_id=gap_id, kind=kind, title=title, titles=titles)
+    current = {
+        note_id: (note_title, (domain, domain2))
+        for note_id, note_title, domain, domain2 in await session.execute(
+            select(LensNote.id, LensNote.title, VaultFile.domain, VaultFile.domain2)
+            .join(VaultFile, VaultFile.id == LensNote.vault_file_id)
+            .where(LensNote.id.in_(ids))
+        )
+    } if ids else {}
+    shown = [current[i] for i in dict.fromkeys(ids) if i in current]
+    return ResearchTarget(
+        gap_id=gap_id,
+        kind=kind,
+        title=title,
+        titles=tuple(t for t, _ in shown),
+        domains=tuple(d for _, d in shown),
+    )
 
 
 async def mark_research_adopted(
@@ -2033,7 +2119,7 @@ async def reopen_researched(session: AsyncSession, gap_id: int) -> bool:
 # --- L6a: the garden's «применить» (docs/decisions.md, L6a) ---------------------------
 
 # A gap kind -> the kind of draft the garden can make for it: a `link`
-# gap's line for the «## Связи» footer of its two notes («применить»),
+# gap's link sentence for its two notes («применить»),
 # a `missing_note` gap's drafted knowledge note for the inbox
 # («набросать»).
 DRAFT_KINDS = {"link": "link", "missing_note": "note"}
@@ -2121,6 +2207,9 @@ class DraftTarget:
     # named after the missing note.
     gap_kind: str = "link"
     gap_title: str | None = None
+    # Each lens note's (`domain`, `domain2`) from `vault_file`, in the
+    # order of `titles` (anchor-vault-org-plan.md section 7).
+    domains: tuple[tuple[str | None, str | None], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2540,10 +2629,16 @@ async def draft_target(
         return None
     ids = [int(i) for i in (draft.note_ids or ())]
     notes = {
-        note_id: (title, updated_at, path, sha)
-        for note_id, title, updated_at, path, sha in await session.execute(
+        note_id: (title, updated_at, path, sha, (domain, domain2))
+        for note_id, title, updated_at, path, sha, domain, domain2 in await session.execute(
             select(
-                LensNote.id, LensNote.title, LensNote.updated_at, VaultFile.path, VaultFile.disk_sha256
+                LensNote.id,
+                LensNote.title,
+                LensNote.updated_at,
+                VaultFile.path,
+                VaultFile.disk_sha256,
+                VaultFile.domain,
+                VaultFile.domain2,
             )
             .join(VaultFile, VaultFile.id == LensNote.vault_file_id)
             .where(LensNote.id.in_(ids))
@@ -2575,6 +2670,7 @@ async def draft_target(
         shas=shas,
         gap_kind=gap_kind,
         gap_title=gap_title,
+        domains=tuple(notes[i][4] for i in ids),
     )
 
 

@@ -7,8 +7,8 @@ and L3's garden will look for gaps in it. What it may say is narrow:
   lists (classes.py decides, stricter wins; nothing under `Anchor/`;
   nothing over NOTE_MAX_BYTES, which the manifest would not list
   either). Each carries its title, class, lens kind, and the
-  `aliases`, `tags` and `summary` properties -- read by
-  `frontmatter.note_meta` only after the class check has passed.
+  `aliases`, `tags`, `summary`, `domain` and `domain2` properties --
+  read by `frontmatter.note_meta` only after the class check has passed.
 - **Edges come from knowledge and lens notes only**, parsed by links.py,
   the one wikilink parser, so the graph and a rename always agree on
   what a link is. A link resolves by basename as Obsidian's does:
@@ -16,11 +16,12 @@ and L3's garden will look for gaps in it. What it may say is narrow:
   narrows by path suffix; among several notes with that name, the one
   in the source's own folder, then the shortest path.
 - **Three kinds of edge.** To a visible knowledge or lens note:
-  `{src, dst}`. To no note at all: `{src, unresolved: <target text>}`,
-  text the source note itself already shows. **To a note that exists
-  but is personal, never, unclassified, unreadable or Anchor's own:
-  `{src, outside: true}` and nothing else** -- no name, no target text,
-  no path. One such edge per distinct hidden note a source links to,
+  `{src, dst, type}`. To no note at all: `{src, unresolved: <target
+  text>, type}`, text the source note itself already shows. **To a note
+  that exists but is personal, never, unclassified, unreadable or
+  Anchor's own: `{src, outside: true, type}` and nothing else** -- no
+  name, no target text, no path (`type` is one of five fixed words).
+  One such edge per distinct hidden note a source links to, and type,
   so it is counted, never named.
 
 **Links are read from what the bot keeps of the note, nothing more**:
@@ -31,13 +32,25 @@ a private aside inside a knowledge note" (8e plan section 3); the bot
 never stores one, so a link written inside one must not reach
 `note_link` or `lens.graph()` either, as an unresolved name, a lens
 edge or an outside count. Code (`[[ -f x ]]` in bash) is not a link.
-Frontmatter is left out for the same reason: the lens body never holds
-it. (Rename still scans the whole file, links.py: it may find more
+Frontmatter is left out of body links for the same reason: the lens
+body never holds it, apart from the four typed keys below. (Rename still scans the whole file, links.py: it may find more
 backlinks than the graph shows, never fewer.)
 
+**Typed edges from four properties** (anchor-vault-org-plan.md section
+3.1). The vault writes typed relations as properties holding wikilinks:
+`author`, `extends`, `opposes` and `answers`, each a string or a list of
+strings. Exactly those four keys are read, through `frontmatter.load`
+and only after the class check has passed (like `note_meta`); each
+string is parsed by links.py and resolved exactly as a body link is,
+into the same three shapes. Any other key, and any value of another
+shape, is ignored silently. Every edge carries `type`: `link` for a
+body link, else the property key. Frontmatter outside those four keys
+stays out, as above.
+
 Links to attachments (`![[x.png]]`, `[[paper.pdf]]`), same-note heading
-links and self-links are not edges. Duplicates collapse to one edge.
-An unusable settings file answers with an empty graph, as the tree
+links and self-links are not edges. Duplicates collapse to one edge per
+`(src, target, type)`: a body link and an `author` property to the same
+note are two edges. An unusable settings file answers with an empty graph, as the tree
 does. At most TREE_MAX_NOTES nodes (sorted by path), `truncated: true`
 past that; edges into a note cut off by the cap are dropped with it.
 """
@@ -59,6 +72,10 @@ _COMMENT = re.compile(r"%%.*?%%", re.DOTALL)
 _CODE_FENCE = re.compile(r"```.*?```", re.DOTALL)
 
 # Obsidian links attachments with the same brackets; they are not notes.
+# Typed relations (module docstring), in the order their edges are listed.
+TYPED_KEYS = ("author", "extends", "opposes", "answers")
+LINK_TYPE = "link"
+
 _ATTACHMENT_RE = re.compile(
     r"\.(png|jpe?g|gif|svg|webp|bmp|avif|heic|tiff?|pdf|mp3|wav|m4a|ogg|flac|mp4|webm|mov|mkv|canvas|base)\s*$",
     re.IGNORECASE,
@@ -135,6 +152,26 @@ def _linkable(data: bytes) -> str:
     return _CODE_FENCE.sub("", text)
 
 
+def _typed_targets(data: bytes) -> list[tuple[str, str]]:
+    """(target, key) for every wikilink in the four typed properties
+    (module docstring). The caller has already checked the class."""
+    loaded = frontmatter.load(data)
+    if loaded is None:
+        return []
+    out: list[tuple[str, str]] = []
+    for key in TYPED_KEYS:
+        value = loaded.get(key)
+        if isinstance(value, str):
+            strings = [value]
+        elif isinstance(value, list):
+            strings = [item for item in value if isinstance(item, str)]
+        else:
+            continue
+        for string in strings:
+            out.extend((target, key) for target in links.targets(string))
+    return out
+
+
 def _node(rel: str, note: _Visible, text: str) -> dict:
     meta = frontmatter.note_meta(note.data)
     return {
@@ -145,6 +182,8 @@ def _node(rel: str, note: _Visible, text: str) -> dict:
         "aliases": list(meta.aliases),
         "tags": list(meta.tags),
         "summary": meta.summary,
+        "domain": meta.domain,
+        "domain2": meta.domain2,
         "chars": len(text),
     }
 
@@ -183,25 +222,27 @@ def build_graph(root: Path, rules: classes.FolderRules) -> dict:
         # Decodes: a note that is not UTF-8 throughout is `unknown`, never visible.
         text = note.data.decode("utf-8")
         nodes.append(_node(src, note, text))
-        seen: set[tuple[str, str]] = set()
-        for target in links.targets(_linkable(note.data)):
+        seen: set[tuple[str, str, str]] = set()
+        typed = [(target, LINK_TYPE) for target in links.targets(_linkable(note.data))]
+        typed += _typed_targets(note.data)
+        for target, kind in typed:
             if _ATTACHMENT_RE.search(target):
                 continue
             found = _candidates(target, index)
             if not found:
-                key = ("unresolved", unicodedata.normalize("NFC", target.strip()))
-                edge = {"src": src, "unresolved": key[1]}
+                key = ("unresolved", unicodedata.normalize("NFC", target.strip()), kind)
+                edge = {"src": src, "unresolved": key[1], "type": kind}
             else:
                 chosen = _pick(src, found)
                 if chosen == src or (chosen in visible and chosen not in kept_set):
                     continue
                 if chosen in kept_set:
-                    key = ("dst", chosen)
-                    edge = {"src": src, "dst": chosen}
+                    key = ("dst", chosen, kind)
+                    edge = {"src": src, "dst": chosen, "type": kind}
                 else:
                     # The key stays in this function; the edge names nothing.
-                    key = ("outside", chosen)
-                    edge = {"src": src, "outside": True}
+                    key = ("outside", chosen, kind)
+                    edge = {"src": src, "outside": True, "type": kind}
             if key in seen:
                 continue
             seen.add(key)

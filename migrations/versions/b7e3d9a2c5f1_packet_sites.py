@@ -30,7 +30,7 @@ Reversible: the downgrade drops the views, then the tables (candidates
 first, they point at `site_suggest`).
 
 Revision ID: b7e3d9a2c5f1
-Revises: f3a8c1d6b2e4
+Revises: d7b3e1f9a4c2
 Create Date: 2026-12-11 23:00:00.000000
 
 """
@@ -41,7 +41,7 @@ import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision: str = 'b7e3d9a2c5f1'
-down_revision: Union[str, Sequence[str], None] = 'f3a8c1d6b2e4'
+down_revision: Union[str, Sequence[str], None] = 'd7b3e1f9a4c2'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

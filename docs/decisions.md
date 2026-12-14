@@ -3086,7 +3086,9 @@ a lens note. The L4 spec settled the details; you amended two of them.
   `app/core/echo_write.py` is the only code that writes or undoes
   anything in the vault for Echo (an AST test pins it, and that it
   writes no memory). It renders one note holding every visible pending
-  card (frontmatter exactly `anchor: knowledge`, `source_urls`, `gap`;
+  card (frontmatter exactly `anchor: knowledge`, `source_urls`, `gap`,
+  plus, from vault-org V4, `domain`, `domain2` and `tags`: see "Vault
+  organisation: Echo's inbox notes carry domain and type" below;
   the line «Исследование Echo; это не линза.»; `[[links]]` to the
   gap's lens notes; per card its text, verbatim quote and URL, all
   escaped as inert text), screens it, records an `echo_changeset` row
@@ -5403,7 +5405,9 @@ gap's drafted note into the inbox).
   writes nothing: it queues a job (`lens_assist`, its own job kind,
   never idle) that asks the garden's model for one line on why the two
   notes connect. The line comes back as its own card, showing how it
-  will read in each note's «## Связи» and asking «Точно?». Only «Да,
+  will read in each note's «## Связи» (since vault-org V2: at the end of
+  its text or under «Мостики», see «Применить» follows the link grammar
+  below) and asking «Точно?». Only «Да,
   записать» on that card writes. «N · набросать» under a live
   `missing_note` gap is the same: the job drafts a short knowledge note
   on the missing title, its preview comes as its own card, and only «в
@@ -5431,7 +5435,8 @@ gap's drafted note into the inbox).
   and the bot holds both, so a second token would buy nothing. It
   appends `- [[Other]] — line` to the footer section that
   `Anchor/graph.md` names (default «## Связи») of exactly two lens
-  notes, with compare-and-swap on the versions the bot read, writer
+  notes (superseded by «Применить» follows the link grammar, below: no
+  footer any more), with compare-and-swap on the versions the bot read, writer
   `echo`, purpose `lens_link` with its own daily cap (10), provenance
   stamped, and both files or neither. A note that already links the
   other is skipped; both skipped is no changeset at all. The changeset
@@ -5555,3 +5560,197 @@ needs `RESEARCH_ENABLED`).
 host (or its parent) passes the check, «Подобрать сайты» sends anything
 beyond the packet and topic names, or a running job's allowlist changes
 under it.
+
+## Vault organisation: `domain2` is a string, never a list
+
+From the vault-org plan (anchor-vault-org-plan.md section 12). A library
+note has exactly one `domain` and at most one `domain2`, each one of
+philosophy, mind, technics, politics, art, religion. `domain2` is a
+plain string on purpose: Obsidian search matches a list value at any
+position, so a list would make every domain a primary one. vaultd's
+`note_meta` reads a list in either key as no domain at all, never as
+its first item, and the bot and the database accept only the six words
+or nothing.
+
+**Wrong if:** the user starts writing several secondary domains as a
+list and expects them counted, or search by domain stops being the way
+they find notes.
+
+## Vault organisation: only the domain rule and Videos are enforced on writes
+
+From the vault-org plan (section 12); landed in V3 (plan section 6.2,
+app/core/note_checks.py). Of the vault's rules, Claude's write tools
+(`create_note`, `update_note`, `set_properties`) refuse only two: a
+note under `Library/` whose resulting properties lack a valid single
+`domain` (hubs and catalogs, tagged `moc` or `catalog`, and the Vault
+Policy note exempt), and any write under `Videos/`. `rename_note`
+keeps both too (V3 review): nothing moves into or out of `Videos/`, and
+a note moved to a path under `Library/` must already have its domain
+(Claude sets it with `set_properties` first, so the bot reads the note
+before the move). The plan named only the three writing tools, but a
+move is the other way a note lands in `Library/` or `Videos/`. Links
+vaultd rewrites inside `Videos/` during a rename stay allowed: they
+keep the transcripts' links working. Both rules are checked on
+the bot's side, like the content checks, before anything reaches
+vaultd; vaultd itself does not know them. The link grammar (3 to 6
+contextual links, at most 2 cross-domain links under «Мостики», no
+upward links from concepts) is prompt guidance only: counting links in
+a write is easy to get wrong, and a refused write over a link count
+costs more than a slightly off note the user can fix.
+
+**Wrong if:** notes written by Claude keep breaking the link grammar
+after the prompt says it, or the domain refusal blocks notes the user
+meant to leave without one.
+
+## Vault organisation: rule refusals may name the rule
+
+From the vault-org plan (section 12); landed with the rule refusals in
+V3 (plan section 6.2). A write refused for breaking one of the vault's
+rules (`no_domain`, `domain_list`, `raw_folder`) gets its own short
+text (`RULE_REFUSAL_TEXTS` in app/web/mcp_core.py), which names the
+rule and carries no path and no content: Claude can fix the note and
+try again. Every safety refusal (injection, secrets, caps,
+compare-and-swap, the knowledge boundary, a property key Claude may not
+set) keeps the one generic «Запись отклонена.», as before, so a refusal
+still says nothing about what a check found. The safety checks the bot
+makes itself run first, so a note that breaks a rule and also trips one
+of them gets the generic text: content (injection, secrets), the caps,
+and, where the bot reads the note before writing (`set_properties`, a
+rename to a path under `Library/`), compare-and-swap and the knowledge
+boundary through that read. The checks only vaultd makes come after the
+rule: for `create_note` and `update_note`, compare-and-swap, the
+knowledge boundary and a taken name. A stale `update_note` that also
+drops the domain gets the `no_domain` text, not the generic one. That
+leaks nothing, since the rule depends only on the path and text Claude
+sent; checking those in the bot too would cost a read before every
+write. A test pins the three codes that may show their own text, and
+one pins this order.
+
+**Wrong if:** a rule text ever helps someone probe what a safety check
+looks for, or a rule refusal's text has to name a path to be useful.
+
+## Vault organisation: `set_properties`, a property patch for Claude
+
+From the vault-org plan (section 5); V3. Changing one property used to
+mean rewriting the whole note, which the byte caps make impractical in
+bulk. `set_properties` (vaultd's `PATCH /v1/knowledge/note/properties`,
+vaultd/vaultd/properties.py) sets or removes `domain`, `domain2`,
+`tags`, `aliases`, `summary`, `author`, `extends`, `opposes` and
+`answers` only, never `anchor` or vaultd's own `anchor_edited_*`. vaultd
+rewrites the frontmatter block line by line, as provenance.py does,
+never by re-dumping the YAML: existing keys keep their place, a new key
+goes after `tags:` (else at the end), and the body after the closing
+fence stays byte for byte the same. The result must read back as
+exactly the requested values with every other key unchanged, and keep
+the note's class, or nothing is written. CAS, provenance, pre-image,
+undo and the class boundary are `update_note`'s; it is one file in the
+changeset, and the byte cap counts the new block's size, not the note.
+The bot reads the note first (same hash, or it refuses), so the domain
+rule is judged on the properties the note will actually have, and the
+day's byte cap is checked against an upper bound of the new block
+before writing, then charged vaultd's exact count.
+
+**Wrong if:** Claude starts using it to smuggle text into notes
+(summary, aliases) that `update_note`'s caps would have stopped, or a
+patched note's properties look reformatted to the user.
+
+## Vault organisation: Videos is excluded from search, not demoted
+
+From the vault-org plan (section 12); landed in V4 (plan section 8,
+`search_exclude`). Raw transcripts under `Videos` compete with the
+notes made from them in `search_library`. A folder the user lists under
+`search_exclude` in `Anchor/settings.md` (it must lie inside a
+`knowledge_folders` entry, or the file is invalid, like a
+`lens_person_folders` entry outside the lens) is marked
+`searchable: false` in vaultd's manifest; the bot keeps the flag on
+`vault_file.searchable` and leaves those notes out of search results
+altogether, in the same SQL statement and before `LIMIT`
+(app/vault/_chunks.py's `SEARCHABLE_ONLY_SQL`, used by
+`search_library`, `search_library_rows` and the plain knowledge
+`search`), rather than ranking them lower: a demoted transcript still
+crowds out notes whenever it matches better. They stay indexed, so
+consent, /export and /delete work as for any knowledge note, and
+`get_note` still reads them by path. An old vaultd never sends the
+flag, and a missing flag means searchable. The class rules do not
+change: a `search_exclude` folder is still knowledge.
+`debug.vault_file` shows the boolean (never which folder), so production
+can check that it arrives.
+
+**Wrong if:** the user wants a transcript found by search when no note
+covers it yet, or excluded chunks start leaking into results through a
+path that skips the filter.
+
+## Vault organisation: Echo's inbox notes carry domain and type
+
+From the vault-org plan (section 7); V4. A note Echo writes into its
+inbox (research adopted «в Inbox», a «набросать» draft) gains
+`domain`, the most common `domain` among the lens notes it is about
+(ties to the first in the gap's order; no key when none has one),
+`domain2` only when another domain is held by at least two of those
+notes, and `tags: [resource]` always. A lens note's own `domain2` counts
+as holding that domain for `domain2` (a note counts once per domain),
+because it is the vault's own word that the second domain is present;
+it never counts for `domain`, so a note's primary domain decides the
+primary. Within one note, its `domain` comes before its `domain2` when
+two candidates tie. `research_target` and `draft_target` return the
+lens notes' `(domain, domain2)` beside their titles and nothing more.
+vaultd's inbox route accepts exactly these three keys besides
+`anchor`, `source_urls` and `gap`, each only with Echo's values (one of
+the six domains as a plain string, `domain2` beside a different
+`domain`, `tags` exactly `[resource]`). The note still sits in
+`Echo/Inbox`, outside `Library/`, so the domain write rule (section
+6.2) does not apply to it, and the «Линза:» line stays.
+
+**Wrong if:** the user files Echo's notes into `Library/` and has to
+change most of their domains by hand, or a second domain shows up on
+notes whose topic plainly has one.
+
+## «Применить» follows the link grammar
+
+From the vault-org plan (anchor-vault-org-plan.md section 1.4) and the
+owner's decision on V2; replaces L6a's «Связи» footer line. The vault's
+link grammar puts every link inside a sentence that says why, at most
+two links out of a note's domain under `## Мостики`, and forbids a
+«Связи» footer that lists links without context, which is exactly what
+«применить» wrote. So vaultd's `POST /v1/echo/links`
+(vaultd/vaultd/lens_links.py) now writes the sentence
+`[[Other]] — line` into each of the two lens notes and decides where at
+write time, from each note's own frontmatter:
+
+- both notes have a `domain` and the two differ (`domain2` never makes
+  them the same): an item `- [[Other]] — line` under `## Мостики`, the
+  heading created at the end of the note when missing;
+- otherwise (the same domain, or either without one): a paragraph of
+  its own at the end of the note's text, before a trailing «Мостики» or
+  old «Связи» section, else before a «Мостики» section further up, else
+  at the very end.
+
+`## Связи` is never written. `Anchor/graph.md` (prune.py's footer
+config, whose behaviour is unchanged) is still read, read-only, so the
+line stays out of reach of pruning whatever it configures: a paragraph
+goes before a trailing footer under its `footer_heading` and never
+inside one, an edit that would leave a footer item prune.py could
+remove (exactly one link, under its `separator`) is refused, and a
+config that does not parse refuses the write, since where the footer is
+cannot be known. A `#` line inside fenced code is not a heading, so
+nothing is written into a code block.
+A note that already links the other -- from its text, its «Мостики», or
+an old «Связи» line -- is still left alone. When the sentence goes under
+«Мостики» and a note that would get it already holds two or more links
+there, the whole request is refused before anything is written, with no
+changeset spent: `bridges_full`, a rule refusal answered with its code
+(409 `{"error": "bridges_full"}`, no path, no content) so Telegram and
+the Mini App can say «В «Мостиках» уже две ссылки» and what to do. Every
+other refusal stays the bare 403. The reason checks, compare-and-swap on
+both notes, lens-class only, the size cap, provenance, the pending
+record and `recover`, both-or-neither, and undo to the exact pre-images
+are unchanged. The model's prompt asks for one phrase that reads from
+either note after the link, grounded only in the two notes.
+
+`VAULT_LENS_LINKS` (and the bot's `LENS_APPLY_ENABLED`) stay off until
+this ships: deploy vaultd and the bot together, then switch them on.
+
+**Wrong if:** the user wants Echo's links in a separate section after
+all, or «Мостики» fills up so often that the refusal blocks most
+cross-domain suggestions (then the garden, which already avoids full
+«Мостики», is proposing against stale counts).

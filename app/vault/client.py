@@ -9,13 +9,18 @@ note entry must carry `class` `personal`, `knowledge` or (L1,
 anchor-lens-plan.md section 3) `lens`; a missing or foreign class is a
 protocol error, exactly like a bad scope, and an Anchor-scope entry
 must carry none. A lens entry must also say its `lens_kind` (`person`
-or `concept`), and no other entry may carry one.
+or `concept`), and no other entry may carry one. V4: a note entry may
+carry `searchable` (a boolean; vaultd sends only `false`), and an entry
+without it -- every entry from a vaultd that predates the key -- is
+searchable.
 
 **L1: the graph** (`GET /v1/knowledge/graph`, plan section 4) is parsed
 as strictly. An edge has exactly one target, and an `outside` edge --
 a link to a note that exists but is not the bot's to see -- must carry
 nothing but its source: an answer that names it is refused whole,
-never stored. The manifest's `summary` holds
+never stored. Each edge's `type` and each node's `domain`/`domain2`
+are closed vocabularies (anchor-vault-org-plan.md section 3): a word
+outside them refuses the graph whole too. The manifest's `summary` holds
 counts and the settings file's state, never a path: the bot cannot know
 the names of notes it may not see. **8f's `knowledge_roots` is the one
 exception** -- the user's own `knowledge_folders` values from
@@ -120,6 +125,13 @@ LENS_KINDS = ("person", "concept")
 # vaultd truncates a note's frontmatter `summary` to this many
 # characters; the bot cuts again rather than trusting it did.
 GRAPH_SUMMARY_MAX_CHARS = 300
+# anchor-vault-org-plan.md section 3: the vault's six domains, and the
+# edge types (a body link, or one of the four typed properties). Closed
+# vocabularies, checked here and again by the database's CHECKs; the
+# bot keeps its own copy of vaultd's (independence rule). An older
+# vaultd sends neither: no domain, every edge a `link`.
+DOMAINS = ("philosophy", "mind", "technics", "politics", "art", "religion")
+EDGE_TYPES = ("link", "author", "extends", "opposes", "answers")
 # 8f: "valid"/"missing"/"invalid"/"wrong_case" -- vaultd's own
 # vocabulary (vaultd/vaultd/manifest.py's `_STATE_LABELS`), not the
 # folder-rules module's internal "ok"/"absent"/"invalid". An old vaultd
@@ -140,6 +152,10 @@ class ManifestEntry:
     note_class: str | None = None
     # L1: `person` or `concept` for a lens note; None for every other entry.
     lens_kind: str | None = None
+    # V4 (anchor-vault-org-plan.md section 8): False for a note under a
+    # `search_exclude` folder. vaultd leaves the key out otherwise, and
+    # an old vaultd never sends it: absent means searchable.
+    searchable: bool = True
 
 
 @dataclass(frozen=True)
@@ -213,6 +229,17 @@ class PutResult:
 
 
 @dataclass(frozen=True)
+class PropertiesResult:
+    """`PATCH /v1/knowledge/note/properties`'s body (vault-org plan
+    section 5): the new hash, and the size in bytes of the note's new
+    frontmatter block -- what a property patch counts against the
+    bot's byte cap, never the whole note."""
+
+    sha256: str
+    frontmatter_bytes: int
+
+
+@dataclass(frozen=True)
 class RenameResult:
     path: str
     sha256: str
@@ -277,12 +304,22 @@ class EchoPut:
 @dataclass(frozen=True)
 class LensLinkPut:
     """`POST /v1/echo/links`'s body (L6a): how many of the two lens notes
-    got the footer line (0 when both already linked each other, and
+    got the link sentence (0 when both already linked each other, and
     nothing was written), and whether this was a replay of a changeset
-    vaultd had already written."""
+    vaultd had already written. `refused` is the one rule refusal vaultd
+    names (`LENS_LINK_RULE_REFUSALS`: «Мостики» already holds two links),
+    with nothing written; None otherwise."""
 
     files: int
     replayed: bool
+    refused: str | None = None
+
+
+# The rule refusals `POST /v1/echo/links` answers with their code (409
+# `{"error": code}`), unlike its safety refusals (the bare 403):
+# anchor-vault-org-plan.md section 1.4's two links under «Мостики».
+LENS_LINK_BRIDGES_FULL = "bridges_full"
+LENS_LINK_RULE_REFUSALS = frozenset({LENS_LINK_BRIDGES_FULL})
 
 
 @dataclass(frozen=True)
@@ -571,6 +608,9 @@ class GraphNode:
     tags: tuple[str, ...]
     summary: str | None
     chars: int
+    # anchor-vault-org-plan.md section 3.2: one of DOMAINS, or None.
+    domain: str | None = None
+    domain2: str | None = None
 
 
 @dataclass(frozen=True)
@@ -578,12 +618,15 @@ class GraphEdge:
     """A wikilink out of a knowledge or lens note. Exactly one of `dst`
     (a visible knowledge/lens note's path), `unresolved` (the target
     text of a link to no note) or `outside` (a link to a note the bot
-    may not see, which is counted and never named)."""
+    may not see, which is counted and never named). `type` is `link`
+    for a body link, else the typed property it came from
+    (anchor-vault-org-plan.md section 3.1)."""
 
     src: str
     dst: str | None = None
     unresolved: str | None = None
     outside: bool = False
+    type: str = "link"
 
 
 @dataclass(frozen=True)
@@ -630,9 +673,31 @@ def _lens_kind(note_class: str | None, item: dict) -> str | None:
     return kind
 
 
+def _searchable(scope: str, item: dict) -> bool:
+    """The manifest's optional `searchable` flag: a boolean on a note
+    entry, absent (searchable) everywhere else."""
+    if "searchable" not in item:
+        return True
+    value = item["searchable"]
+    _require(scope == "note" and isinstance(value, bool))
+    return value
+
+
 def _strings(value: Any) -> tuple[str, ...]:
     _require(isinstance(value, list) and all(isinstance(v, str) for v in value))
     return tuple(value)
+
+
+def _domain(item: dict, key: str) -> str | None:
+    value = item.get(key)
+    _require(value is None or (isinstance(value, str) and value in DOMAINS))
+    return value
+
+
+def _edge_type(item: dict) -> str:
+    kind = item.get("type", "link")
+    _require(isinstance(kind, str) and kind in EDGE_TYPES)
+    return kind
 
 
 def _graph_node(item: Any) -> GraphNode:
@@ -651,6 +716,8 @@ def _graph_node(item: Any) -> GraphNode:
         tags=_strings(item.get("tags", [])),
         summary=None if summary is None else summary[:GRAPH_SUMMARY_MAX_CHARS],
         chars=_count(item.get("chars")),
+        domain=_domain(item, "domain"),
+        domain2=_domain(item, "domain2"),
     )
 
 
@@ -658,15 +725,17 @@ def _graph_edge(item: Any) -> GraphEdge:
     _require(isinstance(item, dict))
     src = item.get("src")
     _require(isinstance(src, str))
+    kind = _edge_type(item)
     if "outside" in item:
-        # Counted, never named: a source and the flag, and nothing else.
-        _require(item.get("outside") is True and set(item) == {"src", "outside"})
-        return GraphEdge(src=src, outside=True)
+        # Counted, never named: a source, the flag and a type word, and
+        # nothing else.
+        _require(item.get("outside") is True and set(item) <= {"src", "outside", "type"})
+        return GraphEdge(src=src, outside=True, type=kind)
     dst, unresolved = item.get("dst"), item.get("unresolved")
     _require((dst is None) != (unresolved is None))
     _require(dst is None or isinstance(dst, str))
     _require(unresolved is None or isinstance(unresolved, str))
-    return GraphEdge(src=src, dst=dst, unresolved=unresolved)
+    return GraphEdge(src=src, dst=dst, unresolved=unresolved, type=kind)
 
 
 def _summary(raw: Any) -> NotesSummary:
@@ -690,6 +759,21 @@ def _purpose(value: Any) -> str | None:
 def _count(value: Any) -> int:
     _require(isinstance(value, int) and not isinstance(value, bool) and value >= 0)
     return value
+
+
+def _rule_code(raw: bytes, codes: frozenset[str]) -> str | None:
+    """The rule code of a 409 body `{"error": code}`, when it is exactly
+    that and `code` is one of `codes`; else None."""
+    if len(raw) > 256:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict) or set(parsed) != {"error"}:
+        return None
+    code = parsed["error"]
+    return code if isinstance(code, str) and code in codes else None
 
 
 def _status_error(status: int) -> str:
@@ -765,10 +849,14 @@ class VaultClient:
         params: dict[str, str] | None = None,
         body: dict | None = None,
         conflict_ok: bool = False,
+        rule_codes: frozenset[str] = frozenset(),
     ) -> dict | None:
         """The answer's JSON object. With `conflict_ok`, a 409 is not an
         error: it returns None, for the one route where a conflict is an
-        expected outcome rather than a failure (`post_board`)."""
+        expected outcome rather than a failure (`post_board`). With
+        `rule_codes`, a 409 whose body is exactly `{"error": code}` for
+        one of them returns `{"refused": code}` (`post_lens_link`'s rule
+        refusal); any other 409 is still CONFLICT."""
         headers = {"Authorization": f"Bearer {self._token}"}
         try:
             async with self._opener() as session:
@@ -788,6 +876,10 @@ class VaultClient:
             raise VaultError(errors.UNAVAILABLE) from None
         if status == 409 and conflict_ok:
             return None
+        if status == 409 and rule_codes:
+            code = _rule_code(raw, rule_codes)
+            if code is not None:
+                return {"refused": code}
         if status != 200:
             raise VaultError(_status_error(status))
         _require(len(raw) <= MAX_RESPONSE_BYTES)
@@ -867,6 +959,7 @@ class VaultClient:
                     scope=scope,
                     note_class=note_class,
                     lens_kind=_lens_kind(note_class, item),
+                    searchable=_searchable(scope, item),
                 )
             )
         return Manifest(entries=out, summary=_summary(data.get("summary")))
@@ -932,6 +1025,23 @@ class VaultClient:
             and folders_created >= 0
         )
         return PutResult(sha256=sha, folders_created=folders_created)
+
+    async def patch_knowledge_properties(
+        self, path: str, base_hash: str, values: dict, changeset: str
+    ) -> PropertiesResult:
+        """Set (or, with None, remove) a few properties of one knowledge
+        or lens note; vaultd rewrites the frontmatter block only. The
+        path rides in the JSON body, never the query. CONFLICT (412)
+        when the note changed since `base_hash`; NOT_FOUND for a missing
+        note; REFUSED for every other refusal."""
+        data = await self._request(
+            "PATCH",
+            "/v1/knowledge/note/properties",
+            body={"path": path, "base_hash": base_hash, "set": values, "changeset": changeset},
+        )
+        sha, size = data.get("sha256"), data.get("frontmatter_bytes")
+        _require(isinstance(sha, str))
+        return PropertiesResult(sha256=sha, frontmatter_bytes=_count(size))
 
     async def rename_knowledge(
         self, path: str, new_path: str, if_sha256: str, changeset: str
@@ -1119,19 +1229,22 @@ class VaultClient:
         _require(isinstance(replayed, bool))
         return PruneApplied(files=_count(data.get("files")), removed=_count(data.get("removed")), replayed=replayed)
 
-    # -- L6a: Echo's footer line in two lens notes ------------------------------------
+    # -- L6a: Echo's link sentence in two lens notes ---------------------------------
 
     async def post_lens_link(
         self, notes: list[tuple[str, str]], reason: str, changeset: str
     ) -> LensLinkPut:
-        """Append `- [[Other]] — reason` to the «## Связи» footer of each
-        of two lens notes (`notes`: `(path, if_sha256)` twice, the hashes
-        the bot read), as one Echo changeset. CONFLICT (412) when either
-        note changed since; NOT_FOUND for a missing note, or a vaultd
-        whose VAULT_LENS_LINKS is off; REFUSED for every other refusal;
-        UNAVAILABLE for a transport failure, after which the same
-        `changeset` replays safely. Called by app/core/echo_write.py
-        only."""
+        """Write the sentence `[[Other]] — reason` into each of two lens
+        notes (`notes`: `(path, if_sha256)` twice, the hashes the bot
+        read), as one Echo changeset; vaultd places it by the link
+        grammar (a paragraph at the end of the text, or an item under
+        «## Мостики» when the notes' domains differ). CONFLICT (412)
+        when either note changed since; NOT_FOUND for a missing note, or
+        a vaultd whose VAULT_LENS_LINKS is off; `refused` set to
+        `bridges_full` (409) when «Мостики» already holds two links,
+        nothing written; REFUSED for every other refusal; UNAVAILABLE
+        for a transport failure, after which the same `changeset`
+        replays safely. Called by app/core/echo_write.py only."""
         data = await self._request(
             "POST",
             "/v1/echo/links",
@@ -1140,7 +1253,10 @@ class VaultClient:
                 "reason": reason,
                 "changeset": changeset,
             },
+            rule_codes=LENS_LINK_RULE_REFUSALS,
         )
+        if set(data) == {"refused"} and data["refused"] in LENS_LINK_RULE_REFUSALS:
+            return LensLinkPut(files=0, replayed=False, refused=data["refused"])
         replayed = data.get("replayed")
         _require(isinstance(replayed, bool) and isinstance(data.get("written"), list))
         return LensLinkPut(files=_count(data.get("files")), replayed=replayed)

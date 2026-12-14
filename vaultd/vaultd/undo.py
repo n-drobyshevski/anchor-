@@ -162,7 +162,7 @@ REFUSAL_REASONS = frozenset(
         "plan_changed",
         "prune_config",
         "prune_too_large",
-        # lens_links.py: Echo's footer line in two lens notes
+        # lens_links.py: Echo's link sentence in two lens notes
         "not_lens",
         "reason_bad",
         "same_note",
@@ -170,6 +170,12 @@ REFUSAL_REASONS = frozenset(
         "link_unresolvable",
         "graph_config_invalid",
         "cap_lens_link",
+        # lens_links.py: «Мостики» already holds two links (a rule, not
+        # a safety check: api.py answers it with its code)
+        "bridges_full",
+        # properties.py: Claude's property patch (vault-org plan section 5)
+        "property_key",
+        "property_value",
     }
 )
 
@@ -546,7 +552,7 @@ class UndoStore:
             raise CapExceeded("cap_boards")
 
     def precheck_lens_link(self, changeset_id: str, n_files: int) -> None:
-        """The footer line's caps (lens_links.py), before any byte is
+        """The link sentence's caps (lens_links.py), before any byte is
         written: a new changeset needs room under
         LENS_LINK_CHANGESETS_PER_DAY (rolling 24h, this purpose's
         changesets only) and holds at most LENS_LINK_FILES_PER_CHANGESET
@@ -566,7 +572,7 @@ class UndoStore:
             raise CapExceeded("cap_lens_link")
 
     def begin_lens_link(self, changeset_id: str, entries: list[FileEntry]) -> None:
-        """Record one footer-line write (lens_links.py) *before* it
+        """Record one link-sentence write (lens_links.py) *before* it
         happens: both notes as they were and the hashes they will have,
         in one Echo changeset, `purpose: lens_link`, marked `pending`.
         Only `commit_lens_link`, after both writes, clears the mark; a
@@ -588,7 +594,7 @@ class UndoStore:
         )
 
     def commit_lens_link(self, changeset_id: str, keep: list[str] | None = None) -> None:
-        """Clear a footer-line record's `pending` mark: both writes are
+        """Clear a link-sentence record's `pending` mark: both writes are
         done. `keep` narrows the record to those paths first (recovery's
         files it could neither confirm nor put back)."""
         meta = self._read_meta(changeset_id)
@@ -618,7 +624,7 @@ class UndoStore:
         return [e.name for e in entries if self.is_pending(e.name)]
 
     def lens_link_replay(self, changeset_id: str) -> list[dict] | None:
-        """The files a footer-line changeset already wrote (`[{path,
+        """The files a link-sentence changeset already wrote (`[{path,
         sha256}]`) -- the bot retrying a request whose answer it lost --
         or None if the id is new. Any other writer's or purpose's
         changeset under the id is refused. Callers settle a pending

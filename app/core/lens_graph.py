@@ -36,8 +36,26 @@ findings, and a test can pin them.
 | hubs | Brandes betweenness on `G_lens`, normalised; the top 5 above 0 |
 | clusters | label propagation over ascending ids, in place, ties to the smallest label, at most 20 rounds; size 2+ |
 | holes | cluster pairs with no edge and no shared knowledge neighbour whose TF-IDF cosine is at least 0.15; top 3 |
-| people without concepts | only when both kinds exist: person notes linking to no concept, concepts no person links to; 10 each |
+| people without concepts | only when both kinds exist: person notes with no edge to or from a concept, concepts with no edge to or from a person; 10 each |
 | stale | unchanged for over 120 days while a lens neighbour changed within 30 |
+
+**Typed edges** (anchor-vault-org-plan.md section 4). An edge is a body
+link (`link`) or one of the typed properties `author`, `extends`,
+`opposes` and `answers`; every check above counts every type. A person
+and a concept are joined by an edge either way, so a concept whose
+`author` property names a person has that person, and the person has
+that concept. The types themselves matter in two places only:
+`cross_domain_links` counts body links alone (a typed property is not
+a link in the text, so it never sits under «Мостики»), and `opposed`
+reads `opposes`, which already writes a tension down.
+
+**Domains** (the plan's section 1.2). A lens note may carry `domain`
+and `domain2` (`NoteLike`, both optional: a view built by hand without
+them reads as None). `dominant_domain` is a cluster's: the most common
+`domain` among its members, a tie to the one held by the member with
+the lowest id, None when no member has one. `cross_domain_links` counts
+a note's body links to notes of another `domain`, a knowledge note
+included (`ViewLike.knowledge_domains`, a count and never which).
 
 **Mentions in Russian.** A title is matched as a whole word with up to
 three extra Cyrillic letters, `(?<!\\w)stem[а-яё]{0,3}(?!\\w)`, and a
@@ -89,6 +107,11 @@ FRESH_DAYS = 30
 PERSON = "person"
 CONCEPT = "concept"
 
+# Edge types (anchor-vault-org-plan.md section 3.1): a body link, or the
+# typed property it came from.
+EDGE_LINK = "link"
+EDGE_OPPOSES = "opposes"
+
 # Recheck verdicts.
 PASS = "pass"
 GONE = "gone"
@@ -128,7 +151,8 @@ STOPWORDS = frozenset(
 
 class NoteLike(Protocol):
     """What this module reads of a lens note: app/vault/lens.py's
-    `GardenNote`, or anything shaped like it."""
+    `GardenNote`, or anything shaped like it. `domain` and `domain2` are
+    read with `getattr` and default to None."""
 
     id: int
     file_id: int
@@ -141,7 +165,12 @@ class NoteLike(Protocol):
 
 
 class ViewLike(Protocol):
-    """app/vault/lens.py's `GardenView`, or anything shaped like it."""
+    """app/vault/lens.py's `GardenView`, or anything shaped like it.
+
+    Two optional attributes, read with `getattr`: `edge_types`, (src
+    file id, dst file id) -> the edge's types (a pair it does not list
+    is a body link), and `knowledge_domains`, file id -> `domain` of a
+    knowledge note (only ones that have one)."""
 
     notes: Sequence[NoteLike]
     edges: Sequence[tuple[int, int]]
@@ -216,6 +245,11 @@ class Graph:
     lens_adj: Mapping[int, frozenset[int]]
     outside: Mapping[int, int]
     unresolved: tuple[tuple[int, str], ...]
+    # (src file, dst file) -> every type of edge between them that way.
+    types: Mapping[tuple[int, int], frozenset[str]] = dataclasses.field(default_factory=dict)
+    # file id -> `domain`, lens and knowledge notes alike (only ones that
+    # have one): counted, never named, for knowledge notes.
+    domains: Mapping[int, str] = dataclasses.field(default_factory=dict)
 
     def ids(self) -> list[int]:
         return sorted(self.notes)
@@ -247,17 +281,34 @@ class Graph:
         return sum(1 for other in around if other not in self.file_note)
 
 
+def note_domain(note: NoteLike) -> str | None:
+    """A lens note's `domain`, or None (a view built without one)."""
+    value = getattr(note, "domain", None)
+    return value if isinstance(value, str) and value else None
+
+
+def note_domain2(note: NoteLike) -> str | None:
+    """A lens note's `domain2`, or None."""
+    value = getattr(note, "domain2", None)
+    return value if isinstance(value, str) and value else None
+
+
 def build_graph(view: ViewLike) -> Graph:
     """`G_all` and `G_lens` from a garden view. Self-links and repeated
-    edges are dropped; an edge with no lens end is ignored."""
+    edges are dropped; an edge with no lens end is ignored. Every edge
+    type counts the same here (module docstring); `types` keeps them."""
     notes = {note.id: note for note in view.notes}
     file_note = {note.file_id: note.id for note in view.notes}
     succ: dict[int, set[int]] = collections.defaultdict(set)
     pred: dict[int, set[int]] = collections.defaultdict(set)
     lens_adj: dict[int, set[int]] = {note_id: set() for note_id in notes}
+    given_types = getattr(view, "edge_types", None) or {}
+    types: dict[tuple[int, int], frozenset[str]] = {}
     for src, dst in view.edges:
         if src == dst or (src not in file_note and dst not in file_note):
             continue
+        kinds = given_types.get((src, dst)) or (EDGE_LINK,)
+        types[(src, dst)] = frozenset(types.get((src, dst), frozenset()) | set(kinds))
         succ[src].add(dst)
         pred[dst].add(src)
         if src in file_note and dst in file_note:
@@ -274,6 +325,15 @@ def build_graph(view: ViewLike) -> Graph:
             {(file_note[file_id], text) for file_id, text in view.unresolved if file_id in file_note}
         )
     )
+    domains = {
+        int(file_id): value
+        for file_id, value in (getattr(view, "knowledge_domains", None) or {}).items()
+        if file_id not in file_note and isinstance(value, str) and value
+    }
+    for note in view.notes:
+        value = note_domain(note)
+        if value is not None:
+            domains[note.file_id] = value
     return Graph(
         notes=notes,
         file_note=file_note,
@@ -282,6 +342,8 @@ def build_graph(view: ViewLike) -> Graph:
         lens_adj={key: frozenset(value) for key, value in lens_adj.items()},
         outside=outside,
         unresolved=unresolved,
+        types=types,
+        domains=domains,
     )
 
 
@@ -552,18 +614,74 @@ def holes(graph: Graph, groups: Sequence[Sequence[int]]) -> tuple[Hole, ...]:
 
 
 def people_without_concepts(graph: Graph) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """(person notes linking to no concept note, concept notes no person
-    note links to), at most `PEOPLE_MAX` each, by id. Both empty unless
-    the lens has both kinds (`lens_person_folders` in use)."""
+    """(person notes with no edge to or from a concept note, concept
+    notes with no edge to or from a person note), at most `PEOPLE_MAX`
+    each, by id. Any edge type, either way: a concept's `author`
+    property naming a person joins the two (anchor-vault-org-plan.md
+    section 4). Both empty unless the lens has both kinds
+    (`lens_person_folders` in use)."""
     people = [note_id for note_id in graph.ids() if graph.notes[note_id].kind == PERSON]
     concepts = [note_id for note_id in graph.ids() if graph.notes[note_id].kind == CONCEPT]
     if not people or not concepts:
         return (), ()
     concept_set = set(concepts)
-    lonely_people = [p for p in people if not graph.lens_out(p) & concept_set]
-    reached = {c for p in people for c in graph.lens_out(p) if c in concept_set}
+    joined = {p: (graph.lens_out(p) | graph.lens_in(p)) & concept_set for p in people}
+    lonely_people = [p for p in people if not joined[p]]
+    reached = {c for found in joined.values() for c in found}
     lonely_concepts = [c for c in concepts if c not in reached]
     return tuple(lonely_people[:PEOPLE_MAX]), tuple(lonely_concepts[:PEOPLE_MAX])
+
+
+def cross_domain_links(graph: Graph, note_id: int) -> int:
+    """How many notes this one links to from its text (`link` edges, not
+    typed properties) whose `domain` differs from its own: lens and
+    knowledge notes alike, a count and never which. 0 when the note has
+    no domain; a target without one does not count (anchor-vault-org-plan.md
+    section 1.4: at most 2 such links, under «Мостики»)."""
+    file_id = graph.file_of(note_id)
+    own = graph.domains.get(file_id)
+    if own is None:
+        return 0
+    return sum(
+        1
+        for dst in graph.succ.get(file_id, ())
+        if EDGE_LINK in graph.types.get((file_id, dst), frozenset({EDGE_LINK}))
+        and graph.domains.get(dst) not in (None, own)
+    )
+
+
+def cross_domain(graph: Graph, a: int, b: int) -> bool:
+    """Whether two lens notes both have a `domain` and the two differ."""
+    left = graph.domains.get(graph.file_of(a))
+    right = graph.domains.get(graph.file_of(b))
+    return left is not None and right is not None and left != right
+
+
+def opposed(graph: Graph, a: int, b: int) -> bool:
+    """Whether an `opposes` edge joins two lens notes, either way: that
+    tension is already written down (anchor-vault-org-plan.md section 4)."""
+    fa, fb = graph.file_of(a), graph.file_of(b)
+    return EDGE_OPPOSES in graph.types.get((fa, fb), frozenset()) or EDGE_OPPOSES in graph.types.get(
+        (fb, fa), frozenset()
+    )
+
+
+def dominant_domain(graph: Graph, members: Iterable[int]) -> str | None:
+    """A cluster's dominant `domain`: the most common among its members
+    that have one; a tie goes to the tied domain held by the member with
+    the lowest id; None when no member has one."""
+    counts: collections.Counter[str] = collections.Counter()
+    first: dict[str, int] = {}
+    for note_id in sorted(members):
+        value = note_domain(graph.notes[note_id]) if note_id in graph.notes else None
+        if value is None:
+            continue
+        counts[value] += 1
+        first.setdefault(value, note_id)
+    if not counts:
+        return None
+    best = max(counts.values())
+    return min((value for value, count in counts.items() if count == best), key=first.__getitem__)
 
 
 def stale(graph: Graph, now: datetime.datetime) -> tuple[int, ...]:
@@ -991,6 +1109,8 @@ __all__ = [
     "CLUSTER_MIN",
     "CLUSTER_ROUNDS",
     "CONCEPT",
+    "EDGE_LINK",
+    "EDGE_OPPOSES",
     "FAIL",
     "GAP_KINDS",
     "GONE",
@@ -1017,13 +1137,19 @@ __all__ = [
     "betweenness",
     "build_graph",
     "clusters",
+    "cross_domain",
+    "cross_domain_links",
     "dead_ends",
+    "dominant_domain",
     "holes",
     "hubs",
     "match_gap_notes",
     "mention_pattern",
     "mentions",
     "norm",
+    "note_domain",
+    "note_domain2",
+    "opposed",
     "orphans",
     "people_without_concepts",
     "recheck",

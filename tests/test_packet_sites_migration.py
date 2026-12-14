@@ -14,7 +14,7 @@ import pytest
 
 from tests.test_vault_notes_migration import _alembic, _run, scratch_database  # noqa: F401
 
-BEFORE = "f3a8c1d6b2e4"
+BEFORE = "d7b3e1f9a4c2"
 AFTER = "b7e3d9a2c5f1"
 TABLES = ("packet_site", "site_suggest", "packet_candidate")
 

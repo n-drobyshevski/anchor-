@@ -2872,6 +2872,20 @@ class VaultFile(Base):
     updated_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    # V1 (anchor-vault-org-plan.md section 3): a knowledge or lens
+    # note's `domain` and `domain2` properties, as vaultd's graph
+    # reported them -- one of six fixed words, or nothing. Migration
+    # a6c1e9d4b7f2.
+    domain: Mapped[str | None] = mapped_column(String)
+    domain2: Mapped[str | None] = mapped_column(String)
+    # V4 (anchor-vault-org-plan.md section 8): False for a note under a
+    # `search_exclude` folder, as vaultd's manifest reported it. Its
+    # chunks are kept (consent, /export and /delete as before), but
+    # search_library skips them (app/vault/_chunks.py). An old vaultd
+    # sends no flag: searchable. Migration d7b3e1f9a4c2.
+    searchable: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=sa.text("true")
+    )
 
     __table_args__ = (
         # L3: `report` is the lens garden's note in Anchor/Reports
@@ -2895,6 +2909,14 @@ class VaultFile(Base):
         ),
         CheckConstraint(
             "note_class in ('personal', 'knowledge')", name="ck_vault_file_note_class"
+        ),
+        CheckConstraint(
+            "domain in ('philosophy', 'mind', 'technics', 'politics', 'art', 'religion')",
+            name="ck_vault_file_domain",
+        ),
+        CheckConstraint(
+            "domain2 in ('philosophy', 'mind', 'technics', 'politics', 'art', 'religion')",
+            name="ck_vault_file_domain2",
         ),
         UniqueConstraint("id", "note_class", name="uq_vault_file_id_note_class"),
         CheckConstraint(
@@ -3111,12 +3133,22 @@ class NoteLink(Base):
     outside: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
+    # V1 (anchor-vault-org-plan.md section 3.1): `link` for a body link,
+    # else the typed property it came from. No unique key: the sync pass
+    # rewrites the table as a multiset keyed on (src, target, type).
+    type: Mapped[str] = mapped_column(
+        String, nullable=False, default="link", server_default=sa.text("'link'")
+    )
 
     __table_args__ = (
         CheckConstraint(
             "(dst_file_id is not null)::int + (unresolved_text is not null)::int"
             " + outside::int = 1",
             name="ck_note_link_one_target",
+        ),
+        CheckConstraint(
+            "type in ('link', 'author', 'extends', 'opposes', 'answers')",
+            name="ck_note_link_type",
         ),
         Index("ix_note_link_src_file_id", "src_file_id"),
         Index("ix_note_link_dst_file_id", "dst_file_id"),
@@ -3417,7 +3449,7 @@ class EchoChangeset(Base):
     undone_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True))
     # L6a (docs/decisions.md): what the write was. `research` -- an
     # adopted research's inbox note (every row before L6a); `link` -- the
-    # footer line «применить» wrote into two lens notes; `note` -- a
+    # link sentence «применить» wrote into two lens notes; `note` -- a
     # garden draft written into the inbox. A link or note row points at
     # its draft (SET NULL: the ledger outlives the garden).
     purpose: Mapped[str] = mapped_column(

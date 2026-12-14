@@ -1277,9 +1277,11 @@ class Settings(BaseSettings):
     # Under an open `link` gap, «применить» has the garden's model write
     # one line on why the two lens notes connect (app/core/lens_assist.py,
     # on GARDEN_MODEL, with the two notes' text as its input), and «Да,
-    # записать» on the card that follows appends it to both notes'
-    # «## Связи» footer through the vault service (`POST /v1/echo/links`,
-    # which needs VAULT_LENS_LINKS on there). A fifth switch on top of
+    # записать» on the card that follows writes it into both notes as a
+    # sentence with the link inside, placed by the vault's link grammar
+    # (a paragraph at the end of the text, or under «## Мостики» when the
+    # notes' domains differ), through the vault service (`POST
+    # /v1/echo/links`, which needs VAULT_LENS_LINKS on there). A fifth switch on top of
     # LENS_GARDEN_ENABLED: it is the first time Echo edits a lens note,
     # and the first time lens bodies go to the garden's model. At most
     # LENS_APPLY_PER_DAY lines a day (the user's local day).

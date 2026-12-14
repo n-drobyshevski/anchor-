@@ -197,8 +197,8 @@ async def test_the_card_shows_both_lines_and_asks(sessionmaker, vault):
         garden.LINK_HEADER,
         "Связь: «Ashby» — «Beer»",
         garden.LINK_INTRO,
-        f"- [[Beer]] — {LINE} (в «Ashby»)",
-        f"- [[Ashby]] — {LINE} (в «Beer»)",
+        f"[[Beer]] — {LINE} (в «Ashby»)",
+        f"[[Ashby]] — {LINE} (в «Beer»)",
         garden.LINK_CONFIRM,
     ]
     assert _rows(card.reply_markup) == [[
@@ -263,8 +263,8 @@ async def test_yes_writes_both_notes_and_closes_the_card(sessionmaker, vault):
     fake = await _tap(sessionmaker, f"lg:w:{ids['link']}:{EPOCH}", CARD_MESSAGE, text=text)
     assert fake.answered[0].text == garden.WRITTEN_ANSWER
     a, b = ids["paths"]
-    assert f"- [[Beer]] — {LINE}" in vault.notes[a][1]
-    assert f"- [[Ashby]] — {LINE}" in vault.notes[b][1]
+    assert f"\n\n[[Beer]] — {LINE}\n" in vault.notes[a][1]
+    assert f"\n\n[[Ashby]] — {LINE}\n" in vault.notes[b][1]
     card_edit, garden_edit = fake.edits
     assert card_edit.message_id == CARD_MESSAGE and card_edit.reply_markup is None
     assert card_edit.text == text + "\n" + garden.LINK_WRITTEN
@@ -377,3 +377,31 @@ async def test_no_log_line_carries_a_title_the_line_or_a_path(sessionmaker, vaul
         assert secret not in text, secret
     assert TZ  # the user's zone is not asserted on: it is not in these lines either
     assert lens_assist.LENS_ASSIST
+
+
+async def test_a_full_bridges_section_is_said_in_its_own_words(sessionmaker, vault, caplog, live_loggers):
+    """vault-org V2: vaultd refuses with `bridges_full` (a note's
+    «Мостики» already holds two links): nothing written, the card says
+    so in its own short text with no path or note content, the gap
+    stays open."""
+    ids, card = await _card(sessionmaker, vault)
+    text = card.sent[0].text
+    before = {path: vault.notes[path][1] for path in ids["paths"]}
+    vault.link_bridges_full = True
+    with caplog.at_level(logging.INFO):
+        fake = await _tap(sessionmaker, f"lg:w:{ids['link']}:{EPOCH}", CARD_MESSAGE, text=text)
+    assert fake.answered[0].text == garden.BRIDGES_FULL_ANSWER
+    card_edit = fake.edits[0]
+    assert card_edit.text == text + "\n" + garden.LINK_BRIDGES_FULL and card_edit.reply_markup is None
+    assert {path: vault.notes[path][1] for path in ids["paths"]} == before
+    for phrase in (garden.BRIDGES_FULL_ANSWER, garden.LINK_BRIDGES_FULL):
+        assert "Мостик" in phrase
+        for secret in ("Ashby", "Beer", "Lens/", LINE):
+            assert secret not in phrase
+    async with sessionmaker() as session:
+        assert (await session.get(LensGap, ids["link"])).status == "open"
+    assert (await _draft(sessionmaker, ids["link"])).status == "failed"
+    logged = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
+    assert "bridges_full" in logged
+    for secret in ("Ashby", "Beer", "Lens/", LINE):
+        assert secret not in logged

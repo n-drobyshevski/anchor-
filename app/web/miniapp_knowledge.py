@@ -216,6 +216,9 @@ _LINK_MESSAGES = {
     "declined": (200, garden_ui.DISMISSED_ANSWER),
     "changed_since": (409, garden_ui.CHANGED_ANSWER + " Нажми «Применить» снова."),
     "refused": (409, garden_ui.LINK_REFUSED_ANSWER),
+    # vaultd's rule refusal: «Мостики» already holds two links. No path,
+    # no note content: the rule and what to do.
+    "bridges_full": (409, garden_ui.BRIDGES_FULL_ANSWER + " Освободи место и нажми «Применить» снова."),
     "unavailable": (409, garden_ui.UNAVAILABLE_ANSWER),
     "off": (409, garden_ui.OFF_ANSWER),
 }

@@ -72,9 +72,9 @@ async def test_create_note_accepts_a_nested_folder(sessionmaker):
         tokens = await _connect_and_open(world, client)
         payload = await _tool_payload(
             world, client, tokens["access_token"], "create_note",
-            {"folder": "Library/Philosophy/Stoicism", "title": "Seneca", "body": "x"},
+            {"folder": "Shelf/Philosophy/Stoicism", "title": "Seneca", "body": "x"},
         )
-    assert payload["path"] == "Library/Philosophy/Stoicism/Seneca.md"
+    assert payload["path"] == "Shelf/Philosophy/Stoicism/Seneca.md"
 
 
 @pytest.mark.parametrize(
@@ -83,7 +83,7 @@ async def test_create_note_accepts_a_nested_folder(sessionmaker):
     # sanitize_folder at all -- mcp_core.py's own `_str_arg` refuses it
     # as a malformed tool call before any write-path code runs, which
     # test_sanitize_folder_rejects_bad_segments below covers directly.
-    ["Library/..", "Library/../Evil", "Library//Sub", "Library/.hidden", "/", ".."],
+    ["Shelf/..", "Shelf/../Evil", "Shelf//Sub", "Shelf/.hidden", "/", ".."],
 )
 async def test_create_note_rejects_a_bad_folder_segment(sessionmaker, folder):
     world, vault = await _world(sessionmaker)
@@ -98,15 +98,15 @@ async def test_create_note_rejects_a_bad_folder_segment(sessionmaker, folder):
 
 
 def test_sanitize_folder_rejects_bad_segments():
-    for folder in ["Library/..", "Library/../Evil", "Library//Sub", "Library/.hidden", "", "/", ".."]:
+    for folder in ["Shelf/..", "Shelf/../Evil", "Shelf//Sub", "Shelf/.hidden", "", "/", ".."]:
         with pytest.raises(Refused) as exc:
             claude_write.sanitize_folder(folder)
         assert exc.value.code == "bad_folder"
 
 
 def test_sanitize_folder_accepts_a_nested_path():
-    assert claude_write.sanitize_folder("Library/Philosophy/Stoicism") == "Library/Philosophy/Stoicism"
-    assert claude_write.sanitize_folder("/Library/") == "Library"
+    assert claude_write.sanitize_folder("Shelf/Philosophy/Stoicism") == "Shelf/Philosophy/Stoicism"
+    assert claude_write.sanitize_folder("/Shelf/") == "Shelf"
 
 
 # --- mirrored caps, ledger-backed -------------------------------------------
@@ -125,7 +125,7 @@ async def test_cap_folders_per_changeset_is_ledger_backed(sessionmaker):
         await session.commit()
     async with sessionmaker() as session:
         with pytest.raises(Refused) as exc:
-            await claude_write.create_note(session, world.clock, vault, connection.id, "Library", "N", "x")
+            await claude_write.create_note(session, world.clock, vault, connection.id, "Shelf", "N", "x")
     assert exc.value.code == "cap_folders"
     assert vault.calls == []
 
@@ -144,7 +144,7 @@ async def test_cap_folders_per_changeset_also_blocks_rename(sessionmaker):
     async with sessionmaker() as session:
         with pytest.raises(Refused) as exc:
             await claude_write.rename_note(
-                session, world.clock, vault, connection.id, "Library/A.md", "Library/B.md", "a" * 64
+                session, world.clock, vault, connection.id, "Shelf/A.md", "Shelf/B.md", "a" * 64
             )
     assert exc.value.code == "cap_folders"
     assert vault.calls == []
@@ -164,7 +164,7 @@ async def test_cap_moves_per_changeset_is_ledger_backed(sessionmaker):
     async with sessionmaker() as session:
         with pytest.raises(Refused) as exc:
             await claude_write.rename_note(
-                session, world.clock, vault, connection.id, "Library/A.md", "Library/B.md", "a" * 64
+                session, world.clock, vault, connection.id, "Shelf/A.md", "Shelf/B.md", "a" * 64
             )
     assert exc.value.code == "cap_moves"
     assert vault.calls == []
@@ -174,21 +174,21 @@ async def test_rename_note_no_longer_spends_the_content_files_cap(sessionmaker):
     """Rev. 3: a changeset that already has FILES_PER_CHANGESET content
     writes can still rename a note -- the two budgets are independent."""
     world, vault = await _world(sessionmaker)
-    vault.files["Library/Old.md"] = "content"
+    vault.files["Shelf/Old.md"] = "content"
     async with TestClient(TestServer(world.app)) as client:
         tokens = await _connect_and_open(world, client)
         for i in range(limits.FILES_PER_CHANGESET):
             await _tool_payload(
                 world, client, tokens["access_token"], "create_note",
-                {"folder": "Library", "title": f"N{i}", "body": "x"},
+                {"folder": "Shelf", "title": f"N{i}", "body": "x"},
             )
         from tests.claude_write_fake import sha
 
         payload = await _tool_payload(
             world, client, tokens["access_token"], "rename_note",
-            {"path": "Library/Old.md", "new_path": "Library/New.md", "base_hash": sha("content")},
+            {"path": "Shelf/Old.md", "new_path": "Shelf/New.md", "base_hash": sha("content")},
         )
-    assert payload["path"] == "Library/New.md"
+    assert payload["path"] == "Shelf/New.md"
 
 
 async def test_create_note_records_folders_created_on_the_ledger(sessionmaker):
@@ -198,7 +198,7 @@ async def test_create_note_records_folders_created_on_the_ledger(sessionmaker):
         tokens = await _connect_and_open(world, client)
         payload = await _tool_payload(
             world, client, tokens["access_token"], "create_note",
-            {"folder": "Library/New", "title": "N", "body": "x"},
+            {"folder": "Shelf/New", "title": "N", "body": "x"},
         )
     from sqlalchemy import select
 
@@ -209,7 +209,7 @@ async def test_create_note_records_folders_created_on_the_ledger(sessionmaker):
 
 async def test_rename_note_records_moves_and_folders_on_the_ledger(sessionmaker):
     world, vault = await _world(sessionmaker)
-    vault.files["Library/Old.md"] = "content"
+    vault.files["Shelf/Old.md"] = "content"
     vault.next_relinked = 3
     vault.next_folders_created = 1
     async with TestClient(TestServer(world.app)) as client:
@@ -218,7 +218,7 @@ async def test_rename_note_records_moves_and_folders_on_the_ledger(sessionmaker)
 
         payload = await _tool_payload(
             world, client, tokens["access_token"], "rename_note",
-            {"path": "Library/Old.md", "new_path": "Library/New.md", "base_hash": sha("content")},
+            {"path": "Shelf/Old.md", "new_path": "Shelf/New.md", "base_hash": sha("content")},
         )
     from sqlalchemy import select
 
@@ -249,7 +249,7 @@ async def test_cap_folders_per_day_is_ledger_backed(sessionmaker):
         await session.commit()
     async with sessionmaker() as session:
         with pytest.raises(Refused) as exc:
-            await claude_write.create_note(session, world.clock, vault, connection.id, "Library", "N", "x")
+            await claude_write.create_note(session, world.clock, vault, connection.id, "Shelf", "N", "x")
     assert exc.value.code == "cap_folders_day"
     assert vault.calls == []
 
@@ -270,7 +270,7 @@ async def test_cap_moves_per_day_is_ledger_backed(sessionmaker):
     async with sessionmaker() as session:
         with pytest.raises(Refused) as exc:
             await claude_write.rename_note(
-                session, world.clock, vault, connection.id, "Library/A.md", "Library/B.md", "a" * 64
+                session, world.clock, vault, connection.id, "Shelf/A.md", "Shelf/B.md", "a" * 64
             )
     assert exc.value.code == "cap_moves_day"
     assert vault.calls == []
@@ -282,9 +282,9 @@ async def test_cap_moves_per_day_is_ledger_backed(sessionmaker):
 async def test_list_tree_happy_path(sessionmaker):
     world, vault = await _world(sessionmaker)
     vault.tree = Tree(
-        folders=["Library", "Library/Philosophy"],
+        folders=["Shelf", "Shelf/Philosophy"],
         notes=[
-            TreeNote(path="Library/CCRU.md", title="CCRU"),
+            TreeNote(path="Shelf/CCRU.md", title="CCRU"),
             # L1 (anchor-lens-plan.md section 3): list_tree marks lens notes.
             TreeNote(path="Lens/Beer.md", title="Beer", note_class="lens"),
         ],
@@ -293,9 +293,9 @@ async def test_list_tree_happy_path(sessionmaker):
     async with TestClient(TestServer(world.app)) as client:
         tokens = await _connect_and_open(world, client)
         payload = await _tool_payload(world, client, tokens["access_token"], "list_tree", {})
-    assert payload["folders"] == ["Library", "Library/Philosophy"]
+    assert payload["folders"] == ["Shelf", "Shelf/Philosophy"]
     assert payload["notes"] == [
-        {"path": "Library/CCRU.md", "title": "CCRU", "class": "knowledge"},
+        {"path": "Shelf/CCRU.md", "title": "CCRU", "class": "knowledge"},
         {"path": "Lens/Beer.md", "title": "Beer", "class": "lens"},
     ]
     assert payload["truncated"] is False

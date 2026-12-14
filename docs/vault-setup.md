@@ -185,7 +185,7 @@ Two things set a class:
 - **a folder rule** in `Anchor/settings.md`. Copy
   `docs/vault/settings.md` into the vault as `Anchor/settings.md` and
   edit the lists (section 8 adds the two lens ones, section 10 the
-  `echo_inbox` folder). A rule covers its
+  `echo_inbox` folder, and `search_exclude` is below). A rule covers its
   folder and everything below it.
 
 When the two disagree, **the stricter class wins**: `never` beats
@@ -202,6 +202,21 @@ counts them under «проверить» until you change them to `personal` or
 note and is counted as «неизвестная метка». So is a note whose
 properties cannot be read, such as two `anchor:` lines left by a Sync
 merge.
+
+**Raw material out of search (`search_exclude`, vault-org V4).** A
+folder of source material, such as saved video transcripts, would
+compete in Claude's `search_library` with the notes you made from it.
+List it under `search_exclude` (for example `search_exclude: [Videos]`,
+with `Videos` also under `knowledge_folders`): its notes stay knowledge,
+indexed and readable by path (`get_note`), and only `search_library`
+leaves them out. Each entry must be inside (or equal to) a
+`knowledge_folders` entry, or the settings file is invalid. Add only
+the `search_exclude` line and leave `knowledge_folders` as it is:
+widening it (say, `Library` instead of the folders beside your lens
+folders) would cover a lens folder, which also makes the file invalid.
+Update the vault service before you add the key: an older one does not
+know it and treats the file as broken. A broken file hides every note,
+and the next sync then drops them from the index until it is fixed.
 
 **A broken `Anchor/settings.md` hides every note** until it is fixed:
 invalid YAML, an unknown or misspelled key, a list that is not a list,
@@ -360,7 +375,10 @@ the inbox, never a subfolder, never another folder, never an edit, a
 rename or a delete. The name is the proposed note's title (or «A — B»
 for a tension or a bridge); a taken name gets ` 2` up to ` 9`. The note
 must say `anchor: knowledge` and carry only `source_urls` and `gap`
-besides; the service stamps it `anchor_edited_by: echo`. Echo has its
+besides, plus `domain` and `domain2` (from the lens notes it is about:
+the most common domain, and a second one only when at least two of
+them hold it) and `tags: [resource]`; the service stamps it
+`anchor_edited_by: echo`. Echo has its
 own limits (one file per write, 20 writes a day, 4 undos an hour), which
 Claude's limits never touch, and Claude cannot undo Echo's writes nor
 the other way round.
@@ -380,13 +398,27 @@ the inbox.
 knowledge notes, yours) and forgets which ones Echo wrote, so
 `/lens undo` can no longer take them back.
 
-### «Применить»: a link line in two lens notes (L6a)
+### «Применить»: a link sentence in two lens notes (L6a, link grammar since vault-org V2)
 
 Under a garden `link` gap, «применить» has the garden's model write one
 line on why the two notes connect, sends it as its own card, and «Да,
-записать» appends `- [[Other]] — line` to the footer section of both
-notes (`footer_heading` in `Anchor/graph.md`, section 11; default
-`## Связи`). Nothing is written before that tap; the line is written
+записать» writes it into both notes as one sentence with the link
+inside, `[[Other]] — line`, following the vault's link grammar
+(docs/decisions.md, «Применить» follows the link grammar):
+
+- the two notes have different `domain`s: an item `- [[Other]] — line`
+  under `## Мостики` (the heading is added at the end of the note when
+  it has none). If either note that would get it already holds two
+  links there, nothing is written and Echo says «В «Мостиках» уже две
+  ссылки»: make room and tap «применить» again;
+- the same `domain`, or either note without one: a paragraph of its own
+  at the end of the note's text (before its «Мостики» section).
+
+`## Связи` is never written, and footer pruning (section 11) never
+removes the line: it stays out of the footer `Anchor/graph.md` names,
+and if that file does not parse, or would make the line removable (say
+`footer_heading: '## Мостики'` with `separator: ' — '`), nothing is
+written and Echo says the write was refused. Nothing is written before that tap; the line is written
 only if neither note changed since Echo read it.
 
 **Deploy the vault service first** and set its switch:
@@ -410,7 +442,7 @@ Echo notes a day. Set `LENS_DRAFT_ENABLED=true` on the bot;
 no setting at all: it reads only the bot's own copy of the lens.
 
 **What the vault service allows Echo** here: exactly two existing lens
-notes per write, one footer line each, compare-and-swap on the versions
+notes per write, one link sentence each, compare-and-swap on the versions
 the bot read, `anchor_edited_by: echo` stamped, both notes or neither.
 A knowledge, personal or `never` note, anything under `Anchor/`, a
 symlink or a note whose name cannot be a link is refused. A note that

@@ -65,8 +65,9 @@ async def test_a_confirm_writes_both_notes_once(sessionmaker):
     ids = await ready(sessionmaker, vault)
     assert await write(sessionmaker, vault, ids["link"]) == echo_write.OK
     a, b = ids["paths"]
-    assert vault.notes[a][1].endswith(f"## Связи\n- [[Beer]] — {LINE}\n")
-    assert vault.notes[b][1].endswith(f"## Связи\n- [[Ashby]] — {LINE}\n")
+    assert vault.notes[a][1].endswith(f"\n\n[[Beer]] — {LINE}\n")
+    assert vault.notes[b][1].endswith(f"\n\n[[Ashby]] — {LINE}\n")
+    assert "## Связи" not in vault.notes[a][1] + vault.notes[b][1]
     (notes, reason, ref), = vault.link_posts
     assert reason == LINE and ref.startswith("echo_")
     assert [path for path, _ in notes] == list(ids["paths"])
@@ -128,7 +129,7 @@ async def test_a_note_changed_since_it_was_read(sessionmaker):
     row = await draft(sessionmaker, ids["link"])
     assert row.status == "stale" and row.text is None
     assert await gap_status(sessionmaker, ids["link"]) == "open"
-    assert "## Связи" not in vault.notes[ids["paths"][0]][1]
+    assert "[[Beer]]" not in vault.notes[ids["paths"][0]][1]
 
 
 async def test_a_refusal_writes_nothing(sessionmaker):
@@ -264,7 +265,7 @@ async def test_undo_after_one_note_was_edited_is_partial(sessionmaker):
     a, b = ids["paths"]
     vault.notes[b] = ("lens", vault.notes[b][1] + "Правка.\n")
     assert await _undo(sessionmaker, vault) == (echo_write.PARTIAL, "link")
-    assert "## Связи" not in vault.notes[a][1]
+    assert "[[Beer]]" not in vault.notes[a][1]
     assert "[[Ashby]]" in vault.notes[b][1]
     assert "частично" in lens_ui.undo_reply(echo_write.PARTIAL, "link")
 
@@ -292,3 +293,18 @@ async def test_the_ledger_rows_carry_no_text(sessionmaker):
     (row,) = await rows(sessionmaker)
     assert LINE not in repr(vars(row))
     assert datetime.timedelta(0) <= row.confirmed_at - row.created_at
+
+
+async def test_a_full_bridges_section_writes_nothing_and_keeps_the_gap_open(sessionmaker):
+    """vault-org V2: vaultd's rule refusal `bridges_full` -- no row, the
+    draft failed, the gap still open for another «применить»."""
+    vault = FakeVault()
+    ids = await ready(sessionmaker, vault)
+    before = {path: vault.notes[path][1] for path in ids["paths"]}
+    vault.link_bridges_full = True
+    assert await write(sessionmaker, vault, ids["link"]) == echo_write.BRIDGES_FULL
+    assert await rows(sessionmaker) == []
+    assert (await draft(sessionmaker, ids["link"])).status == "failed"
+    assert await gap_status(sessionmaker, ids["link"]) == "open"
+    assert {path: vault.notes[path][1] for path in ids["paths"]} == before
+    assert vault.link_changesets == {}
