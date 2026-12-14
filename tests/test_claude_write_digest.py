@@ -73,7 +73,7 @@ async def test_write_line_plural(sessionmaker, n, word):
     vault = FakeKnowledgeVault()
     for i in range(n):
         await _write_row(sessionmaker, connection.id, f"v{i}")
-        vault.changesets[f"v{i}"] = [_entry(f"Library/N{i}.md")]
+        vault.changesets[f"v{i}"] = [_entry(f"Shelf/N{i}.md")]
     bot = FakeBot()
     async with sessionmaker() as session:
         await claude_ui.run_library_digest(
@@ -87,7 +87,7 @@ async def test_write_line_created_marker(sessionmaker):
     connection = await _seed(sessionmaker)
     await _write_row(sessionmaker, connection.id, "v1", created=1)
     vault = FakeKnowledgeVault()
-    vault.changesets["v1"] = [_entry("Library/CCRU.md")]
+    vault.changesets["v1"] = [_entry("Shelf/CCRU.md")]
     bot = FakeBot()
     async with sessionmaker() as session:
         await claude_ui.run_library_digest(
@@ -102,7 +102,7 @@ async def test_write_line_renamed_marker(sessionmaker):
     connection = await _seed(sessionmaker)
     await _write_row(sessionmaker, connection.id, "v1", files=2, renamed=1)
     vault = FakeKnowledgeVault()
-    vault.changesets["v1"] = [_entry("Library/New.md"), _entry_absent("Library/Old.md")]
+    vault.changesets["v1"] = [_entry("Shelf/New.md"), _entry_absent("Shelf/Old.md")]
     bot = FakeBot()
     async with sessionmaker() as session:
         await claude_ui.run_library_digest(
@@ -117,7 +117,7 @@ async def test_write_line_more_than_ten_titles(sessionmaker):
     entries = []
     for i in range(12):
         await _write_row(sessionmaker, connection.id, f"v{i}")
-        entries.append((f"v{i}", _entry(f"Library/N{i}.md")))
+        entries.append((f"v{i}", _entry(f"Shelf/N{i}.md")))
     vault = FakeKnowledgeVault()
     for ref, entry in entries:
         vault.changesets[ref] = [entry]
@@ -137,7 +137,7 @@ async def test_write_line_omits_refused_at_zero(sessionmaker):
     connection = await _seed(sessionmaker)
     await _write_row(sessionmaker, connection.id, "v1", created=1, refused=0)
     vault = FakeKnowledgeVault()
-    vault.changesets["v1"] = [_entry("Library/CCRU.md")]
+    vault.changesets["v1"] = [_entry("Shelf/CCRU.md")]
     bot = FakeBot()
     async with sessionmaker() as session:
         await claude_ui.run_library_digest(
@@ -151,7 +151,7 @@ async def test_write_line_includes_refused_when_nonzero(sessionmaker):
     connection = await _seed(sessionmaker)
     await _write_row(sessionmaker, connection.id, "v1", created=1, refused=2)
     vault = FakeKnowledgeVault()
-    vault.changesets["v1"] = [_entry("Library/CCRU.md")]
+    vault.changesets["v1"] = [_entry("Shelf/CCRU.md")]
     bot = FakeBot()
     async with sessionmaker() as session:
         await claude_ui.run_library_digest(
@@ -168,7 +168,7 @@ async def test_write_line_omits_folders_suffix_at_zero(sessionmaker):
     connection = await _seed(sessionmaker)
     await _write_row(sessionmaker, connection.id, "v1", created=1, folders=0)
     vault = FakeKnowledgeVault()
-    vault.changesets["v1"] = [_entry("Library/CCRU.md")]
+    vault.changesets["v1"] = [_entry("Shelf/CCRU.md")]
     bot = FakeBot()
     async with sessionmaker() as session:
         await claude_ui.run_library_digest(
@@ -183,7 +183,7 @@ async def test_write_line_folders_suffix_plural(sessionmaker, n, word):
     connection = await _seed(sessionmaker)
     await _write_row(sessionmaker, connection.id, "v1", created=1, folders=n)
     vault = FakeKnowledgeVault()
-    vault.changesets["v1"] = [_entry("Library/CCRU.md")]
+    vault.changesets["v1"] = [_entry("Shelf/CCRU.md")]
     bot = FakeBot()
     async with sessionmaker() as session:
         await claude_ui.run_library_digest(
@@ -198,8 +198,8 @@ async def test_write_line_sums_folders_across_changesets(sessionmaker):
     await _write_row(sessionmaker, connection.id, "v1", created=1, folders=2)
     await _write_row(sessionmaker, connection.id, "v2", created=1, folders=1, when=NOW + datetime.timedelta(minutes=1))
     vault = FakeKnowledgeVault()
-    vault.changesets["v1"] = [_entry("Library/A.md")]
-    vault.changesets["v2"] = [_entry("Library/B.md")]
+    vault.changesets["v1"] = [_entry("Shelf/A.md")]
+    vault.changesets["v2"] = [_entry("Shelf/B.md")]
     bot = FakeBot()
     async with sessionmaker() as session:
         await claude_ui.run_library_digest(
@@ -246,9 +246,9 @@ async def test_undo_all_callback_undoes_that_days_changesets(sessionmaker):
 
     connection = await _seed(sessionmaker)
     vault = FakeKnowledgeVault()
-    vault.files["Library/New.md"] = "content"
+    vault.files["Shelf/New.md"] = "content"
     await _write_row(sessionmaker, connection.id, "v1")
-    vault.changesets["v1"] = [_Entry("Library/New.md", None, sha("content"))]
+    vault.changesets["v1"] = [_Entry("Shelf/New.md", None, sha("content"))]
     bot = FakeBot()
     await claude_ui.handle_undo_callback(
             sessionmaker, Settings(), bot, FrozenClock(NOW),
@@ -256,7 +256,7 @@ async def test_undo_all_callback_undoes_that_days_changesets(sessionmaker):
             client_factory=lambda _s: vault,
         )
     assert bot.edits[-1][2] == "Откатил за 2026-09-26: 1 файл."
-    assert "Library/New.md" not in vault.files
+    assert "Shelf/New.md" not in vault.files
 
 
 async def test_undo_all_callback_stale_date(sessionmaker):
@@ -277,9 +277,9 @@ async def test_undo_all_callback_stale_epoch(sessionmaker):
 
     connection = await _seed(sessionmaker, epoch="aaaaaa")
     vault = FakeKnowledgeVault()
-    vault.files["Library/New.md"] = "content"
+    vault.files["Shelf/New.md"] = "content"
     await _write_row(sessionmaker, connection.id, "v1")
-    vault.changesets["v1"] = [_Entry("Library/New.md", None, sha("content"))]
+    vault.changesets["v1"] = [_Entry("Shelf/New.md", None, sha("content"))]
     bot = FakeBot()
     await claude_ui.handle_undo_callback(
         sessionmaker, Settings(), bot, FrozenClock(NOW),
@@ -287,17 +287,17 @@ async def test_undo_all_callback_stale_epoch(sessionmaker):
         client_factory=lambda _s: vault,
     )
     assert bot.edits[-1][2] == claude_ui.UNDO_STALE
-    assert "Library/New.md" in vault.files  # untouched
+    assert "Shelf/New.md" in vault.files  # untouched
 
 
 async def test_undo_all_callback_replay_is_stale(sessionmaker):
     connection = await _seed(sessionmaker)
     vault = FakeKnowledgeVault()
-    vault.files["Library/New.md"] = "content"
+    vault.files["Shelf/New.md"] = "content"
     await _write_row(sessionmaker, connection.id, "v1")
     from tests.claude_write_fake import _Entry, sha
 
-    vault.changesets["v1"] = [_Entry("Library/New.md", None, sha("content"))]
+    vault.changesets["v1"] = [_Entry("Shelf/New.md", None, sha("content"))]
     bot = FakeBot()
     kwargs = dict(
         callback_id="cb1", chat_id=CHAT_ID, message_id=1, data="cu:2026-09-26:aaaaaa",
@@ -321,18 +321,18 @@ async def test_web_sink_refused_at_router_layer(sessionmaker):
 
     connection = await _seed(sessionmaker)
     vault = FakeKnowledgeVault()
-    vault.files["Library/New.md"] = "content"
+    vault.files["Shelf/New.md"] = "content"
     from tests.claude_write_fake import _Entry, sha
 
     await _write_row(sessionmaker, connection.id, "v1")
-    vault.changesets["v1"] = [_Entry("Library/New.md", None, sha("content"))]
+    vault.changesets["v1"] = [_Entry("Shelf/New.md", None, sha("content"))]
 
     world = World(sessionmaker, claude_settings())
     world.app["vault_client_factory"] = lambda _s, _v=vault: _v
     world.tg_bot.is_web_sink = True
     await world.press("cu:2026-09-26:aaaaaa")
     assert world.tg_fake.answered[-1].text == "Эта команда доступна только в Telegram."
-    assert "Library/New.md" in vault.files  # nothing was undone
+    assert "Shelf/New.md" in vault.files  # nothing was undone
 
 
 # --- logging: the digest flow is logged, no title/text ------------------
@@ -351,7 +351,7 @@ async def test_digest_flow_is_logged_with_no_title(sessionmaker, caplog):
     secret_title = "Гиперстишн"
     await _write_row(sessionmaker, connection.id, "v1", created=1)
     vault = FakeKnowledgeVault()
-    vault.changesets["v1"] = [_entry(f"Library/{secret_title}.md")]
+    vault.changesets["v1"] = [_entry(f"Shelf/{secret_title}.md")]
     bot = FakeBot()
 
     async with sessionmaker() as session:

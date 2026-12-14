@@ -19,11 +19,15 @@ from dataclasses import dataclass, field
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+import yaml
+
 from app.vault import errors
+from app.vault import frontmatter
 from app.vault.client import (
     ChangeEntry,
     ChangeFile,
     KnowledgeContent,
+    PropertiesResult,
     PutResult,
     RenameResult,
     Tree,
@@ -97,6 +101,36 @@ class FakeKnowledgeVault:
         self.files[path] = content
         self.changesets.setdefault(changeset, []).append(_Entry(path, pre_image, new_sha))
         return PutResult(sha256=new_sha, folders_created=self.next_folders_created)
+
+    async def patch_knowledge_properties(
+        self, path: str, base_hash: str, values: dict, changeset: str
+    ) -> PropertiesResult:
+        """Not vaultd's line-level rewrite (vaultd/tests covers that): a
+        re-dumped block, the body after it kept as is, which is all the
+        bot's tests look at."""
+        self.calls.append(("PATCH", path))
+        self._check_down()
+        if path in self.refuse:
+            raise VaultError(errors.REFUSED)
+        current = self.files.get(path)
+        if current is None:
+            raise VaultError(errors.NOT_FOUND)
+        if sha(current) != base_hash:
+            raise VaultError(errors.CONFLICT)
+        parts = frontmatter.split(current)
+        props = (frontmatter.load(current) or {}) if parts is not None else {}
+        body = parts.body if parts is not None else current
+        for key, value in values.items():
+            if value is None:
+                props.pop(key, None)
+            else:
+                props[key] = value
+        block = "---\n" + yaml.safe_dump(props, sort_keys=False, allow_unicode=True) + "---\n"
+        content = block + body
+        new_sha = sha(content)
+        self.files[path] = content
+        self.changesets.setdefault(changeset, []).append(_Entry(path, current, new_sha))
+        return PropertiesResult(sha256=new_sha, frontmatter_bytes=len(block.encode("utf-8")))
 
     async def rename_knowledge(self, path: str, new_path: str, if_sha256: str, changeset: str) -> RenameResult:
         self.calls.append(("RENAME", path))
@@ -195,6 +229,18 @@ async def _make_app(vault: FakeKnowledgeVault) -> web.Application:
             return web.json_response({"error": exc.code}, status=_status(exc.code))
         return web.json_response({"sha256": result.sha256, "folders_created": result.folders_created})
 
+    async def patch_properties(request: web.Request) -> web.Response:
+        body = await request.json()
+        try:
+            result = await vault.patch_knowledge_properties(
+                body["path"], body["base_hash"], body["set"], body["changeset"]
+            )
+        except VaultError as exc:
+            if exc.code == errors.REFUSED:
+                return web.Response(status=403)
+            return web.json_response({"error": exc.code}, status=_status(exc.code))
+        return web.json_response({"sha256": result.sha256, "frontmatter_bytes": result.frontmatter_bytes})
+
     async def rename_knowledge(request: web.Request) -> web.Response:
         body = await request.json()
         try:
@@ -253,6 +299,7 @@ async def _make_app(vault: FakeKnowledgeVault) -> web.Application:
     app.router.add_get("/v1/knowledge", get_knowledge)
     app.router.add_put("/v1/knowledge", put_knowledge)
     app.router.add_post("/v1/knowledge/rename", rename_knowledge)
+    app.router.add_patch("/v1/knowledge/note/properties", patch_properties)
     app.router.add_get("/v1/knowledge/tree", knowledge_tree)
     app.router.add_get("/v1/changes", list_changes)
     app.router.add_post("/v1/undo", undo)

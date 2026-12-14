@@ -12,7 +12,11 @@ undo` both read.
 either a success payload or raises `Refused(code)`; `code` is a short
 reason for the log line only (`app/web/mcp_core.py` turns every
 `Refused` into the fixed `WRITE_REFUSED_TEXT`, never this code, never a
-path). The two exceptions that are *not* `WRITE_REFUSED_TEXT` -- the
+path). The one carve-out is the vault's own rules
+(anchor-vault-org-plan.md section 6.2, app/core/note_checks.py's
+RULE_CODES: `no_domain`, `domain_list`, `raw_folder`), whose codes are
+not secret: `mcp_core.RULE_REFUSAL_TEXTS` names the rule, still with no
+path and no content. The two exceptions that are *not* `WRITE_REFUSED_TEXT` -- the
 write switch being off, and no connection at all -- are handled by the
 caller before these functions are ever reached (they need their own,
 different, non-secret text per plan section 3).
@@ -32,6 +36,7 @@ plan section 9). Only `app/web/mcp_core.py` calls into this module.
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 import secrets
 
@@ -43,6 +48,7 @@ from app.core import clock as clock_module
 from app.core.clock import Clock
 from app.core import note_checks
 from app.db.models import ClaudeChangeset, UserState
+from app.vault import frontmatter
 from app.vault.client import ChangeEntry, VaultClient
 from app.vault.errors import VaultError
 
@@ -272,7 +278,7 @@ def _map_vault_error(exc: VaultError) -> str:
     )
 
 
-# --- the four content-touching tools ---------------------------------------
+# --- the content-touching tools --------------------------------------------
 
 
 async def update_note(
@@ -294,6 +300,9 @@ async def update_note(
         await _check_day_caps(session, clock, connection_id, caps, new_bytes=len(body_bytes), is_create=False)
         if row.files >= caps.files_per_changeset:
             raise Refused("cap_files")
+        # The vault's rules come after the bot's own safety checks, so a
+        # rule text never stands in for a safety refusal (note_checks.py).
+        note_checks.check_note_rules(path, new_body)
         try:
             result = await client.put_knowledge(path, new_body, base_hash, row.vault_ref)
         except VaultError as exc:
@@ -334,6 +343,7 @@ async def create_note(
         if row.folders >= caps.folders_per_changeset:
             raise Refused("cap_folders")
         await _check_day_folder_cap(session, clock, connection_id, caps)
+        note_checks.check_note_rules(path, body)
         try:
             result = await client.put_knowledge(path, body, None, row.vault_ref)
         except VaultError as exc:
@@ -349,6 +359,85 @@ async def create_note(
     row.last_write_at = clock.now_utc()
     await session.commit()
     _log("create_note", connection_id, outcome="ok", bytes_=len(body_bytes))
+    return {"path": path, "hash": result.sha256, "changeset_id": row.id}
+
+
+# vaultd's provenance stamp, `anchor_edited_by: claude` and
+# `anchor_edited_at: "<UTC ISO>"`, with room to spare.
+_STAMP_BYTES = 80
+
+
+def _properties_bytes_bound(current: str, values: dict) -> int:
+    """An upper bound on the size of the frontmatter block a property
+    patch will write, checked against the day's byte cap before the
+    write; the ledger then records vaultd's exact count. The current
+    block, plus every new value as a quoted YAML line or item, plus the
+    stamp, never more than the frontmatter cap (a bigger block would
+    not parse, and vaultd refuses it)."""
+    parts = frontmatter.split(current)
+    size = 2 * len(frontmatter.FENCE + "\r\n")
+    if parts is not None:
+        size += len(parts.yaml_text.encode("utf-8"))
+    for key, value in values.items():
+        if value is None:
+            continue
+        size += len(key) + 5
+        items = value if isinstance(value, list) else [value]
+        size += sum(len(json.dumps(item, ensure_ascii=False).encode("utf-8")) + 6 for item in items)
+    return min(size + _STAMP_BYTES, frontmatter.FRONTMATTER_MAX_BYTES)
+
+
+async def set_properties(
+    session: AsyncSession,
+    clock: Clock,
+    client: VaultClient,
+    connection_id: int,
+    path: str,
+    values: object,
+    base_hash: str,
+) -> dict:
+    """Set or remove a few properties of one note (vault-org plan
+    section 5): the same checks, CAS, provenance, undo and caps as
+    `update_note`, one file in the changeset, but only the frontmatter
+    block is rewritten (by vaultd) and only its new size counts against
+    the byte cap. Safety checks (shape, content, caps, CAS) come before
+    the vault's rules. The note is read first, so the domain rule
+    (note_checks.check_library_domain) is judged on the properties it
+    will actually have; CAS on that read and on vaultd's write makes
+    the two the same note."""
+    caps = await limits.effective(session, clock)
+    row = await _open_changeset(session, clock, connection_id, caps)
+    try:
+        checked = note_checks.check_properties(values)
+        _check_content(note_checks.property_text(checked))
+        if row.files >= caps.files_per_changeset:
+            raise Refused("cap_files")
+        try:
+            current = await client.get_knowledge(path)
+        except VaultError as exc:
+            raise Refused(_map_vault_error(exc)) from exc
+        if current.sha256 != base_hash:
+            raise Refused("vaultd_conflict")
+        resulting = note_checks.merged_properties(note_checks.note_properties(current.content), checked)
+        bound = _properties_bytes_bound(current.content, checked)
+        await _check_day_caps(session, clock, connection_id, caps, new_bytes=bound, is_create=False)
+        # The vault's rules last, after every safety check the bot can
+        # make itself (note_checks.py).
+        note_checks.check_raw_folder(path)
+        note_checks.check_library_domain(path, resulting)
+        try:
+            result = await client.patch_knowledge_properties(path, base_hash, checked, row.vault_ref)
+        except VaultError as exc:
+            raise Refused(_map_vault_error(exc)) from exc
+    except Refused as exc:
+        await _bump_refused(session, row)
+        _log("set_properties", connection_id, outcome="refused", reason=exc.code)
+        raise
+    row.files += 1
+    row.bytes += result.frontmatter_bytes
+    row.last_write_at = clock.now_utc()
+    await session.commit()
+    _log("set_properties", connection_id, outcome="ok", bytes_=result.frontmatter_bytes)
     return {"path": path, "hash": result.sha256, "changeset_id": row.id}
 
 

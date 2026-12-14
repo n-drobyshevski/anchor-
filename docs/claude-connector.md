@@ -87,6 +87,11 @@ new connection.
     Claude can see the vault's structure before writing; each note
     carries its class, `knowledge` or `lens` (L1);
   - `update_note` rewrites a note;
+  - `set_properties` sets or removes a few properties (`domain`,
+    `domain2`, `tags`, `aliases`, `summary`, `author`, `extends`,
+    `opposes`, `answers`) without touching the text; never `anchor` or
+    the `anchor_edited_*` stamp. Only the frontmatter block changes, and
+    only its size counts against the byte cap (vault-org plan §5);
   - `create_note` adds a note in a knowledge folder -- `folder` may be
     a nested path, and a subfolder that does not yet exist is created
     automatically, inside a knowledge folder only, at most 4 levels
@@ -131,7 +136,16 @@ new connection.
     vaultd keeps its own copy. The bot updates it on every change and
     checks it on every vault sync pass, so the two cannot stay apart.
 
-  Every refusal says only «Запись отклонена.».
+  - the vault's own rules (vault-org plan §6.2): a note under
+    `Library/` needs one `domain` of philosophy, mind, technics,
+    politics, art, religion, never a list in `domain` or `domain2`
+    (notes tagged `moc` or `catalog`, and Vault Policy, are exempt), and
+    nothing is written under `Videos/`.
+
+  Every refusal says only «Запись отклонена.», except a broken vault
+  rule, which names the rule and nothing else: «Запись отклонена: нужен
+  domain, …», «…: domain и domain2 пишутся строкой, не списком.» or
+  «…: Videos только для чтения.».
 - **What you see:** each file Claude touched carries
   `anchor_edited_by: claude` and `anchor_edited_at`. One daily message
   lists the changed notes, «Claude за сутки изменил N заметок: …», with

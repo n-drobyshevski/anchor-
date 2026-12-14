@@ -222,6 +222,17 @@ class PutResult:
 
 
 @dataclass(frozen=True)
+class PropertiesResult:
+    """`PATCH /v1/knowledge/note/properties`'s body (vault-org plan
+    section 5): the new hash, and the size in bytes of the note's new
+    frontmatter block -- what a property patch counts against the
+    bot's byte cap, never the whole note."""
+
+    sha256: str
+    frontmatter_bytes: int
+
+
+@dataclass(frozen=True)
 class RenameResult:
     path: str
     sha256: str
@@ -996,6 +1007,23 @@ class VaultClient:
             and folders_created >= 0
         )
         return PutResult(sha256=sha, folders_created=folders_created)
+
+    async def patch_knowledge_properties(
+        self, path: str, base_hash: str, values: dict, changeset: str
+    ) -> PropertiesResult:
+        """Set (or, with None, remove) a few properties of one knowledge
+        or lens note; vaultd rewrites the frontmatter block only. The
+        path rides in the JSON body, never the query. CONFLICT (412)
+        when the note changed since `base_hash`; NOT_FOUND for a missing
+        note; REFUSED for every other refusal."""
+        data = await self._request(
+            "PATCH",
+            "/v1/knowledge/note/properties",
+            body={"path": path, "base_hash": base_hash, "set": values, "changeset": changeset},
+        )
+        sha, size = data.get("sha256"), data.get("frontmatter_bytes")
+        _require(isinstance(sha, str))
+        return PropertiesResult(sha256=sha, frontmatter_bytes=_count(size))
 
     async def rename_knowledge(
         self, path: str, new_path: str, if_sha256: str, changeset: str
