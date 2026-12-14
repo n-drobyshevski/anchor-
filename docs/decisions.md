@@ -3086,7 +3086,9 @@ a lens note. The L4 spec settled the details; you amended two of them.
   `app/core/echo_write.py` is the only code that writes or undoes
   anything in the vault for Echo (an AST test pins it, and that it
   writes no memory). It renders one note holding every visible pending
-  card (frontmatter exactly `anchor: knowledge`, `source_urls`, `gap`;
+  card (frontmatter exactly `anchor: knowledge`, `source_urls`, `gap`,
+  plus, from vault-org V4, `domain`, `domain2` and `tags`: see "Vault
+  organisation: Echo's inbox notes carry domain and type" below;
   the line «Исследование Echo; это не линза.»; `[[links]]` to the
   gap's lens notes; per card its text, verbatim quote and URL, all
   escaped as inert text), screens it, records an `echo_changeset` row

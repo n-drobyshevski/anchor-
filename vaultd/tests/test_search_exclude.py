@@ -61,6 +61,29 @@ def test_an_entry_outside_knowledge_is_invalid() -> None:
     assert classes.parse_settings(data) is classes.SETTINGS_INVALID
 
 
+_PLAN_LENS = "lens_folders: [Library/Concepts, Library/People]\nlens_person_folders: [Library/People]\n"
+
+
+def test_the_plan_layout_takes_search_exclude_without_widening_knowledge() -> None:
+    """The owner's manual step (plan section 1.1's layout: lens folders
+    under `Library/`, `Videos` its own knowledge entry) is to add only
+    `search_exclude: [Videos]`. Widening `knowledge_folders` to
+    `Library` instead would cover the lens folders and invalidate the
+    file, which hides every note; the docs say to leave it as it is."""
+    base = f"---\nanchor: settings\nknowledge_folders: [Library/Resources, Videos]\n{_PLAN_LENS}"
+    rules = classes.parse_settings(f"{base}search_exclude: [Videos]\n---\n".encode())
+    assert rules.state == "ok"
+    assert not classes.searchable("Videos/Talk.md", rules)
+    assert classes.searchable("Library/Resources/Hub.md", rules)
+    assert classes._folder_class("Library/Concepts/Idea.md", rules) == "lens"
+    assert classes._folder_class("Videos/Talk.md", rules) == "knowledge"
+    widened = f"---\nanchor: settings\nknowledge_folders: [Library, Videos]\n{_PLAN_LENS}search_exclude: [Videos]\n---\n"
+    assert classes.parse_settings(widened.encode()) is classes.SETTINGS_INVALID
+    # Without `Videos` among the knowledge entries the key alone is invalid too.
+    narrow = f"---\nanchor: settings\nknowledge_folders: [Library/Resources]\n{_PLAN_LENS}search_exclude: [Videos]\n---\n"
+    assert classes.parse_settings(narrow.encode()) is classes.SETTINGS_INVALID
+
+
 def test_searchable_matches_folders_exactly() -> None:
     rules = classes.parse_settings(settings().encode())
     assert not classes.searchable("Videos/Talk.md", rules)

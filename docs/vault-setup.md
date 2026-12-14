@@ -210,9 +210,13 @@ List it under `search_exclude` (for example `search_exclude: [Videos]`,
 with `Videos` also under `knowledge_folders`): its notes stay knowledge,
 indexed and readable by path (`get_note`), and only `search_library`
 leaves them out. Each entry must be inside (or equal to) a
-`knowledge_folders` entry, or the settings file is invalid. Update the
-vault service before you add the key: an older one does not know it and
-treats the file as broken.
+`knowledge_folders` entry, or the settings file is invalid. Add only
+the `search_exclude` line and leave `knowledge_folders` as it is:
+widening it (say, `Library` instead of the folders beside your lens
+folders) would cover a lens folder, which also makes the file invalid.
+Update the vault service before you add the key: an older one does not
+know it and treats the file as broken. A broken file hides every note,
+and the next sync then drops them from the index until it is fixed.
 
 **A broken `Anchor/settings.md` hides every note** until it is fixed:
 invalid YAML, an unknown or misspelled key, a list that is not a list,
