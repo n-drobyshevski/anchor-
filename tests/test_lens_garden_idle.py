@@ -482,7 +482,7 @@ def test_validate_caps_text_and_collapses_newlines():
 
 def test_validate_keeps_ten_and_counts_the_rest():
     gaps = [
-        _gap(kind="missing_note", note_ids=(5,), title=f"Новая заметка {i}") for i in range(13)
+        _gap(kind="missing_note", note_ids=(5, 1), title=f"Новая заметка {i}") for i in range(13)
     ]
     plan = lens_garden.validate({"clusters": [], "gaps": gaps}, _prepared())
     assert len(plan.gaps) == lens_garden.MAX_GAPS == 10
