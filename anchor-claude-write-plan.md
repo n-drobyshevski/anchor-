@@ -102,7 +102,7 @@ The bot passes writes through, and vaultd decides. Whatever the bot's code does,
 
 **Rename and backlinks.** `rename_note` goes through these checks:
 - **Source and destination:** the source must pass 1–4 above. The destination must be a free `.md` name in an existing knowledge folder.
-- **Finding the links:** vaultd resolves links the way Obsidian does, by basename: `[[old]]`, `[[old|label]]`, `[[old#heading]]` and `![[old]]`.
+- **Finding the links:** vaultd resolves links the way Obsidian does, by basename: `[[old]]`, `[[old|label]]`, `[[old#heading]]` and `![[old]]`. Added later: Markdown links to `old.md` too, and a count of the Canvas and Base files left naming the old note (docs/decisions.md, "Links: what a rename follows").
 - **Refusals:** the rename is refused if the old basename is ambiguous (two notes share it), if **any** note outside knowledge links to it (a personal note is never read back to Claude and never written), or if the files touched would exceed the per-changeset cap (§6.4).
 - **Recording:** the rename, and every rewritten backlink, are recorded in one changeset, so one undo restores all of them.
 - vaultd reads non-knowledge notes only to answer "does it link here", inside the process. Their content never leaves vaultd.

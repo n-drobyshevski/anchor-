@@ -222,10 +222,13 @@ class ChangeEntry:
 class PutResult:
     """`PUT /v1/knowledge`'s body (rev. 3 adds `folders_created`): the
     new hash, and how many folders vaultd created on the way there
-    (`app/web/claude_write.py` sums this into `claude_changeset.folders`)."""
+    (`app/web/claude_write.py` sums this into `claude_changeset.folders`).
+    `unresolved_links` are the links this write added that lead to no
+    knowledge or lens note, or None from a vaultd that does not check."""
 
     sha256: str
     folders_created: int
+    unresolved_links: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -233,10 +236,12 @@ class PropertiesResult:
     """`PATCH /v1/knowledge/note/properties`'s body (vault-org plan
     section 5): the new hash, and the size in bytes of the note's new
     frontmatter block -- what a property patch counts against the
-    bot's byte cap, never the whole note."""
+    bot's byte cap, never the whole note. `unresolved_links` as in
+    `PutResult`."""
 
     sha256: str
     frontmatter_bytes: int
+    unresolved_links: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -250,6 +255,9 @@ class RenameResult:
     # vaultd's own response rather than recomputed here).
     folders_created: int
     files_moved: int
+    # Canvas and Base files still naming the old note, which vaultd
+    # counts but never rewrites. None from a vaultd that does not count.
+    stale_references: int | None = None
 
 
 @dataclass(frozen=True)
@@ -688,6 +696,11 @@ def _strings(value: Any) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _unresolved_links(data: dict) -> tuple[str, ...] | None:
+    value = data.get("unresolved_links")
+    return None if value is None else _strings(value)
+
+
 def _domain(item: dict, key: str) -> str | None:
     value = item.get(key)
     _require(value is None or (isinstance(value, str) and value in DOMAINS))
@@ -1024,7 +1037,9 @@ class VaultClient:
             and not isinstance(folders_created, bool)
             and folders_created >= 0
         )
-        return PutResult(sha256=sha, folders_created=folders_created)
+        return PutResult(
+            sha256=sha, folders_created=folders_created, unresolved_links=_unresolved_links(data)
+        )
 
     async def patch_knowledge_properties(
         self, path: str, base_hash: str, values: dict, changeset: str
@@ -1041,7 +1056,9 @@ class VaultClient:
         )
         sha, size = data.get("sha256"), data.get("frontmatter_bytes")
         _require(isinstance(sha, str))
-        return PropertiesResult(sha256=sha, frontmatter_bytes=_count(size))
+        return PropertiesResult(
+            sha256=sha, frontmatter_bytes=_count(size), unresolved_links=_unresolved_links(data)
+        )
 
     async def rename_knowledge(
         self, path: str, new_path: str, if_sha256: str, changeset: str
@@ -1061,12 +1078,14 @@ class VaultClient:
             and folders_created >= 0
         )
         _require(isinstance(files_moved, int) and not isinstance(files_moved, bool) and files_moved >= 0)
+        stale = data.get("stale_references")
         return RenameResult(
             path=data.get("path", new_path),
             sha256=new_sha,
             relinked=relinked,
             folders_created=folders_created,
             files_moved=files_moved,
+            stale_references=None if stale is None else _count(stale),
         )
 
     async def knowledge_tree(self) -> Tree:

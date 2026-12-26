@@ -617,3 +617,46 @@ async def test_write_and_undo_flows_are_logged_with_no_path_or_title(sessionmake
         assert secret_path not in rendered, (record.name, record.getMessage())
         assert secret_title not in rendered, (record.name, record.getMessage())
         assert "тайное содержимое" not in rendered, (record.name, record.getMessage())
+
+
+# --- what a write says about links -------------------------------------
+
+
+async def _write_with_every_tool(sessionmaker, links, stale) -> dict[str, dict]:
+    world, vault = await _world(sessionmaker)
+    vault.next_unresolved_links, vault.next_stale_references = links, stale
+    async with TestClient(TestServer(world.app)) as client:
+        token = (await _connect_and_open(world, client))["access_token"]
+        out = {}
+        out["create_note"] = await _tool_payload(
+            world, client, token, "create_note", {"folder": "Shelf", "title": "A", "body": "[[Нигде]]"}
+        )
+        for name, args in (
+            ("update_note", {"path": "Shelf/A.md", "new_body": "[[Нигде]] 2"}),
+            ("set_properties", {"path": "Shelf/A.md", "set": {"author": "[[Нигде]]"}}),
+            ("rename_note", {"path": "Shelf/A.md", "new_path": "Shelf/B.md"}),
+        ):
+            args["base_hash"] = list(out.values())[-1]["hash"]
+            out[name] = await _tool_payload(world, client, token, name, args)
+    return out
+
+
+async def test_writes_report_unresolved_links_and_stale_references(sessionmaker, caplog):
+    out = await _write_with_every_tool(sessionmaker, ("Нигде",), 3)
+    for name in ("create_note", "update_note", "set_properties"):
+        assert out[name]["unresolved_links"] == ["Нигде"], name
+    assert out["rename_note"]["stale_references"] == 3
+    assert "Нигде" not in caplog.text
+
+
+async def test_an_older_vaultd_leaves_the_link_answers_out(sessionmaker):
+    """Not `[]`: that would claim every link was found."""
+    out = await _write_with_every_tool(sessionmaker, None, None)
+    for payload in out.values():
+        assert "unresolved_links" not in payload and "stale_references" not in payload
+
+
+async def test_the_descriptions_explain_the_link_answers():
+    for name in ("create_note", "update_note", "set_properties"):
+        assert "`unresolved_links`" in mcp_core.TOOLS[name]["description"], name
+    assert "`stale_references`" in mcp_core.TOOLS["rename_note"]["description"]

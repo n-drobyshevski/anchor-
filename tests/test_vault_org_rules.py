@@ -786,6 +786,22 @@ def test_the_added_guidance_stays_under_900_characters():
     assert mcp_core.TOOLS["update_note"]["description"].endswith(mcp_core.UPDATE_NOTE_RULES)
 
 
+def test_the_instructions_fit_what_clients_keep():
+    """Claude Code cuts a server's instructions at 2 KB, and the vault's
+    rules come last."""
+    assert len(mcp_claude.INSTRUCTIONS.encode()) < 2000
+    for name in mcp_core.WRITE_TOOLS:
+        assert len(mcp_core.TOOLS[name]["description"].encode()) < 2000, name
+
+
+def test_the_instructions_teach_obsidian_syntax():
+    text = mcp_claude.OBSIDIAN_SYNTAX_INSTRUCTIONS
+    assert text in mcp_claude.INSTRUCTIONS
+    assert text not in mcp_core.SERVER_INSTRUCTIONS  # Grok never writes
+    for example in ("[[Note|other wording]]", "[[Note\\|wording]]", "[[Note#Heading]]", "[[Note#^id]]", "> [!note]"):
+        assert example in text
+
+
 def test_the_guidance_covers_the_five_points():
     text = mcp_claude.VAULT_RULES_INSTRUCTIONS
     for domain in note_checks.DOMAINS:

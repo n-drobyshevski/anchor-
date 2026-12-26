@@ -49,7 +49,7 @@ from app.core.clock import Clock
 from app.core import note_checks
 from app.db.models import ClaudeChangeset, UserState
 from app.vault import frontmatter
-from app.vault.client import ChangeEntry, VaultClient
+from app.vault.client import ChangeEntry, PropertiesResult, PutResult, VaultClient
 from app.vault.errors import VaultError
 
 logger = logging.getLogger(__name__)
@@ -281,6 +281,17 @@ def _map_vault_error(exc: VaultError) -> str:
 # --- the content-touching tools --------------------------------------------
 
 
+def _written(path: str, row: ClaudeChangeset, result: PutResult | PropertiesResult) -> dict:
+    """What a content write answers. The links are the ones Claude just
+    sent, so listing them tells it nothing about the vault but that no
+    note it may see has that name; an older vaultd sends none, and then
+    the key is left out rather than claiming every link was found."""
+    payload = {"path": path, "hash": result.sha256, "changeset_id": row.id}
+    if result.unresolved_links is not None:
+        payload["unresolved_links"] = list(result.unresolved_links)
+    return payload
+
+
 async def update_note(
     session: AsyncSession,
     clock: Clock,
@@ -316,7 +327,7 @@ async def update_note(
     row.last_write_at = clock.now_utc()
     await session.commit()
     _log("update_note", connection_id, outcome="ok", bytes_=len(body_bytes))
-    return {"path": path, "hash": result.sha256, "changeset_id": row.id}
+    return _written(path, row, result)
 
 
 async def create_note(
@@ -359,7 +370,7 @@ async def create_note(
     row.last_write_at = clock.now_utc()
     await session.commit()
     _log("create_note", connection_id, outcome="ok", bytes_=len(body_bytes))
-    return {"path": path, "hash": result.sha256, "changeset_id": row.id}
+    return _written(path, row, result)
 
 
 # vaultd's provenance stamp, `anchor_edited_by: claude` and
@@ -438,7 +449,7 @@ async def set_properties(
     row.last_write_at = clock.now_utc()
     await session.commit()
     _log("set_properties", connection_id, outcome="ok", bytes_=result.frontmatter_bytes)
-    return {"path": path, "hash": result.sha256, "changeset_id": row.id}
+    return _written(path, row, result)
 
 
 async def rename_note(
@@ -496,7 +507,10 @@ async def rename_note(
     row.last_write_at = clock.now_utc()
     await session.commit()
     _log("rename_note", connection_id, outcome="ok")
-    return {"path": result.path, "hash": result.sha256, "changeset_id": row.id, "relinked": result.relinked}
+    payload = {"path": result.path, "hash": result.sha256, "changeset_id": row.id, "relinked": result.relinked}
+    if result.stale_references is not None:
+        payload["stale_references"] = result.stale_references
+    return payload
 
 
 # --- read-only, still behind the write switch -------------------------------

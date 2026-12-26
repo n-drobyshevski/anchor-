@@ -5754,3 +5754,46 @@ this ships: deploy vaultd and the bot together, then switch them on.
 all, or «Мостики» fills up so often that the refusal blocks most
 cross-domain suggestions (then the garden, which already avoids full
 «Мостики», is proposing against stale counts).
+
+## Links: what a rename follows, and what a write says about them
+
+Prompted by a comparison with Obsidian's own agent skills
+(github.com/obsidianmd/obsidian-skills, November 2026). Those skills are
+not used here: two of them drive the Obsidian app and `ob` directly,
+which CLAUDE.md forbids. The comparison showed three gaps in Claude's
+write tools.
+
+- **A rename missed links.** It followed `[[wikilinks]]` in `.md` files
+  only. Now `links.rewrite` also retargets Markdown links whose
+  destination ends in `.md`, the form Obsidian writes when wikilinks are
+  off. A link that named a folder gets the note's new path from the
+  vault's root; a bare one stays bare. So a personal note with a Markdown
+  link now refuses a rename, as one with a wikilink always has.
+  Not covered: relative Markdown links (`../X.md`) inside the moved note
+  itself, which Obsidian writes only when set to.
+- **Canvas and Base files are counted, not rewritten.** The write plan
+  (section 2) keeps vaultd's knowledge writes to `.md`. The rename
+  answers `stale_references`, a number over the whole vault with no name
+  or path, the same rule as the graph's `outside` edges. A Base is read
+  as text, so one that only shows the old name as a heading counts too.
+- **A write says which of its links lead nowhere.** vaultd answers
+  `unresolved_links` to a create, an update and a property patch. It
+  never refuses a write: a link to a note not written yet is normal in
+  Obsidian. A link to a note Claude may not see is listed exactly like a
+  link to nothing, so the answer is no test for whether a personal note
+  exists. An update reports only the links it adds; otherwise a link the
+  user wrote to a personal note would read as broken and invite Claude
+  to remove it.
+
+The graph still reads wikilinks only, so a Markdown link moves with a
+rename but is no edge. The server instructions gained a paragraph on
+Obsidian syntax (`OBSIDIAN_SYNTAX_INSTRUCTIONS`), and a test keeps the
+whole text under 2,000 characters.
+
+vaultd and the bot can be deployed in either order: the bot leaves an
+answer out when vaultd does not send it.
+
+**Wrong if:** Claude starts deleting links because they are listed as
+unresolved, or the user keeps many Canvas files and has to repair them
+after most renames (then vaultd should rewrite a canvas's `file` paths,
+with undo, and the write plan's section 2 changes).

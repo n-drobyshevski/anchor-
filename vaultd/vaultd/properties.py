@@ -50,7 +50,7 @@ from typing import Callable
 
 import yaml
 
-from vaultd import classes, frontmatter, provenance
+from vaultd import classes, frontmatter, graph, provenance
 from vaultd.knowledge import Refused, _editable, _now_iso, _read_at, candidate_path_reason, check_new_content
 from vaultd.store import Conflict, Missing, Store, sha256
 
@@ -271,9 +271,10 @@ def perform_set_properties(
     if_sha256: str,
     *,
     now: Callable[[], str] = _now_iso,
-) -> tuple[str, bytes, int]:
+) -> tuple[str, bytes, int, list[str]]:
     """Validate and write one property patch. Returns (new_sha256,
-    pre_image, frontmatter_bytes). Runs under the caller's lock."""
+    pre_image, frontmatter_bytes, the new links that lead to no
+    knowledge or lens note). Runs under the caller's lock."""
     values = validate_set(raw_values)
     path_reason = candidate_path_reason(rel)
     if path_reason is not None:
@@ -306,5 +307,6 @@ def perform_set_properties(
         raise Refused("bad_frontmatter")  # never happens: the body is carried over as is
     located = provenance._locate_fence(stamped)  # noqa: SLF001
     fm_bytes = located[2] if located is not None else len(stamped)
+    unresolved = graph.unresolved_links(root, rel, new_data, current, rules)
     new_sha = store.put_unchecked(rel, stamped, if_sha256)
-    return new_sha, current, fm_bytes
+    return new_sha, current, fm_bytes, unresolved

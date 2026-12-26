@@ -96,11 +96,17 @@ new connection.
     a nested path, and a subfolder that does not yet exist is created
     automatically, inside a knowledge folder only, at most 4 levels
     deep;
-  - `rename_note` moves a note and rewrites its `[[links]]` in other
-    knowledge notes; moves have their own budget, separate from
-    creating or editing notes;
+  - `rename_note` moves a note and rewrites its `[[links]]` and
+    Markdown links (`[text](Note.md)`) in other knowledge notes; moves
+    have their own budget, separate from creating or editing notes. It
+    also says how many Canvas and Base files still name the old note:
+    those are never written, so fix them in Obsidian;
   - `get_note` reads one note;
   - `list_changes` shows recent batches.
+
+  After a create, an edit or a property change, Claude is told which
+  links it added match no knowledge or lens note. A link to a personal
+  note is listed the same way as a link to nothing.
 
   It cannot delete. While writing is on, `search_library` results also
   carry each note's path and hash, so Claude can name what it edits.

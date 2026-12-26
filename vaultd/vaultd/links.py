@@ -12,6 +12,19 @@ resolution (a relative link from a different subtree, or a link that
 already carries an unambiguous path, is matched on basename alone, and
 the folder prefix is dropped when the link is rewritten).
 
+**Markdown links, for a rename only.** Obsidian also writes internal
+links as `[label](Old.md)`, spaces as `%20` or the whole destination in
+`<...>`, when the vault's "Use [[Wikilinks]]" is off or a note was
+pasted in. `rewrite` retargets those too; `targets`, and so the graph,
+still reads wikilinks only. Only a destination ending in `.md` counts
+(what Obsidian itself writes), and one with a URL scheme never does. A
+destination that named a folder gets the note's new path from the
+vault's root, a bare one the new bare name.
+
+**Canvas and Base files** are never written. `stale_references` counts
+those that a rename leaves naming the old note, so whoever asked for it
+can be told to fix them by hand.
+
 This module never returns a personal note's content to a caller; it is
 used inside vaultd's rename planning (knowledge.py), which reads every
 note's bytes solely to search for links and to compute its class, and
@@ -21,12 +34,14 @@ out of knowledge and lens notes. Both stay in process.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
 import unicodedata
 from pathlib import Path
-from typing import Iterator
+from typing import Collection, Iterator
+from urllib.parse import unquote
 
 from vaultd import classes
 
@@ -36,6 +51,20 @@ _FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 # label (if any) always last. The interior is parsed by hand below so that
 # a `#` or `|` inside a heading/label round-trips untouched.
 _LINK_RE = re.compile(r"(?P<bang>!)?\[\[(?P<inner>[^\[\]]+)\]\]")
+
+# The `](destination "title")` half of a Markdown link or embed; the label
+# before it is never touched, so it is not parsed. A bare destination may
+# hold balanced parentheses, one level deep.
+_MD_LINK_RE = re.compile(
+    r"(?P<open>\]\([ \t]*)"
+    r"(?P<dest><[^<>\n]*>|[^\s<>()]+(?:\([^\s<>()]*\)[^\s<>()]*)*)"
+    r"(?P<close>(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'))?[ \t]*\))"
+)
+_URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:|//")
+# What would end or change a destination if written raw. Everything else,
+# Cyrillic included, stays readable, the way Obsidian writes it.
+_MD_ESCAPE_RE = re.compile(r"[\s%()<>#?\\]")
+_MD_ANGLE_ESCAPE_RE = re.compile(r"[%<>#?\\\n]")
 
 
 def basename(rel: str) -> str:
@@ -104,8 +133,32 @@ def same_basename(a: str, b: str) -> bool:
     return unicodedata.normalize("NFC", a).casefold() == unicodedata.normalize("NFC", b).casefold()
 
 
-def rewrite(data: bytes, old_basename: str, new_basename: str) -> tuple[str, int]:
-    """Retarget every wikilink to `old_basename`, preserving `|label` and `#heading`.
+def _percent(match: re.Match) -> str:
+    return "".join(f"%{byte:02X}" for byte in match.group(0).encode("utf-8"))
+
+
+def _rewrite_md_dest(dest: str, old_basename: str, new_rel: str) -> str | None:
+    """A Markdown link's destination, retargeted to `new_rel`; None if it
+    does not name `old_basename`."""
+    angle = dest.startswith("<")
+    inner = dest[1:-1] if angle else dest
+    path, hash_, heading = inner.partition("#")
+    if _URL_SCHEME_RE.match(path):
+        return None
+    decoded = unquote(path).strip()
+    if not decoded.casefold().endswith(".md") or not same_basename(basename(decoded[:-3]), old_basename):
+        return None
+    target = new_rel if "/" in decoded else new_rel.rsplit("/", 1)[-1]
+    escaped = (_MD_ANGLE_ESCAPE_RE if angle else _MD_ESCAPE_RE).sub(_percent, target)
+    out = escaped + hash_ + heading
+    return f"<{out}>" if angle else out
+
+
+def rewrite(data: bytes, old_basename: str, new_rel: str) -> tuple[str, int]:
+    """Retarget every link to `old_basename` at the note `new_rel`.
+
+    A wikilink keeps its `|label` and `#heading`, a Markdown link its
+    label, heading and title (module docstring).
 
     A link matches ignoring case (`[[foo]]` finds `Foo.md`), the way
     Obsidian and the graph resolve it; rename planning refuses when two
@@ -116,6 +169,7 @@ def rewrite(data: bytes, old_basename: str, new_basename: str) -> tuple[str, int
     cannot hold a wikilink vaultd can read.
     """
     text = data.decode("utf-8")
+    new_basename = basename(new_rel)
     count = 0
 
     def repl(match: re.Match) -> str:
@@ -132,11 +186,94 @@ def rewrite(data: bytes, old_basename: str, new_basename: str) -> tuple[str, int
         bang = match.group("bang") or ""
         return f"{bang}[[{inner}]]"
 
-    return _LINK_RE.sub(repl, text), count
+    def repl_md(match: re.Match) -> str:
+        nonlocal count
+        dest = _rewrite_md_dest(match.group("dest"), old_basename, new_rel)
+        if dest is None:
+            return match.group(0)
+        count += 1
+        return match.group("open") + dest + match.group("close")
+
+    text = _LINK_RE.sub(repl, text)
+    return _MD_LINK_RE.sub(repl_md, text), count
 
 
-def iter_notes(root: Path) -> Iterator[tuple[str, bytes]]:
+# -- Canvas and Base files: counted, never written ---------------------------
+
+
+def _same_path(a: str, b: str) -> bool:
+    return unicodedata.normalize("NFC", a).casefold() == unicodedata.normalize("NFC", b).casefold()
+
+
+def _text_goes_stale(text: str, old_rel: str, new_rel: str) -> bool:
+    """Whether a rename would have had to change a link in `text`. A move
+    that keeps the name leaves a bare `[[Old]]` working, so it is not one."""
+    try:
+        return rewrite(text.encode("utf-8"), basename(old_rel), new_rel)[0] != text
+    except UnicodeEncodeError:  # a lone surrogate out of a JSON escape
+        return False
+
+
+def _canvas_goes_stale(data: bytes, old_rel: str, new_rel: str) -> bool:
+    """A canvas names a note by its full path in a `file` node, or links
+    it from a `text` node. One that is not the JSON Obsidian expects does
+    not open there either, and counts as naming nothing."""
+    try:
+        canvas = json.loads(data)
+    except (ValueError, RecursionError):
+        return False
+    nodes = canvas.get("nodes") if isinstance(canvas, dict) else None
+    for node in nodes if isinstance(nodes, list) else []:
+        if not isinstance(node, dict):
+            continue
+        file, text = node.get("file"), node.get("text")
+        if isinstance(file, str) and _same_path(file, old_rel):
+            return True
+        if isinstance(text, str) and _text_goes_stale(text, old_rel, new_rel):
+            return True
+    return False
+
+
+def _base_goes_stale(data: bytes, old_rel: str, new_rel: str) -> bool:
+    """A Base names a note inside filter and formula strings
+    (`file.hasLink("Old")`, `link("Library/Old.md")`) or as a wikilink.
+    Read as text, not evaluated: any quoted string that is the old name
+    or path counts, so a Base that only shows the name as a heading is
+    counted too. One check too many costs the user a look; one missed
+    leaves a view quietly empty."""
+    try:
+        text = unicodedata.normalize("NFC", data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return False
+    if _text_goes_stale(text, old_rel, new_rel):
+        return True
+    if same_basename(basename(old_rel), basename(new_rel)):  # a move: only the path goes stale
+        name = re.escape(unicodedata.normalize("NFC", old_rel)[: -len(".md")])
+    else:
+        name = r"(?:[^\"'\n]*/)?" + re.escape(basename(old_rel))
+    quoted = re.compile(rf"[\"']{name}(?:\.md)?(?:#[^\"'\n]*)?\\?[\"']", re.IGNORECASE)
+    return quoted.search(text) is not None
+
+
+_REFERENCE_CHECKS = {".canvas": _canvas_goes_stale, ".base": _base_goes_stale}
+
+
+def stale_references(root: Path, old_rel: str, new_rel: str) -> int:
+    """How many Canvas and Base files name `old_rel` and will not follow
+    it to `new_rel`. The whole vault is read, as for backlinks, and like
+    the graph's `outside` edges the answer is a count: never which file,
+    where it is, or what it holds."""
+    return sum(
+        _REFERENCE_CHECKS[os.path.splitext(rel)[1]](data, old_rel, new_rel)
+        for rel, data in _walk(root, "", tuple(_REFERENCE_CHECKS))
+    )
+
+
+def iter_notes(root: Path, names: Collection[str] | None = None) -> Iterator[tuple[str, bytes]]:
     """Every `.md` file's (rel path, bytes) in the whole vault, `Anchor/` included.
+
+    With `names` (casefolded basenames), only the notes so named are
+    opened and yielded.
 
     Rename must refuse when ANY non-knowledge file links to the note
     being renamed, and the write-plan is explicit that this covers
@@ -152,10 +289,12 @@ def iter_notes(root: Path) -> Iterator[tuple[str, bytes]]:
     compute its class, and neither its path nor its bytes are ever
     returned from the API.
     """
-    yield from _walk(root, "")
+    yield from _walk(root, "", (".md",), names)
 
 
-def _walk(directory: Path, prefix: str) -> Iterator[tuple[str, bytes]]:
+def _walk(
+    directory: Path, prefix: str, suffixes: tuple[str, ...], names: Collection[str] | None = None
+) -> Iterator[tuple[str, bytes]]:
     try:
         listing = list(os.scandir(directory))
     except OSError:
@@ -168,13 +307,15 @@ def _walk(directory: Path, prefix: str) -> Iterator[tuple[str, bytes]]:
             if entry.is_symlink():
                 continue
             if entry.is_dir(follow_symlinks=False):
-                yield from _walk(Path(entry.path), rel + "/")
+                yield from _walk(Path(entry.path), rel + "/", suffixes, names)
                 continue
-            if not entry.is_file(follow_symlinks=False) or not entry.name.endswith(".md"):
+            if not entry.is_file(follow_symlinks=False) or not entry.name.endswith(suffixes):
                 continue
         except OSError:
             continue
         if classes.is_settings_file(rel):
+            continue
+        if names is not None and basename(rel).casefold() not in names:
             continue
         data = _read_regular(entry.path)
         if data is not None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -358,3 +359,131 @@ async def test_rename_undo_restores_the_file_and_all_backlinks_byte_for_byte(cli
     assert not (vault / "Library" / "New.md").exists()
     assert (vault / "Library" / "Old.md").read_bytes() == original.encode()
     assert (vault / "Library" / "Linker.md").read_bytes() == linker_before.encode()
+
+
+# -- Markdown links, and the Canvas and Base files a rename cannot follow ----
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("[a](Old.md)", "[a](New%20name.md)"),
+        ("[a](old.md)", "[a](New%20name.md)"),
+        ("![a](Old.md)", "![a](New%20name.md)"),
+        ("[a](Old.md#Heading%20one)", "[a](New%20name.md#Heading%20one)"),
+        ('[a](Old.md "title")', '[a](New%20name.md "title")'),
+        ("[a](<Old.md>)", "[a](<New name.md>)"),
+        ("[a](Library/Old.md)", "[a](Library/Sub/New%20name.md)"),
+        ("[a](../Library/Old.md)", "[a](Library/Sub/New%20name.md)"),
+        ("[a](Library%2FOld.md)", "[a](Library/Sub/New%20name.md)"),
+        ("[[Old]] [a](Old.md)", "[[New name]] [a](New%20name.md)"),
+    ],
+)
+async def test_rewrites_markdown_links(client, vault: Path, before: str, after: str):
+    write(vault, "Library/Old.md", note("knowledge"))
+    (vault / "Library" / "Sub").mkdir()
+    write(vault, "Library/Linker.md", note("knowledge", f"See {before}.\n"))
+
+    resp = await _rename(client, "Library/Old.md", "Library/Sub/New name.md", sha(note("knowledge")))
+    assert resp.status == 200
+    assert (await resp.json())["relinked"] == 1
+    assert f"See {after}.\n" in (vault / "Library" / "Linker.md").read_text()
+
+
+async def test_rewrites_a_markdown_link_with_spaces_cyrillic_and_parentheses(client, vault: Path):
+    write(vault, "Library/Закон (Эшби).md", note("knowledge"))
+    write(vault, "Library/A.md", note("knowledge", "[x](Закон%20(Эшби).md) [y](%D0%97акон%20%28Эшби%29.md)\n"))
+
+    resp = await _rename(client, "Library/Закон (Эшби).md", "Library/Эшби (закон).md", sha(note("knowledge")))
+    assert resp.status == 200
+    body = (vault / "Library" / "A.md").read_text()
+    assert "[x](Эшби%20%28закон%29.md) [y](Эшби%20%28закон%29.md)\n" in body
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[a](https://example.com/Old.md)",
+        "[a](obsidian://open?file=Old.md)",
+        "[a](//host/Old.md)",
+        "[a](Old.pdf)",
+        "[a](Older.md)",
+        "[a](Old.md",
+        "Old.md (Old.md)",
+    ],
+)
+async def test_leaves_other_destinations_alone(client, vault: Path, text: str):
+    write(vault, "Library/Old.md", note("knowledge"))
+    write(vault, "Library/Other.md", note("knowledge", text + "\n"))
+    before = (vault / "Library" / "Other.md").read_bytes()
+
+    resp = await _rename(client, "Library/Old.md", "Library/New.md", sha(note("knowledge")))
+    assert resp.status == 200
+    assert (await resp.json())["relinked"] == 0
+    assert (vault / "Library" / "Other.md").read_bytes() == before
+
+
+async def test_refused_when_a_personal_note_links_with_a_markdown_link(client, vault: Path):
+    write(vault, "Library/Old.md", note("knowledge"))
+    write(vault, "Life/Дневник.md", note("personal", "See [a](Old.md).\n"))
+    before = (vault / "Life" / "Дневник.md").read_bytes()
+
+    resp = await _rename(client, "Library/Old.md", "Library/New.md", sha(note("knowledge")))
+    assert resp.status == 403
+    assert (vault / "Library" / "Old.md").exists()
+    assert (vault / "Life" / "Дневник.md").read_bytes() == before
+
+
+def canvas(**node) -> str:
+    return json.dumps({"nodes": [{"id": "1", "x": 0, "y": 0, "width": 1, "height": 1, **node}], "edges": []})
+
+
+# (file, content, stale after a rename, stale after a move that keeps the name)
+REFERENCES = [
+    ("M.canvas", canvas(type="file", file="Library/Old.md"), True, True),
+    ("M.canvas", canvas(type="file", file="Library/Older.md"), False, False),
+    ("M.canvas", canvas(type="text", text="see [[Old]]"), True, False),
+    ("M.canvas", canvas(type="text", text="see [[Library/Old|x]]"), True, True),
+    ("M.canvas", canvas(type="text", text="just Old"), False, False),
+    ("M.canvas", "not json: Library/Old.md", False, False),
+    ("M.canvas", "[1, 2]", False, False),
+    ("M.canvas", '{"nodes": [1, {"file": 2, "text": null}, {"text": "\\ud800"}]}', False, False),
+    ("V.base", "filters:\n  and:\n    - 'file.hasLink(\"Old\")'\n", True, False),
+    ("V.base", 'filters: "file.hasLink(\\"Old\\")"\n', True, False),
+    ("V.base", "filters: file.hasLink(\"old.md\")\n", True, False),
+    ("V.base", "filters: 'up == link(\"Library/Old\")'\n", True, True),
+    ("V.base", "filters: 'up == \"[[Old]]\"'\n", True, False),
+    ("V.base", "filters: 'up == \"Older\"'\n", False, False),
+    ("V.base", "# Old\nviews: []\n", False, False),
+]
+
+
+@pytest.mark.parametrize("name, content, renamed, moved", REFERENCES)
+async def test_counts_canvas_and_base_files_left_behind(client, vault: Path, name, content, renamed, moved):
+    write(vault, "Library/Old.md", note("knowledge"))
+    (vault / "Library" / "Sub").mkdir()
+    write(vault, f"Elsewhere/{name}", content)
+
+    resp = await _rename(client, "Library/Old.md", "Library/Sub/Old.md", sha(note("knowledge")))
+    assert resp.status == 200
+    assert (await resp.json())["stale_references"] == int(moved)
+    undo = await client.post("/v1/undo", params={"changeset": "cs"}, headers=AUTH)
+    assert undo.status == 200
+
+    resp = await _rename(client, "Library/Old.md", "Library/New.md", sha(note("knowledge")), changeset="cs2")
+    assert resp.status == 200
+    body = await resp.json()
+    assert body["stale_references"] == int(renamed)
+    assert (vault / "Elsewhere" / name).read_text() == content  # counted, never written
+    assert name not in json.dumps(body) and "Elsewhere" not in json.dumps(body)
+
+
+async def test_stale_references_skips_dot_folders_and_counts_each_file_once(client, vault: Path):
+    write(vault, "Library/Old.md", note("knowledge"))
+    node = {"type": "file", "file": "Library/Old.md"}
+    write(vault, "Library/Two.canvas", json.dumps({"nodes": [node, node]}))
+    write(vault, "Library/V.base", "a: '[[Old]]'\n")
+    write(vault, ".trash/Gone.canvas", json.dumps({"nodes": [node]}))
+
+    resp = await _rename(client, "Library/Old.md", "Library/New.md", sha(note("knowledge")))
+    assert (await resp.json())["stale_references"] == 2

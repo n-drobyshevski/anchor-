@@ -2290,6 +2290,14 @@ deleted like any knowledge note and `get_note` reads it by path, but
 `search_library` never returns its chunks (anchor-vault-org-plan.md §8;
 docs/vault-setup.md, section 7).
 
+**Links.** After `create_note`, `update_note` and `set_properties` Claude
+is told which links it added match no knowledge or lens note, so a
+misspelt name or an alias used as a link shows up at once; a personal
+note reads the same as a missing one. `rename_note` updates
+`[[wikilinks]]` and Markdown links (`[text](Note.md)`), and says how many
+Canvas and Base files still name the old note: Echo never writes those
+files, so fix them in Obsidian.
+
 Claude sees the tree of knowledge folders and note titles
 (`list_tree`) and decides where a note belongs. It creates missing
 subfolders itself, but only inside a folder listed in

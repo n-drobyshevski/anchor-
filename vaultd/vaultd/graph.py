@@ -33,8 +33,9 @@ never stores one, so a link written inside one must not reach
 `note_link` or `lens.graph()` either, as an unresolved name, a lens
 edge or an outside count. Code (`[[ -f x ]]` in bash) is not a link.
 Frontmatter is left out of body links for the same reason: the lens
-body never holds it, apart from the four typed keys below. (Rename still scans the whole file, links.py: it may find more
-backlinks than the graph shows, never fewer.)
+body never holds it, apart from the four typed keys below. (Rename
+still scans the whole file, links.py, and Markdown links too: it may
+find more backlinks than the graph shows, never fewer.)
 
 **Typed edges from four properties** (anchor-vault-org-plan.md section
 3.1). The vault writes typed relations as properties holding wikilinks:
@@ -53,6 +54,11 @@ links and self-links are not edges. Duplicates collapse to one edge per
 note are two edges. An unusable settings file answers with an empty graph, as the tree
 does. At most TREE_MAX_NOTES nodes (sorted by path), `truncated: true`
 past that; edges into a note cut off by the cap are dropped with it.
+
+**`unresolved_links`** asks the same question of one note about to be
+written: which of the links it gains lead to no knowledge or lens note.
+Claude gets the answer with its write, so here a hidden note is not even
+counted: a link to one is listed exactly like a link to nothing.
 """
 
 from __future__ import annotations
@@ -172,6 +178,53 @@ def _typed_targets(data: bytes) -> list[tuple[str, str]]:
     return out
 
 
+def _visible_note(rel: str, data: bytes, rules: classes.FolderRules) -> _Visible | None:
+    """The note as the graph may show it, or None: Anchor's own, over the
+    size cap, unreadable, or not knowledge or lens."""
+    if unicodedata.normalize("NFC", rel).split("/", 1)[0] == _ANCHOR_TOP:
+        return None
+    if len(data) > NOTE_MAX_BYTES:
+        return None
+    mark = frontmatter.note_mark(data)
+    if mark == "unknown":
+        return None
+    resolved = classes.effective_class(rel, mark, rules)
+    if resolved.note_class not in classes.READABLE_KNOWLEDGE:
+        return None
+    return _Visible(resolved.note_class, resolved.lens_kind, data)
+
+
+def _note_targets(data: bytes) -> list[str]:
+    """Every note a body link or typed property names, as written, once each."""
+    found = list(links.targets(_linkable(data))) + [target for target, _key in _typed_targets(data)]
+    named = (unicodedata.normalize("NFC", target.strip()) for target in found if not _ATTACHMENT_RE.search(target))
+    return list(dict.fromkeys(named))
+
+
+def unresolved_links(
+    root: Path, rel: str, data: bytes, before: bytes | None, rules: classes.FolderRules
+) -> list[str]:
+    """The links `data` would add to the note at `rel` that lead to no
+    knowledge or lens note, as written (module docstring).
+
+    Only links `before` (the note being replaced, None for a new one)
+    did not have: a link the user wrote to a personal note would
+    otherwise read as broken, and invite Claude to remove it."""
+    known = set(_note_targets(before)) if before is not None else set()
+    wanted = {
+        target: links.target_basename(target).casefold() for target in _note_targets(data) if target not in known
+    }
+    resolved = {links.basename(rel).casefold()}  # a link to itself
+    missing = set(wanted.values()) - resolved
+    if missing:
+        resolved.update(
+            links.basename(other).casefold()
+            for other, content in links.iter_notes(root, missing)
+            if _visible_note(other, content, rules) is not None
+        )
+    return [target for target, name in wanted.items() if name not in resolved]
+
+
 def _node(rel: str, note: _Visible, text: str) -> dict:
     meta = frontmatter.note_meta(note.data)
     return {
@@ -196,17 +249,9 @@ def build_graph(root: Path, rules: classes.FolderRules) -> dict:
     visible: dict[str, _Visible] = {}
     for rel, data in links.iter_notes(root):
         index.add(rel)
-        if unicodedata.normalize("NFC", rel).split("/", 1)[0] == _ANCHOR_TOP:
-            continue
-        if len(data) > NOTE_MAX_BYTES:
-            continue
-        mark = frontmatter.note_mark(data)
-        if mark == "unknown":
-            continue
-        resolved = classes.effective_class(rel, mark, rules)
-        if resolved.note_class not in classes.READABLE_KNOWLEDGE:
-            continue
-        visible[rel] = _Visible(resolved.note_class, resolved.lens_kind, data)
+        note = _visible_note(rel, data, rules)
+        if note is not None:
+            visible[rel] = note
     if rules.state == "ok":
         # links.iter_notes skips the settings file; it is still a note
         # of Anchor's that a link could name.

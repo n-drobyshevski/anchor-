@@ -345,6 +345,43 @@ async def test_rename_knowledge_parses_relinked(stub) -> None:
     assert result.files_moved == 3
 
 
+PUT_BODY = {"sha256": "c" * 64, "folders_created": 0}
+PATCH_BODY = {"sha256": "c" * 64, "frontmatter_bytes": 9}
+RENAME_BODY = {"path": "L/B.md", "sha256": "d" * 64, "relinked": 0, "folders_created": 0, "files_moved": 1}
+
+
+async def _link_answers(stub, links, stale):
+    """What the client makes of the three link answers; `...` leaves one out,
+    as a vaultd from before them does."""
+    extra = {} if links is ... else {"unresolved_links": links}
+    stub.respond("PUT", "/v1/knowledge", 200, PUT_BODY | extra)
+    stub.respond("PATCH", "/v1/knowledge/note/properties", 200, PATCH_BODY | extra)
+    stub.respond(
+        "POST", "/v1/knowledge/rename", 200,
+        RENAME_BODY | ({} if stale is ... else {"stale_references": stale}),
+    )
+    client = _client(stub)
+    put = await client.put_knowledge("L/A.md", "x", None, "chg1")
+    patch = await client.patch_knowledge_properties("L/A.md", "a" * 64, {"domain": "art"}, "chg1")
+    rename = await client.rename_knowledge("L/A.md", "L/B.md", "a" * 64, "chg1")
+    return put.unresolved_links, patch.unresolved_links, rename.stale_references
+
+
+async def test_link_answers_are_parsed(stub) -> None:
+    assert await _link_answers(stub, ["Нигде"], 2) == (("Нигде",), ("Нигде",), 2)
+    assert await _link_answers(stub, [], 0) == ((), (), 0)
+
+
+async def test_link_answers_missing_from_an_older_vaultd_are_none(stub) -> None:
+    assert await _link_answers(stub, ..., ...) == (None, None, None)
+
+
+@pytest.mark.parametrize("links, stale", [("x", 0), ([1], 0), ([], -1), ([], True), ([], "2")])
+async def test_malformed_link_answers_are_refused(stub, links, stale) -> None:
+    with pytest.raises(VaultError):
+        await _link_answers(stub, links, stale)
+
+
 async def test_list_changes_parses_entries(stub) -> None:
     stub.respond(
         "GET", "/v1/changes", 200,

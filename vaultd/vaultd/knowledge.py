@@ -41,7 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from vaultd import classes, frontmatter, links, paths, provenance, undo
+from vaultd import classes, frontmatter, graph, links, paths, provenance, undo
 from vaultd.config import FOLDER_MAX_DEPTH, KNOWLEDGE_WRITE_MAX_BYTES, TREE_MAX_NOTES
 from vaultd.store import Conflict, Missing, Store, sha256
 
@@ -321,8 +321,9 @@ def check_new_content(
 
 def perform_put(
     store: Store, rel: str, content: str, if_sha256: str | None, *, now: Callable[[], str] = _now_iso
-) -> tuple[str, bytes | None]:
-    """Validate and write one knowledge note. Returns (new_sha256, pre_image).
+) -> tuple[str, bytes | None, list[str]]:
+    """Validate and write one knowledge note. Returns (new_sha256,
+    pre_image, the new links that lead to no knowledge or lens note).
 
     Runs entirely under the caller's lock, in one call, so the CAS
     window is the same as any other vaultd write.
@@ -370,9 +371,10 @@ def perform_put(
     if if_sha256 is not None and old_anchor != frontmatter.raw_anchor(data):
         raise Refused("reclassify")  # a write cannot reclassify -- creating a file has no "old" to preserve
 
+    unresolved = graph.unresolved_links(root, rel, data, pre_image, rules)
     stamped = provenance.apply(data, now(), by="claude")
     new_sha = store.put_unchecked(rel, stamped, if_sha256)
-    return new_sha, pre_image
+    return new_sha, pre_image, unresolved
 
 
 @dataclass(frozen=True)
@@ -386,6 +388,8 @@ class RenamePlan:
     # New folder rel-paths (shallow to deep) the destination needs (rev. 3); () if
     # `new_rel`'s folder already exists.
     new_folders: tuple[str, ...] = ()
+    # Canvas and Base files that name the old note; nothing rewrites them.
+    stale_references: int = 0
 
 
 def plan_rename(root: Path, old_rel: str, new_rel: str, if_sha256: str) -> RenamePlan:
@@ -432,7 +436,6 @@ def plan_rename(root: Path, old_rel: str, new_rel: str, if_sha256: str) -> Renam
     # holds sits above knowledge). A rename can never land in the lens.
 
     old_base = links.basename(old_rel)
-    new_base = links.basename(new_rel)
 
     ambiguous = False
     backlinks: list[tuple[str, bytes, str]] = []
@@ -444,7 +447,7 @@ def plan_rename(root: Path, old_rel: str, new_rel: str, if_sha256: str) -> Renam
             # prefers the exact name), so a rewrite could not know which.
             ambiguous = True
         try:
-            new_text, count = links.rewrite(data, old_base, new_base)
+            new_text, count = links.rewrite(data, old_base, new_rel)
         except UnicodeDecodeError:
             continue
         if count == 0:
@@ -459,7 +462,8 @@ def plan_rename(root: Path, old_rel: str, new_rel: str, if_sha256: str) -> Renam
     if ambiguous:
         raise Refused("ambiguous_basename")  # the basename is ambiguous: another file already has it
 
-    return RenamePlan(old_rel, new_rel, old_data, if_sha256, tuple(backlinks), new_folders)
+    stale = links.stale_references(root, old_rel, new_rel)
+    return RenamePlan(old_rel, new_rel, old_data, if_sha256, tuple(backlinks), new_folders, stale)
 
 
 def perform_rename(store: Store, plan: RenamePlan, *, now: Callable[[], str] = _now_iso) -> list[undo.FileEntry]:

@@ -122,6 +122,18 @@ UPDATE_NOTE_RULES = (
     " properties, use set_properties."
 )
 
+# What the result's `unresolved_links` and `stale_references` mean
+# (vaultd's graph.py and links.py). A hidden note is listed like a
+# missing one, so the text promises only "no note you can see".
+LINK_CHECK_HINT = (
+    " `unresolved_links` in the result lists the links you added that match no note you can see:"
+    " fix a wrong name, or tell the user."
+)
+STALE_REFERENCES_HINT = (
+    " `stale_references` in the result counts Canvas and Base files that still name the old note;"
+    " they are not rewritten, so tell the user."
+)
+
 WRITE_TOOLS = frozenset(
     {
         "get_note",
@@ -255,6 +267,7 @@ TOOLS = {
         "description": (
             "Replace a knowledge or lens note's body. Requires the hash from a previous read "
             "(base_hash). A note's `anchor:` property must stay as it is."
+            + LINK_CHECK_HINT
             + UPDATE_NOTE_RULES
         ),
         "inputSchema": {
@@ -277,6 +290,7 @@ TOOLS = {
             "to a string, a list of strings, or null to remove it; keys: "
             + ", ".join(PROPERTY_KEYS)
             + ". Requires the hash from a previous read (base_hash)."
+            + LINK_CHECK_HINT
         ),
         "inputSchema": {
             "type": "object",
@@ -304,6 +318,7 @@ TOOLS = {
             "note in the most specific existing folder that fits; match the existing naming style; "
             "create a new subfolder only when it groups several related notes; never at the top "
             "level."
+            + LINK_CHECK_HINT
             + CREATE_NOTE_RULES
         ),
         "inputSchema": {
@@ -325,6 +340,7 @@ TOOLS = {
             "it. A lens note itself cannot be renamed or moved. Use "
             "this to reorganise the library instead of recreating a note elsewhere. Moves have their "
             "own budget, separate from creating or editing notes."
+            + STALE_REFERENCES_HINT
         ),
         "inputSchema": {
             "type": "object",

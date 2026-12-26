@@ -64,6 +64,9 @@ class FakeKnowledgeVault:
     # `1 + next_relinked` would not produce (e.g. MidRenameFailure).
     next_folders_created: int = 0
     next_files_moved: int | None = None
+    # What vaultd found out about links; None is a vaultd that does not say.
+    next_unresolved_links: tuple[str, ...] | None = None
+    next_stale_references: int | None = None
     tree: Tree = field(default_factory=lambda: Tree(folders=[], notes=[], truncated=False))
     down: bool = False
 
@@ -100,7 +103,11 @@ class FakeKnowledgeVault:
         new_sha = sha(content)
         self.files[path] = content
         self.changesets.setdefault(changeset, []).append(_Entry(path, pre_image, new_sha))
-        return PutResult(sha256=new_sha, folders_created=self.next_folders_created)
+        return PutResult(
+            sha256=new_sha,
+            folders_created=self.next_folders_created,
+            unresolved_links=self.next_unresolved_links,
+        )
 
     async def patch_knowledge_properties(
         self, path: str, base_hash: str, values: dict, changeset: str
@@ -130,7 +137,11 @@ class FakeKnowledgeVault:
         new_sha = sha(content)
         self.files[path] = content
         self.changesets.setdefault(changeset, []).append(_Entry(path, current, new_sha))
-        return PropertiesResult(sha256=new_sha, frontmatter_bytes=len(block.encode("utf-8")))
+        return PropertiesResult(
+            sha256=new_sha,
+            frontmatter_bytes=len(block.encode("utf-8")),
+            unresolved_links=self.next_unresolved_links,
+        )
 
     async def rename_knowledge(self, path: str, new_path: str, if_sha256: str, changeset: str) -> RenameResult:
         self.calls.append(("RENAME", path))
@@ -156,6 +167,7 @@ class FakeKnowledgeVault:
             relinked=self.next_relinked,
             folders_created=self.next_folders_created,
             files_moved=files_moved,
+            stale_references=self.next_stale_references,
         )
 
     async def knowledge_tree(self) -> Tree:

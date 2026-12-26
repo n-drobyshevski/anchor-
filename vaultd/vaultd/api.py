@@ -59,6 +59,13 @@ changeset}`; anything else is 400 `bad_body`. A forbidden key or a bad
 value is the same bare 403 as every other knowledge refusal; CAS is
 412, a missing note 404.
 
+**What a write tells Claude.** `PUT /v1/knowledge` and the property patch
+answer `unresolved_links`: the links the write added that lead to no
+knowledge or lens note, as Claude wrote them (graph.py). A link to a
+note Claude may not see is listed like a link to nothing. A rename
+answers `stale_references`: how many Canvas and Base files still name
+the old note, a count only (links.py). Neither is ever logged.
+
 **Logs** carry the method, the route template (`/v1/file`, never the
 query), the status and the latency, and for the code tree the entry
 count. Never a path, a root or content.
@@ -435,7 +442,7 @@ async def put_knowledge(request: web.Request) -> web.Response:
                 _log_refused(request, exc.reason)
                 return _refused()
         try:
-            new_sha, pre_image = await asyncio.to_thread(
+            new_sha, pre_image, unresolved = await asyncio.to_thread(
                 knowledge.perform_put, store, rel, content, if_sha, now=now
             )
         except knowledge.Refused as exc:
@@ -451,7 +458,9 @@ async def put_knowledge(request: web.Request) -> web.Response:
             await asyncio.to_thread(undo_store.append_folders, changeset, "write", list(new_folders))
         await asyncio.to_thread(undo_store.append, changeset, "write", [FileEntry(rel, pre_image, new_sha)])
     logger.info("knowledge_write", extra={"event": "knowledge_put"})
-    return web.json_response({"sha256": new_sha, "folders_created": len(new_folders)})
+    return web.json_response(
+        {"sha256": new_sha, "folders_created": len(new_folders), "unresolved_links": unresolved}
+    )
 
 
 async def patch_knowledge_properties(request: web.Request) -> web.Response:
@@ -461,9 +470,9 @@ async def patch_knowledge_properties(request: web.Request) -> web.Response:
     `{path, base_hash, set, changeset}`, the path in the body, never the
     query. The same class boundary, CAS (412), pre-image and undo as
     `PUT /v1/knowledge`, one file in the changeset; every refusal the
-    same bare 403, its reason in the log only. Answers the new hash and
+    same bare 403, its reason in the log only. Answers the new hash,
     `frontmatter_bytes`, the size of the new block, which is what the
-    bot's byte cap counts."""
+    bot's byte cap counts, and `unresolved_links`, as `PUT` does."""
     try:
         raw = await request.json()
     except (ValueError, UnicodeDecodeError):
@@ -500,7 +509,7 @@ async def patch_knowledge_properties(request: web.Request) -> web.Response:
             _log_refused(request, exc.reason)
             return _refused()
         try:
-            new_sha, pre_image, fm_bytes = await asyncio.to_thread(
+            new_sha, pre_image, fm_bytes, unresolved = await asyncio.to_thread(
                 properties.perform_set_properties, store, rel, values, if_sha, now=now
             )
         except knowledge.Refused as exc:
@@ -514,7 +523,9 @@ async def patch_knowledge_properties(request: web.Request) -> web.Response:
             return _json_error("io_error", 500)
         await asyncio.to_thread(undo_store.append, changeset, "write", [FileEntry(rel, pre_image, new_sha)])
     logger.info("knowledge_write", extra={"event": "knowledge_properties"})
-    return web.json_response({"sha256": new_sha, "frontmatter_bytes": fm_bytes})
+    return web.json_response(
+        {"sha256": new_sha, "frontmatter_bytes": fm_bytes, "unresolved_links": unresolved}
+    )
 
 
 async def rename_knowledge(request: web.Request) -> web.Response:
@@ -589,6 +600,7 @@ async def rename_knowledge(request: web.Request) -> web.Response:
             "relinked": len(entries) - 2,
             "folders_created": len(plan.new_folders),
             "files_moved": len(entries) - 1,
+            "stale_references": plan.stale_references,
         }
     )
 

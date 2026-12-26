@@ -60,6 +60,16 @@ VAULT_RULES_INSTRUCTIONS = (
     " or a central role; a person note needs a concept they author or a debate. Videos/ is raw"
     " material: read it, never write there."
 )
+# The Obsidian syntax a model gets wrong when it knows only Markdown. The
+# whole of INSTRUCTIONS stays under 2,000 characters
+# (tests/test_vault_org_rules.py): Claude Code cuts them at 2 KB.
+OBSIDIAN_SYNTAX_INSTRUCTIONS = (
+    " Obsidian syntax: a link finds a note by its file name, never by an alias, so write"
+    " [[Note|other wording]], not [[alias]]. In a table escape the pipe, [[Note\\|wording]], and"
+    " leave a blank line above the table. [[Note#Heading]] links a heading, [[Note#^id]] a"
+    " paragraph that ends with ^id. Quote wikilinks in properties. A tag has no spaces and is"
+    " never only digits. A callout starts with > [!note]."
+)
 INSTRUCTIONS = mcp_core.SERVER_INSTRUCTIONS + (
     " Read only what the user's current question needs; do not browse the rest."
     # The user's request: their knowledge library is consulted by
@@ -70,6 +80,7 @@ INSTRUCTIONS = mcp_core.SERVER_INSTRUCTIONS + (
     " question touches a concept, person, book, theory or topic it may cover, search it"
     " first and build on what it holds. If it answers that the library is closed, say so"
     " once and do not retry."
+    + OBSIDIAN_SYNTAX_INSTRUCTIONS
     + VAULT_RULES_INSTRUCTIONS
 )
 
